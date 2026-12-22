@@ -39,12 +39,12 @@
     slime:           { hp: 22, ac: 9, atk: 4, dmg: [1, 6, 1], str: 1, dex: -2, xp: 2 },
     mimic:           { hp: 26, ac: 12, atk: 5, dmg: [1, 8, 2], str: 3, dex: 0, xp: 2 },
     shieldbearer:    { hp: 24, ac: 18, sideAc: 14, atk: 6, dmg: [1, 6, 2], str: 2, dex: 0, xp: 3 },
-    shaman:          { hp: 34, ac: 12, atk: 5, dmg: [1, 6, 0], str: 0, dex: 1, xp: 3 },
-    brute:           { hp: 66, ac: 11, atk: 9, dmg: [2, 8, 8], str: 4, dex: -1, xp: 4 },
-    ghost:           { hp: 38, ac: 12, atk: 9, dmg: [3, 6, 3], str: 0, dex: 1, xp: 3, corpse: false },
-    rat_mother:      { hp: 34, ac: 12, atk: 5, dmg: [1, 8, 2], str: 3, dex: 0, xp: 5 },
+    shaman:          { hp: 39, ac: 12, atk: 5, dmg: [1, 6, 0], str: 0, dex: 1, xp: 3 },
+    brute:           { hp: 73, ac: 11, atk: 9, dmg: [2, 8, 8], str: 4, dex: -1, xp: 4 },
+    ghost:           { hp: 44, ac: 12, atk: 10, dmg: [3, 6, 3], str: 0, dex: 1, xp: 3, corpse: false },
+    rat_mother:      { hp: 31, ac: 12, atk: 4, dmg: [1, 8, 2], str: 3, dex: 0, xp: 5 },
     garrick:         { hp: 28, ac: 14, atk: 6, dmg: [1, 6, 2], str: 1, dex: 3, xp: 4 },
-    boss:            { hp: 210, ac: 16, freeAc: 13, atk: 11, dmg: [2, 8, 5], str: 5, dex: 0, xp: 10 },
+    boss:            { hp: 285, ac: 16, freeAc: 13, atk: 13, dmg: [2, 8, 11], str: 5, dex: 0, xp: 10 },
     microbe:         { hp: 60, ac: 12, atk: 6, dmg: [1, 8, 2], str: 2, dex: 0, xp: 10 },
   };
   /* Осколок микроба. */
@@ -59,30 +59,70 @@
     travelTurns: 40,       // дольше к шуму или последнему месту героя не идёт
     stuckTurns: 4,         // столько ходов нет прохода — бросает эту цель
     maxMelee: 3,
+    maxAreas: 2,           // столько ударов по области может быть объявлено разом
+    allyRange: 6,          // на таком расстоянии от героя свои считаются участниками боя
+    shy: 3,                // столько ходов после выстрела ещё пробирается в укрытие
+    coverRange: 8,         // не дальше ищет укрытие от стрел
+    shoveMemory: 4,        // второй толчок за столько ходов — отвечает рывком
+    lunge: 2,              // длина рывка
   };
-  const NOISE = { fight: 6, door: 8, column: 10 };
+  const NOISE = { fight: 6, door: 8, column: 10, rally: 8 };
+  const RALLY = { below: 0.3, turns: 8 }; // раненый одиночка: доля здоровья и сколько ходов бежит к своим
 
   const RATS = { smellPerTurn: 4, eatTurns: 3, eatHeal: 2 };
-  const SLIME = { splitDamage: 9, minHp: 4 }; // урон одного удара, от которого делится
+  const SLIME = { splitDamage: 9, minHp: 4, plugRange: 4 }; // урон одного удара, от которого делится; далеко ли проём за спиной героя
+  const BRUTE = { jab: [1, 8, 3], lag: 4, hide: 2 };        // тычок, когда замах нечестен; сколько ходов ждёт за щитом; вычет шкуры
+  const GHOST = { lurk: 3, patience: 6 };                   // на каком расстоянии ждёт в стене и сколько ходов
   const MIMIC = { escapeDc: 12 };
   const SHIELD = { chokeRange: 4, pushChance: 0.34, pushCooldown: 3 };
   const SHAMAN = {
     range: 6, heal: [2, 4, 2], healBelow: 0.5, healCooldown: 3,
     buffBonus: 2, buffTurns: 5, buffCooldown: 4,
     lightning: [6, 6, 0], lightningDc: 15, lightningDelay: 2, lightningCooldown: 4, keepAway: 4,
+    patience: 12,          // столько ходов держит расстояние без прикрытия, потом идёт вплотную
+    retreatCells: 2,       // столько клеток отхода накрывает молния, когда рядом с героем дерутся
+    swapCooldown: 4,       // как часто меняется местами со своим бойцом
   };
-  const MOTHER = { callEvery: 3, maxBrood: 6 };
-  const GARRICK = { offerBelow: 0.5, offerTurns: 3, stumbleEvery: 3 };
-  const BOSS = { chainRange: 4, chain: [2, 6, 4], chainCooldown: 4, freeBelow: 0.5 };
-  const MICROBE = { splitAt: [0.75, 0.5, 0.25], infectTurns: 10, infect: [1, 4, 0] };
+  const MOTHER = { callEvery: 3, maxBrood: 6, charge: [2, 6, 3], chargeRange: 5, chargeCooldown: 3, burrowCooldown: 5,
+    tunnelCooldown: 5, escort: 2 }; // подкоп к стрелку и сколько крыс выходит следом
+  const GARRICK = {
+    offerBelow: 0.5, offerTurns: 3, stumbleEvery: 3,
+    knives: [2, 4, 2], knivesRange: 6, knivesCooldown: 3, smokeTurns: 3, smokeCooldown: 5, bounce: 3,
+  };
+  const BOSS = {
+    chainRange: 4, chain: [2, 6, 4], chainCooldown: 4, freeBelow: 0.5,
+    areaDc: 15,            // спасбросок вдвое снижает урон от удара по области
+    spin: [2, 8, 5], spinChance: 0.6, freeSpinChance: 0.35,
+    brazier: [2, 8, 2], brazierRange: 5, brazierCooldown: 5, brazierFire: 3,
+    leap: [3, 8, 4], leapRange: 7, leapCooldown: 6, freeLeapCooldown: 2, bounce: 3,
+    swapCooldown: 5, swapChance: 0.5, // перехват: обмен местами с героем
+  };
+  const MICROBE = {
+    splitAt: [0.75, 0.5, 0.25], infectTurns: 10, infect: [1, 4, 0],
+    spit: [2, 6, 2], spitDc: 13, spitRange: 6, spitCooldown: 4, blinkCooldown: 4,
+  };
   const DRAGON = { every: 4, fire: [2, 8, 0] };
 
-  const FIRE = { turns: 4, damage: [1, 6, 0], corpseTurns: 3 };
+  /* Особенности врагов готовы, но выйдут следующим обновлением: пока false, врождённых нет (увёртка, обмен местами,
+   * толстая шкура). Случайные раздаёт mapgen.js, у него свой выключатель — Content.TRAIT_ODDS.on. Включать вместе. */
+  const SPECIALS = { on: false };
+  /* Увёртка от стрел: с какого числа на d20; у прочих видов её нет. */
+  const DODGE = { rats: 15, skeleton_archer: 16 };
+  /* Случайные особенности. reward — во сколько раз больше опыта и золота. */
+  const TRAITS = {
+    reward: 4 / 3,
+    armored: { ac: 2 },
+    nimble: { dodge: 14 },
+    swapper: { cooldown: 3 },
+    warden: { sight: 2, wake: 6 }, // на сколько клеток дальше замечает; в каком радиусе будит
+  };
+
+  const FIRE = { turns: 4, damage: [1, 6, 0], corpseTurns: 3, coals: 1 }; // coals — угли на голом полу
   const SPIKES = [1, 6, 0];
   const FALL = [2, 6, 0];
 
   /* Толчки: урон от удара о преграду и от катящейся бочки. */
-  const PUSH = { collide: [1, 6, 0], barrel: [2, 6, 0] };
+  const PUSH = { collide: [1, 6, 0], barrel: [2, 6, 0], column: [3, 6, 0], columnReach: 2 }; // column — упавшая колонна
 
   /* Добыча. Золото — [от, до]. find — исходы обыска ящика, урны, шкафа, клетки и бочки: остаток — пусто. */
   const LOOT = {
@@ -123,18 +163,84 @@
     spikeshield:  { ac: [1, 1, 2, 3, 3, 4, 4], thorns: [2, 3, 3, 4, 5, 5, 6] },       // урон ударившему вплотную
     mirrorshield: { ac: [1, 2, 3, 3, 4, 4, 5], mirror: [0, 1, 2, 3, 4, 5, 6], lightning: 0.5, ranged: [2, 2, 2, 2, 2, 3, 3], hp: [4, 4, 5, 8, 8, 10, 12] }, // mirror — прибавка к урону возвращённой стрелы
     dagger:       { extra: [1, 4], extraDmg: [2, 4, 6, 10, 12, 14, 16] },
-    quiver:       { second: [0.25, 0.32, 0.4, 0.48, 0.56, 0.64, 0.75] },               // шанс второй стрелы
+    quiver:       { second: [0.2, 0.29, 0.52, 0.6, 0.68, 0.76, 0.84] },               // шанс второй стрелы
     chainmail:    { ac: [16, 16, 17, 17, 18, 18, 19], hp: [0, 3, 3, 6, 6, 9, 9] },
     leather:      { ac: [11, 11, 12, 12, 13, 13, 14], hp: [0, 3, 3, 6, 6, 9, 9], dex: true }, // dex — плюс ловкость
-    plate:        { ac: [16, 17, 17, 18, 19, 19, 20], hp: [1, 2, 4, 7, 7, 10, 12] },
-    slimehide:    { ac: [14, 15, 15, 15, 16, 16, 17], soak: [1, 1, 2, 2, 3, 3, 4], hp: [2, 2, 2, 4, 6, 9, 9] },  // вычет из каждого удара врага
-    shadowcloak:  { ac: [15, 15, 16, 17, 17, 18, 18], notice: [5, 4, 4, 3, 3, 2, 2], hp: [4, 6, 6, 7, 10, 10, 14] }, // с какого расстояния замечают
+    plate:        { ac: [16, 17, 17, 18, 19, 19, 20], hp: [1, 1, 4, 7, 7, 10, 12] },
+    slimehide:    { ac: [14, 15, 15, 15, 16, 16, 17], soak: [1, 1, 2, 2, 3, 3, 4], hp: [1, 2, 2, 5, 6, 9, 9] },  // вычет из каждого удара врага
+    shadowcloak:  { ac: [15, 15, 16, 17, 17, 18, 18], notice: [5, 4, 4, 3, 3, 2, 2], hp: [3, 6, 6, 7, 10, 10, 14] }, // с какого расстояния замечают
     health:       { hp: [4, 7, 10, 15, 19, 24, 30] },
     purity:       { resist: [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1], hp: [1, 3, 6, 11, 14, 17, 21] }, // resist — доля, которую снимает
     phoenix:      { revive: [0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.75], hp: [3, 6, 9, 13, 16, 20, 25] },                      // доля здоровья после спасения
     guard:        { ac: [1, 1, 2, 2, 3, 3, 4], hp: [0, 5, 6, 10, 10, 13, 14] },
     blood:        { killHeal: [1, 2, 3, 4, 5, 6, 7], hp: [0, 4, 8, 9, 11, 13, 15] },
     might:        { might: [1, 2, 2, 3, 3, 4, 4], push: [2, 2, 3, 3, 4, 4, 5], hp: [0, 0, 3, 5, 8, 8, 12] },
+    /* Вторая волна. charges — сколько раз за этаж; числа приёмов не складываются с другими вещами. */
+    frost:        { dice: [1, 8], dmg: [0, 1, 2, 3, 4, 5, 6], hit: [2, 2, 2, 3, 3, 3, 4], cold: [1, 4], chill: [0.3, 0.3, 0.4, 0.4, 0.5, 0.5, 0.6] }, // chill — доля урона огнём, которую снимает
+    ragged:       { dice: [1, 8], dmg: [2, 3, 4, 4, 5, 6, 7], hit: [1, 2, 2, 2, 2, 2, 3], wound: [1, 1, 1, 3, 4, 5, 6], woundTurns: 3 },
+    leech:        { dice: [1, 8], dmg: [2, 3, 4, 5, 6, 7, 8], hit: [3, 3, 3, 3, 3, 3, 4], leech: [6, 8, 10, 12, 15, 18, 22] }, // здоровье за крит
+    janus:        { dice: [1, 8], dmg: [1, 1, 2, 3, 4, 5, 5], hit: [1, 1, 1, 2, 2, 2, 3], stance: [1, 2, 2, 2, 2, 2, 3] }, // к попаданию и урону либо к защите
+    lastword:     { dice: [1, 8], dmg: [4, 5, 5, 7, 8, 9, 10], hit: [0, 0, 2, 2, 2, 2, 3], vorpal: [15, 18, 21, 24, 28, 32, 36] }, // сверх урона крита элите и боссу
+    despair:      { dice: [1, 12], dmg: [3, 4, 5, 7, 8, 9, 10], hit: [1, 2, 2, 2, 2, 2, 3], twoHanded: true, rage: [3, 3, 3, 4, 4, 5, 5] }, // к попаданию и урону при половине здоровья
+    bloodpact:    { dice: [1, 8], dmg: [3, 4, 5, 6, 7, 8, 9], hit: [1, 1, 2, 2, 2, 2, 3], pact: [2, 6], pactDmg: [0, 0, 2, 2, 4, 4, 6] },
+    throwshield:  { ac: [1, 1, 2, 3, 3, 4, 4], toss: [1, 6], tossDmg: [2, 4, 4, 4, 5, 6, 7], aim: 3, hp: [2, 5, 6, 7, 10, 10, 13] },  // aim — дальность приёма
+    floatshield:  { ac: [2, 2, 3, 4, 4, 5, 5], ranged: [0, 0, 0, 1, 1, 1, 2], floats: true, hp: [1, 7, 9, 9, 11, 11, 14] },
+    ramshield:    { ac: [1, 1, 2, 3, 3, 4, 4], ram: [2, 4, 4, 4, 5, 6, 7], far: [1, 2, 3, 3, 3, 3, 3], aim: 1, charges: 3, hp: [0, 6, 6, 7, 10, 10, 13] }, // ram — к состязанию, far — на сколько клеток
+    vendetta:     { dice: [1, 8], dmg: [1, 2, 3, 5, 6, 7, 8], hit: [1, 2, 2, 2, 2, 2, 3], range: 6, mark: [3, 3, 4, 4, 5, 5, 6] },
+    wraps:        { dmg: [1, 2, 2, 3, 4, 5, 6], hit: [0, 0, 1, 2, 2, 3, 3], hp: [0, 0, 0, 1, 4, 7, 10] },
+    blackarrow:   { arrow: [4, 8], arrowDmg: [0, 3, 6, 9, 12, 15, 18], charges: 1, dmg: [0, 0, 1, 1, 2, 3, 4], hit: [2, 4, 4, 4, 4, 5, 5], hp: [0, 0, 0, 5, 8, 11, 14] },   // вместо костей лука
+    catcher:      { absorb: [2, 2, 3, 3, 4, 5, 6], dmg: [1, 2, 2, 2, 3, 4, 5], hit: [0, 0, 0, 1, 1, 2, 2], hp: [0, 0, 1, 5, 8, 11, 14] },
+    tempered:     { ac: [15, 16, 16, 17, 18, 18, 19], hp: [1, 2, 6, 9, 9, 12, 12], tempered: true },
+    wavercloak:   { ac: [13, 14, 14, 15, 16, 16, 17], hp: [3, 3, 7, 10, 10, 13, 13], veil: 1 }, // veil — сколько ходов врагов нет помехи после раны
+    sporeshell:   { ac: [15, 16, 17, 18, 18, 19, 19], spores: [3, 4, 4, 5, 5, 6, 6], charges: 1, hp: [3, 3, 3, 4, 7, 7, 10] }, // ходов держится облако
+    bonesetter:   { mend: [2, 2, 2.5, 2.5, 2.75, 3, 3.25], hp: [0, 3, 5, 10, 13, 16, 19] },
+    terrorskull:  { fear: [3, 3, 3, 4, 4, 5, 5], hp: [0, 3, 5, 9, 12, 15, 18], charges: 1 },
+    pusher:       { ram: [2, 2, 3, 4, 5, 6, 7], far: [1, 1, 1, 2, 2, 2, 3], aim: 4, charges: 3, hp: [0, 3, 8, 10, 13, 16, 19] },
+    dodger:       { charges: [3, 3, 4, 4, 5, 5, 6], hp: [2, 7, 7, 12, 15, 18, 21], evade: true, ac: [0, 0, 1, 1, 1, 2, 2] },
+    smokering:    { smoke: [4, 4, 6, 6, 6, 7, 7], hp: [1, 6, 10, 16, 19, 22, 25], charges: 1 },
+    madaxe:       { dice: [1, 12], dmg: [4, 5, 7, 7, 8, 9, 10], hit: [0, 0, 0, 1, 1, 1, 2], hp: [2, 2, 2, 7, 10, 13, 16], rooted: true },
+    turtleshell:  { ac: [17, 18, 19, 20, 21, 21, 22], hp: [5, 5, 5, 5, 5, 8, 8], lag: 3 }, // каждый lag-й шаг пропадает
+  };
+
+  /* Правила второй волны: радиус спор; с какой ступени вещь снимает проклятую; какие объявленные приёмы — броски (их ловят перчатки). */
+  const WAVE2 = { sporeRadius: 2, curseTier: 2, thrown: ['knives', 'brazier_throw'] };
+
+  /* Мимик-сундук, проглотивший вещь (docs/release-3.md, «Мимик»): что даёт ему каждая вещь — items, числа свойства — effects.
+   * Массивы из 7 чисел — по силе вещи, как в ITEMS. Мимик получает только это свойство, а не числа самой вещи.
+   * Действует и против меча, и против лука; защита такова, что попасть по мимику можно не реже minHit. */
+  const MIMIC_GIFT = {
+    minHit: 0.35, minTier: 1, shutAc: 4, // shutAc — «захлопнулся»: защита от дальних атак
+    effects: {
+      damage:  { dmg: [1, 1, 2, 3, 3, 4, 4] },
+      health:  { hp: [4, 6, 9, 12, 15, 18, 21] },
+      fire:    { burn: [1, 1, 2, 2, 3, 3, 4] },              // ходов горит клетка укушенного
+      cold:    { turns: [1, 1, 1, 1, 1, 1, 1] },             // следующих атак героя с помехой
+      wound:   { wound: [1, 1, 2, 2, 3, 3, 4], woundTurns: 3 },
+      heal:    { heal: [2, 3, 4, 5, 6, 7, 8] },              // за укус
+      armor:   { ac: [1, 1, 2, 2, 3, 3, 3] },
+      soak:    { soak: [1, 1, 2, 2, 3, 3, 3] },              // вычет из удара, но не меньше 1 урона
+      thorns:  { thorns: [1, 2, 2, 3, 3, 4, 4] },
+      reflect: { every: 2 },                                 // только промах: стрела назад не чаще раза в every ходов, меч — помеха следующей атаке
+      absorb:  { absorb: [1, 1, 2, 2, 3, 3, 3] },            // и стрелы, и меч; не меньше 1 урона
+      revive:  { revive: [0.2, 0.25, 0.3, 0.4, 0.45, 0.5, 0.5] },
+      push:    { cells: 1 },
+      spit:    { dice: [1, 6], dmg: [0, 0, 1, 2, 2, 3, 3], range: 5 },
+      smoke:   { turns: [2, 2, 2, 3, 3, 3, 3] },             // smoke, spores, fear — один раз за бой
+      spores:  { turns: [2, 2, 3, 3, 3, 4, 4] },
+      fear:    { turns: [1, 1, 1, 2, 2, 2, 2] },
+    },
+    items: {
+      sword: 'damage', axe: 'damage', spear: 'damage', dagger: 'damage', quiver: 'damage', janus: 'damage', lastword: 'damage',
+      despair: 'damage', bloodpact: 'damage', madaxe: 'damage', wraps: 'damage', blackarrow: 'damage',
+      health: 'health', purity: 'health', bonesetter: 'health', shadowcloak: 'health', dodger: 'health',
+      fireblade: 'fire', frost: 'cold', ragged: 'wound', leech: 'heal', blood: 'heal',
+      shield: 'armor', chainmail: 'armor', leather: 'armor', plate: 'armor', tempered: 'armor', turtleshell: 'armor', wavercloak: 'armor',
+      guard: 'armor', throwshield: 'armor', floatshield: 'armor',
+      slimehide: 'soak', spikeshield: 'thorns', mirrorshield: 'reflect', catcher: 'absorb', phoenix: 'revive',
+      might: 'push', ramshield: 'push', pusher: 'push',
+      bow: 'spit', longbow: 'spit', firebow: 'spit', splitbow: 'spit', vendetta: 'spit',
+      smokering: 'smoke', sporeshell: 'spores', terrorskull: 'fear',
+    },
   };
 
   const FEATS = {
@@ -146,7 +252,8 @@
   };
 
   return {
-    HERO, ENEMIES, MICROBE_BIT, AI, NOISE, RATS, SLIME, MIMIC, SHIELD, SHAMAN, MOTHER, GARRICK,
-    BOSS, MICROBE, DRAGON, FIRE, SPIKES, FALL, PUSH, LOOT, LUCK, SCORE, ITEMS, FEATS,
+    HERO, ENEMIES, MICROBE_BIT, AI, NOISE, RATS, SLIME, BRUTE, GHOST, RALLY, MIMIC, SHIELD, SHAMAN, MOTHER, GARRICK,
+    BOSS, MICROBE, DRAGON, FIRE, SPIKES, FALL, PUSH, LOOT, LUCK, SCORE, ITEMS, FEATS, DODGE, TRAITS, SPECIALS,
+    WAVE2, MIMIC_GIFT,
   };
 });

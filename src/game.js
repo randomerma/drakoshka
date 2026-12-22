@@ -6,9 +6,10 @@
 (function (root) {
   'use strict';
 
-  const { MapGen, Content, Rules, Items, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
+  const { MapGen, Content, Rules, Items, AI, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
   const { W, H, WALL, FLOOR, CHASM, idx, inside } = MapGen;
-  const { OBJECTS, ENEMIES, MARKERS } = Content;
+  const { OBJECTS, ENEMIES, MARKERS, TRAITS = {}, INNATE = {} } = Content;
+  const TONGUED = !!(AI.STRIKES && AI.STRIKES.tongue); // умеет ли уже мимик бить языком
   const $ = (id) => document.getElementById(id);
   const canvas = $('view');
   const stage = $('stage');
@@ -30,6 +31,7 @@
   const HOLD_MS = 450;
   const STEP_MS = 110;
   const PHASE_MS = 1900;  // на столько рассчитан показ бросков стаи, ходьба и эффекты сверх этого
+  const LATE_MS = 1000;   // после этого остаток вражеской фазы идёт свёрнуто
   const SPEEDS = { normal: ['Обычно', 1], fast: ['Быстро', 0.5], off: ['Без анимации', 0] };
 
   let run = null;
@@ -42,15 +44,23 @@
   let quiet = true;       // в показе нет бросков: новый тап можно запомнить на потом
   let queued = null;
   let walk = null;
-  let aiming = false;     // выбор клетки для толчка
+  let aiming = null;      // выбор клетки: { type: 'push' } или { type: 'use', slot, name, cells }
   let speed = SPEEDS[Platform.readSpeed()] ? Platform.readSpeed() : 'normal';
   let hurry = false;
   let rate = 1;
   const stats = { foePhase: 0, foeRolls: 0 };
 
   const cellOf = (p) => idx(p.x, p.y);
+  /* Замаскированный мимик, которого герой видел своими глазами: номер → клетка. Подмену, случившуюся в темноте
+   * на уже разведанной клетке, экран не показывает и в пути не учитывает. */
+  let noted = new Map();
+  const known = (e) => !e.disguised || noted.get(e.id) === cellOf(e);
+  let tipped = new Set(); // клетки опрокинутых жаровен: в правилах это обычный щебень
   const same = (a, b) => a.x === b.x && a.y === b.y;
   const dist = Combat.dist;
+  const DIRS = Combat.DIRS8 || Combat.DIRS;
+  /* Соседняя клетка, до которой можно дотянуться: угол стены её не закрывает. */
+  const near = (p, from = show.hero) => dist(p, from) === 1 && (!Combat.isNear || Combat.isNear(run, from, p));
   const sees = (p) => inside(p.x, p.y) && visible[cellOf(p)] === 1;
   const spotted = (e) => !e.disguised && sees(e); // только такого врага интерфейс вправе показать
   const foeAt = (p) => show.enemies.find((e) => same(e, p) && spotted(e));
@@ -59,9 +69,10 @@
 
   function copy(s) {
     return {
-      ...s, hero: { ...s.hero, gear: { ...s.hero.gear }, feats: s.hero.feats.slice() },
-      map: { ...s.map, secret: s.map.secret && { ...s.map.secret }, objects: s.map.objects.map((o) => ({ ...o })), dragon: s.map.dragon && { ...s.map.dragon } },
+      ...s, hero: { ...s.hero, gear: { ...s.hero.gear }, feats: s.hero.feats.slice(), charges: { ...s.hero.charges } },
+      map: { ...s.map, secret: s.map.secret && { ...s.map.secret }, objects: s.map.objects.map((o) => (o.type === 'rubble' && tipped.has(cellOf(o)) ? { ...o, tipped: true } : { ...o })), dragon: s.map.dragon && { ...s.map.dragon } },
       enemies: s.enemies.map((e) => ({ ...e })), corpses: s.corpses.slice(), fires: s.fires.slice(), infection: s.infection.slice(),
+      smoke: (s.smoke || []).slice(), // в старых сохранениях дыма нет
     };
   }
 
@@ -69,9 +80,10 @@
   let lightSign = '';
   const scene = {
     get map() { return show.map; },
-    get hero() { return show.hero; },
+    /* Скрытый дымным кольцом герой полупрозрачен. */
+    get hero() { return show.hero.unseen > 0 && show.hero.alpha === undefined ? { ...show.hero, alpha: 0.5 } : show.hero; },
     get corpses() { return show.corpses; },
-    get beings() { return [...show.enemies, show.map.npc, show.map.dragon].filter(Boolean); },
+    get beings() { return [...show.enemies.filter(known), show.map.npc, show.map.dragon].filter(Boolean); },
     get explored() { return explored; },
     get visible() { return visible; },
     get target() { return walk && walk.target; },
@@ -85,6 +97,7 @@
   function look() {
     visible = Combat.visible(show);
     visible.forEach((v, c) => { if (v) explored[c] = 1; });
+    for (const e of show.enemies) if (e.disguised && sees(e)) noted.set(e.id, cellOf(e));
     view.dirty = true;
   }
   /* Свет пересчитывается, только если изменились огни или преграды. */
@@ -95,11 +108,13 @@
     lightSign = sign;
     shut = Uint8Array.from(show.map.tiles, (t) => (t === WALL ? 1 : 0));
     for (const o of show.map.objects) if (o.opaque) shut[cellOf(o)] = 1;
-    for (const e of show.enemies) if (e.disguised && OBJECTS[e.disguised].opaque) shut[cellOf(e)] = 1;
+    for (const e of show.enemies) if (e.disguised && known(e) && OBJECTS[e.disguised].opaque) shut[cellOf(e)] = 1;
     if (!force) view.updateLights();
   }
 
   function adoptFloor(next) {
+    noted = new Map();
+    tipped = new Set();
     show = copy(next);
     explored = new Uint8Array(W * H);
     enterScene();
@@ -121,11 +136,16 @@
   function sync() {
     if (show.floor !== run.floor) return adoptFloor(run);
     const opened = !!run.map.secret && run.map.secret.open !== show.map.secret.open;
+    for (const e of show.enemies) if (e.disguised === null && hiding(e.id)) noted.delete(e.id); // спрятался снова: пока не увидим, не знаем где
     show = copy(run);
     if (opened) return rebuild(run.map);
     look();
     relight();
   }
+
+  const hiding = (id) => run.enemies.some((e) => e.id === id && e.disguised);
+  /* Особенности, которые ещё действуют: сорванная броня и погашенный толчок уже нет. */
+  const active = (e) => (e.traits || []).filter((id) => TRAITS[id] && !(id === 'armored' && e.bare) && !(id === 'steady' && e.steadied));
 
   // ---------- время и анимация ----------
 
@@ -183,6 +203,42 @@
       if (t === 1) { delete b.dx; delete b.dy; }
     });
   }
+  /* Мгновенные перемещения: прыжок по дуге, рывок со следом, нырок под землю, перенос. */
+  const SWAP_MS = 200;
+  const LEAPS = { leap: 240, dash: 150, burrow: 200, blink: 200 };
+  const DUST = { burrow: ['#7d6a55', '#4a3a2c', '#a08a6c'], blink: ['#aaa6b0', '#5d5964'], microbe: ['#9bdc4a', '#c25ad0'] };
+  async function vault(b, { from, to, how }) {
+    const puff = (p) => { if (sees(p)) effect(Fx.burst({ ...p }, how === 'blink' && b.type === 'microbe' ? DUST.microbe : DUST[how], 12, 0.8, 380)); };
+    if (how === 'leap') {
+      await tween(LEAPS.leap, (t) => {
+        b.dx = (from.x - to.x) * (1 - t);
+        b.dy = (from.y - to.y) * (1 - t);
+        b.lift = Math.sin(t * Math.PI) * 1.1;
+        b.grow = 1 + Math.sin(t * Math.PI) * 0.2;
+      });
+      for (const key of ['dx', 'dy', 'lift', 'grow']) delete b[key];
+      if (!sees(to)) return;
+      effect(Fx.ring({ ...to }, 1.7, '#e9dfd2', 380));
+      effect(Fx.burst({ ...to }, ['#8d8581', '#6b6462'], 16, 1.3));
+      return shake(7);
+    }
+    if (how === 'dash') {
+      effect(Fx.trail({ ...from }, { ...to }, '#ffe066'));
+      return slide(b, from, to, LEAPS.dash);
+    }
+    /* Исчез на старом месте, появился на новом. */
+    let there = false;
+    puff(from);
+    await tween(LEAPS[how], (t) => {
+      if (t >= 0.5 && !there) { there = true; puff(to); }
+      Object.assign(b, t < 0.5 ? { x: from.x, y: from.y } : { x: to.x, y: to.y });
+      const k = Math.abs(1 - t * 2);
+      b.alpha = k;
+      if (how === 'burrow') b.grow = 0.3 + 0.7 * k;
+    });
+    delete b.alpha;
+    delete b.grow;
+  }
   function flash(b, color) {
     b.flash = color;
     setTimeout(() => { delete b.flash; view.dirty = true; }, 110);
@@ -205,13 +261,19 @@
   };
   const typeName = (type) => (ENEMIES[type] || MARKERS[type] || OBJECTS[type]).name;
   const SOURCES = { fire: 'огонь', spikes: 'шипы', fall: 'падение', infection: 'зараза', lightning: 'молния', chain: 'цепь', dragon_fire: 'огонь дракошки',
-    barrel: 'бочка', collide: 'столкновение', thorns: 'шипы щита', reflect: 'отражённая стрела', splitbow: 'вторая цель', dagger: 'кинжал' };
+    barrel: 'бочка', column: 'колонна', collide: 'столкновение', spin: 'круговой удар', leap: 'прыжок', charge: 'таран', knives: 'ножи', spit: 'плевок', brazier_throw: 'жаровня', brazier: 'жаровня', thorns: 'шипы щита', reflect: 'отражённая стрела', cold: 'холод', wound: 'рана', bloodpact: 'кровавый договор', tongue: 'язык', book: 'книга', books: 'книга', throwshield: 'летучий щит', blackarrow: 'чёрная стрела', splitbow: 'вторая цель', dagger: 'кинжал' };
   const nameOf = (id) => {
     if (id === 'hero') return 'Вы';
     if (id === 'dragon') return 'Дракошка';
     const b = being(id);
-    return b ? typeName(b.type) : '';
+    return b ? titled(b, 1) : '';
   };
+  /* «Увёртливый скелет-лучник»: в журнале хватает одной приставки, в карточке нужны все. */
+  function titled(e, limit = 9) {
+    const name = typeName(e.type);
+    const words = (e.traits || []).slice(0, limit).map((id) => TRAITS[id] && TRAITS[id][e.type === 'rats' ? 'many' : 'one']).filter(Boolean);
+    return words.length ? [words[0], ...words.slice(1).map((w) => w.toLowerCase()), name.toLowerCase()].join(' ') : name;
+  }
   const colors = {
     rats: ['#7d6a5e', '#b3261e'], skeleton_archer: ['#e6dfc8', '#a99a82'], slime: ['#7ac74a', '#4e8f30'], ghost: ['#dff2ff', '#93bfdc'],
     microbe: ['#c25ad0', '#9bdc4a'],
@@ -220,6 +282,8 @@
 
   let swing = null;       // замах ждёт исхода броска: { who, target, style, from, to }
   let swarm = false;      // вражеских бросков больше двух — показываем пачкой
+  let fumbled = null;     // чей провал только что назван: событие stagger следом не повторяем
+  let thrown = false;     // замах — бросок щита: летит щит, а не стрела
   async function finishSwing(hit) {
     const a = swing;
     swing = null;
@@ -228,6 +292,11 @@
     if (a.style === 'shoot') {
       const to = hit ? a.to : { x: a.to.x + (a.to.y === a.from.y ? 0.3 : 0.55), y: a.to.y + (a.to.x === a.from.x ? 0.3 : 0.45) };
       const time = Math.min(260, 60 + dist(a.from, a.to) * 32);
+      if (thrown && a.who === 'hero') {
+        thrown = false;
+        effect(Fx.lob(a.from, to, ['#a9b9cc', '#e0b04c'], { life: ms(time * 2), size: 0.5, high: 0.15, back: true }));
+        return pause(time);
+      }
       effect(Fx.arrow(a.from, to, ms(time)));
       return pause(time);
     }
@@ -238,6 +307,47 @@
   }
 
   const SHOW = {
+    /* Критический провал: единица на кубике. */
+    async fumble(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      if (ev.effect === 'guard_down') b.low = true;
+      if (ev.effect !== 'far' && ev.effect !== 'escape') fumbled = ev.who; // помеху уже назвали здесь
+      if (!noticed(ev.who)) return;
+      const own = ev.who === 'hero';
+      const text = Texts.FUMBLES[own ? 'hero' : 'foe'][ev.effect] || 'провал';
+      say(b, 'провал!', own ? '#ff9c88' : '#ffe27a', 0.42);
+      log(own ? text : nameOf(ev.who) + ': ' + text, own ? 'bad' : 'good');
+      if (own) Platform.buzz('hurt');
+      if (ev.x === undefined) return;
+      const from = { x: b.x, y: b.y };
+      if (ev.effect === 'stray') effect(Fx.arrow(from, { x: ev.x, y: ev.y }, ms(160)));
+      else flying.push(lunge(b, ev));
+      await pause(100);
+    },
+    /* Жаровню опрокинули: угли летят дальше. */
+    async tip(ev) {
+      tipped.add(cellOf(ev));
+      alter(ev, 'rubble');
+      const bowl = show.map.objects.find((o) => same(o, ev) && o.type === 'rubble');
+      if (bowl) bowl.tipped = true;
+      relight();
+      if (!sees(ev)) return;
+      ev.cells.forEach((c) => effect(Fx.lob({ x: ev.x, y: ev.y }, c, ['#e0561c', '#ffc94d'], { life: ms(170), size: 0.22, high: 0.5 })));
+      effect(Fx.burst(ev, ['#ffb53d', '#6b6462', '#e0561c'], 14, 0.9));
+      shake(4);
+      log('Жаровня опрокинута, угли рассыпались');
+      await pause(150);
+    },
+    async topple(ev) {
+      if (!sees(ev.from) && !ev.cells.some(sees)) return;
+      const end = ev.cells[ev.cells.length - 1] || ev.from;
+      effect(Fx.pillar(ev.from, end, ms(200)));
+      await pause(180);
+      ev.cells.filter(sees).forEach((c) => effect(Fx.burst(c, ['#847c79', '#aaa29d', '#6b6462'], 12, 0.9)));
+      shake(7);
+    },
+
     invalid(ev) { hint(Texts.REASONS[ev.reason] || (OBJECTS[ev.reason] ? OBJECTS[ev.reason].name + (/^(crate|urn|column|burrow)$/.test(ev.reason) ? '. Долгое нажатие: разбить' : '') : 'Так нельзя')); },
 
     async roll(ev) {
@@ -250,7 +360,7 @@
         dice.setSpeed(speed === 'off' ? 'off' : hurry || ev.purpose !== 'attack' ? 'fast' : speed);
         $('pack').classList.remove('on');
         await dice.play(ev);
-      } else if (swarm) {
+      } else if ((swarm && ev.purpose !== 'dodge') || ev.check === 'contest') { // итог состязания виден и на кубике героя
         packRow(ev);
         await pause(ev.purpose === 'attack' ? 200 : 80);
       } else {
@@ -262,6 +372,12 @@
         const b = being(ev.targetId);
         if (b) say(b, 'мимо', '#c9bfc4', 0.36);
         log(ev.whoId === 'hero' ? 'Вы промахнулись' : nameOf(ev.whoId) + ': мимо');
+      }
+      if (ev.purpose === 'dodge' && ev.outcome === 'success') {
+        await finishSwing(false);
+        const b = being(ev.whoId);
+        if (b) say(b, b.type === 'rats' ? 'увернулись' : 'увернулся', '#9fe07a', 0.38);
+        log(nameOf(ev.whoId) + ': увёртка, стрела мимо');
       }
       if (ev.check === 'escape' && ev.outcome === 'success') log('Вы вырвались', 'good');
     },
@@ -318,9 +434,44 @@
       b.y = ev.to.y;
       if (ev.who === 'hero') { look(); following = true; }
       if (ev.who !== 'hero' && !before && !noticed(ev.who)) return;
+      if (LEAPS[ev.how]) { await settle(); return vault(b, ev); }
       const walked = ev.how === 'walk';
       flying.push(slide(b, ev.from, ev.to, walked ? STEP_MS : 170, walked));
       if (!walked) await settle();
+    },
+
+    /* С «Бронированного» сорвало броню. */
+    async strip(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      b.bare = true;
+      if (!noticed(ev.who)) return;
+      say({ x: b.x, y: b.y + 1.3 }, 'броня слетела!', '#8ff08a', 0.4); // ниже числа урона
+      effect(Fx.burst({ x: b.x, y: b.y }, ['#c9d6e4', '#6f7a88'], 14, 1));
+      log(typeName(b.type) + ': броня сорвана до конца боя', 'good');
+      await pause(120);
+    },
+    /* Обмен местами: оба скользят навстречу друг другу. */
+    async swap(ev) {
+      const a = being(ev.who);
+      const b = being(ev.target);
+      if (!a || !b) return;
+      const mine = ev.target === 'hero';
+      const seen = noticed(ev.who) || noticed(ev.target);
+      if (!ev.success) {
+        if (!seen) return;
+        await lunge(a, b);
+        say(mine ? b : a, 'устоял', '#c9bfc4', 0.34);
+        return log(nameOf(ev.who) + ': обмен местами не удался', mine ? 'good' : '');
+      }
+      Object.assign(a, { x: ev.to.x, y: ev.to.y });
+      Object.assign(b, { x: ev.from.x, y: ev.from.y });
+      if (mine) { look(); following = true; }
+      if (!seen && !noticed(ev.who)) return;
+      effect(Fx.trail({ ...ev.from }, { ...ev.to }, '#8fd0ff', 320));
+      await Promise.all([slide(a, ev.from, ev.to, SWAP_MS), slide(b, ev.to, ev.from, SWAP_MS)]);
+      if (mine) { say(b, 'поменялись местами', '#ff9c88', 0.36); Platform.buzz('hurt'); }
+      log(nameOf(ev.who) + ': обмен местами ' + (mine ? 'с вами' : 'со своим'), mine ? 'bad' : '');
     },
 
     turn(ev) { const b = being(ev.who); if (b) b.facing = ev.facing; },
@@ -330,6 +481,11 @@
       const a = being(ev.who);
       const b = being(ev.target);
       if (a && b) await lunge(a, b);
+      if (ev.steady && b) {
+        b.steadied = true;
+        say(b, 'устоял', '#e0b04c', 0.4);
+        return log(nameOf(ev.target) + ': первый толчок не взял, толкните ещё раз');
+      }
       if (!ev.success && b) { say(b, 'устоял', '#c9bfc4', 0.34); log(ev.target === 'hero' ? 'Вы устояли на ногах' : nameOf(ev.target) + ': устоял'); }
       if (ev.success && ev.who === 'hero' && b) log('Толчок удался: ' + nameOf(ev.target).toLowerCase());
       if (ev.success && ev.target === 'hero') { log('Вас толкнули', 'bad'); Platform.buzz('hurt'); }
@@ -337,8 +493,9 @@
 
     async pull(ev) {
       const b = being(ev.who);
-      if (b) effect(Fx.chain(b, ev.from));
-      log('Цепь тащит вас к боссу', 'bad');
+      const licked = b && b.type === 'mimic';
+      if (b) effect(licked ? Fx.tongue(b, ev.from) : Fx.chain(b, ev.from));
+      log(licked ? 'Язык тащит вас к мимику' : 'Цепь тащит вас к боссу', 'bad');
       await pause(180);
     },
 
@@ -392,28 +549,56 @@
       if (ev.who === 'dragon') show.dragonFire = ev.cells;
       else {
         const b = being(ev.who);
-        if (b) b.telegraph = { attack: ev.attack, cells: ev.cells, in: ev.in };
+        if (b) b.telegraph = { attack: ev.attack, cells: ev.cells, in: ev.in, from: ev.from };
       }
       if (!ev.cells.some(sees)) return;
       const inside = ev.cells.some((c) => same(c, show.hero)) && ev.who !== 'dragon';
-      if (noticed(ev.who)) log(nameOf(ev.who) + ': ' + { smash: 'замахивается', lightning: 'зовёт молнию', chain: 'раскручивает цепь', dragon_fire: 'набирает огонь' }[ev.attack], inside ? 'bad' : '');
+      if (noticed(ev.who)) log(nameOf(ev.who) + ': ' + moveOf(ev.attack).sign, inside ? 'bad' : '');
       if (inside) Platform.buzz('hit');
       await pause(160);
     },
-    async strike(ev) {
+    async strike(ev, next) {
+      const mark = being(ev.who) && being(ev.who).telegraph;
       if (ev.who === 'dragon') show.dragonFire = null;
       else { const b = being(ev.who); if (b) b.telegraph = null; }
       const cells = ev.cells.filter(sees);
       if (!cells.length) return;
+      const by = being(ev.who);
+      const from = by && { x: by.x, y: by.y };
+      const middle = ev.cells[Math.floor(ev.cells.length / 2)];
+      const debris = () => cells.forEach((c) => effect(Fx.burst(c, ['#8d8581', '#6b6462'], 6, 0.7)));
+      const jumps = next && next.kind === 'move' && next.who === ev.who && LEAPS[next.how]; // дальше сам полёт, ждать нечего
       if (ev.attack === 'lightning') { cells.forEach((c) => effect(Fx.bolt(c))); shake(5); } else if (ev.attack === 'chain') {
-        const b = being(ev.who);
-        if (b) effect(Fx.chain(b, ev.cells[ev.cells.length - 1]));
+        if (by) effect(Fx.chain(by, ev.cells[ev.cells.length - 1]));
+      } else if (ev.attack === 'tongue') {
+        if (by) effect(Fx.tongue({ ...from }, ev.cells.reduce((a, c) => (dist(c, from) > dist(a, from) ? c : a))));
+      } else if (ev.attack === 'spin') {
+        const wide = Math.max(1, ...ev.cells.map((c) => (from ? Math.max(Math.abs(c.x - from.x), Math.abs(c.y - from.y)) : 1)));
+        if (from) for (let r = 1; r <= wide; r++) effect(Fx.whirl(from, r));
+        effect(Fx.flash(cells, '#ffd9a0', 240));
+        shake(5);
+      } else if (ev.attack === 'leap' || ev.attack === 'charge') {
+        if (jumps) return;
+        effect(Fx.flash(cells, ev.attack === 'leap' ? '#a8e2ff' : '#ffe066', 240));
+        debris();
+        shake(6);
+        return pause(90);
+      } else if (ev.attack === 'knives') {
+        if (from) effect(Fx.knives(from, cells, ms(170)));
+      } else if (ev.attack === 'spit' || ev.attack === 'brazier_throw') {
+        const fire = ev.attack === 'brazier_throw';
+        if (from) effect(Fx.lob((fire && mark && mark.from) || from, middle, fire ? ['#6b6462', '#ffb53d'] : ['#7fc23a', '#c25ad0'], { life: ms(120), size: 0.42 }));
+        await pause(110);
+        effect(Fx.flash(cells, fire ? '#ff9a3d' : '#9bdc4a'));
+        cells.forEach((c) => effect(Fx.burst(c, fire ? ['#ffb53d', '#e0561c', '#fff0a8'] : ['#9bdc4a', '#c25ad0', '#4f8a22'], 7, 0.7)));
+        if (fire) shake(4);
+        return pause(40);
       } else {
         effect(Fx.flash(cells, ev.attack === 'smash' ? '#ffd9a0' : '#ff9a3d'));
         if (ev.attack === 'smash') { shake(6); cells.forEach((c) => effect(Fx.burst(c, ['#8d8581', '#6b6462'], 8, 0.7))); }
         else cells.forEach((c) => effect(Fx.burst(c, ['#ffb53d', '#e0561c', '#fff0a8'], 8, 0.7)));
       }
-      const b = being(ev.who);
+      const b = by;
       if (b && ev.attack === 'smash' && noticed(ev.who)) flying.push(lunge(b, cells[0]));
       await pause(200);
     },
@@ -436,6 +621,7 @@
     async reveal(ev) {
       const b = being(ev.who);
       if (!b) return;
+      if (swing && swing.style === 'shoot') await finishSwing(true); // стрела долетает, потом видно, что это было
       b.disguised = null;
       b.mode = 'chase';
       relight(true);
@@ -449,6 +635,30 @@
       Platform.buzz('hurt');
       await tween(260, (t) => { b.grow = 1 + Math.sin(t * Math.PI) * 0.35; });
       delete b.grow;
+    },
+    /* Дверь-мимик исчезла. О том, где она встанет снова, событий нет и быть не должно. */
+    vanish(ev) {
+      const b = being(ev.who);
+      const seen = b && noticed(ev.who);
+      noted.delete(ev.who);
+      if (seen) {
+        effect(Fx.burst({ x: b.x, y: b.y }, ['#7b4a26', '#aaa6b0', '#5d5964'], 18, 1));
+        log('Мимик исчез. Он ещё где-то здесь', 'bad');
+      }
+      drop(ev.who);
+      look();
+      relight();
+    },
+    /* Что проглотил мимик-сундук и чем это ему помогает. */
+    async artifact(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      b.swallowed = { item: ev.item, effect: ev.effect };
+      if (!noticed(ev.who)) return;
+      const { name, tier } = loadOf(b);
+      say({ x: b.x, y: b.y + 1.3 }, name, TIER_COLORS[tier], 0.38); // ниже, чем «Мимик!»
+      log('Мимик проглотил: ' + name, 'bad');
+      await pause(200);
     },
     grab(ev) { show.hero.heldBy = ev.who; say(show.hero, 'схвачен', '#ff9c88', 0.36); log('Мимик схватил вас', 'bad'); tags(); },
     release() { show.hero.heldBy = null; tags(); },
@@ -558,6 +768,52 @@
       Platform.buzz('good');
       await pause(250);
     },
+    opening(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      b.open = true;
+      if (!noticed(ev.who)) return;
+      say(b, 'бейте!', '#8ff08a', 0.42);
+      log(nameOf(ev.who) + ': не успевает закрыться, бейте', 'good');
+    },
+    smoke(ev) {
+      const known = new Set(show.smoke.map(cellOf));
+      show.smoke = [...show.smoke, ...ev.cells.filter((c) => !known.has(cellOf(c)))];
+      const cells = ev.cells.filter(sees);
+      cells.forEach((c) => effect(Fx.burst(c, ['#aaa6b0', '#5d5964'], 6, 0.6)));
+      if (cells.length) log('Всё затянуло дымом');
+    },
+    smoke_out(ev) { const out = new Set(ev.cells.map(cellOf)); show.smoke = show.smoke.filter((c) => !out.has(cellOf(c))); },
+    /* Вещь применена; что из этого вышло, скажут следующие события. */
+    async use(ev) {
+      const id = ev.item && ev.item.id ? ev.item.id : ev.item || show.hero.gear[ev.slot].id;
+      const { hero } = show;
+      const { name, use } = Items.ITEMS[id];
+      const now = usesOf(run.hero).find((u) => u.slot === ev.slot);
+      const mode = use === 'toggle' && now ? modeName(now) : '';
+      say(hero, mode || name, '#8fe6d8', 0.36);
+      log(name + (mode ? ': ' + mode.toLowerCase() : ''), 'good');
+      Platform.buzz('hit');
+      const at = ev.x === undefined ? null : { x: ev.x, y: ev.y };
+      thrown = id === 'throwshield';
+      if (id === 'pusher' && at) { effect(Fx.trail({ x: hero.x, y: hero.y }, at, '#8fe6d8', 300)); return pause(120); }
+      if (id === 'sporeshell') effect(Fx.burst(hero, ['#9bdc4a', '#d8ccb0', '#5f958f'], 30, 1.8, 800));
+      else if (id === 'terrorskull') effect(Fx.ring(hero, 5, '#c2a0ff', 900));
+      else if (id === 'bloodpact') effect(Fx.burst(hero, ['#b3261e', '#ff5a46'], 16, 0.9));
+      if (!at) { effect(Fx.ring(hero, 1.1, '#8fe6d8', 500)); await pause(150); }
+    },
+    mark(ev) {
+      show.hero.mark = ev.who;
+      if (noticed(ev.who)) { say(being(ev.who), 'помечен', '#ffd27a', 0.38); log(nameOf(ev.who) + ': цель вендетты на этом этаже', 'good'); }
+    },
+    wound(ev) { const b = being(ev.who); if (b) b.woundLeft = ev.turns; if (noticed(ev.who)) say(b, 'рана', '#ff8a70', 0.36); },
+    fear(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      Object.assign(b, { fear: ev.turns, telegraph: null });
+      if (noticed(ev.who)) { say(b, 'ужас!', '#c2a0ff', 0.42); log(nameOf(ev.who) + ': бежит в ужасе', 'good'); }
+    },
+    flee(ev) { if (noticed(ev.who)) { say(being(ev.who), 'на помощь!', '#ffd27a', 0.38); log(nameOf(ev.who) + ': бежит за подмогой', 'bad'); } },
     free_step() { show.hero.freeStep = true; },
     offer_choice() {}, // карточка откроется, когда показ хода закончится
 
@@ -635,9 +891,11 @@
       const b = being(ev.who);
       if (!b) return;
       b.staggered = true;
-      if (!noticed(ev.who)) return;
-      log(ev.who === 'hero' ? 'Вы сбиты с толку: следующая атака с помехой' : nameOf(ev.who) + ': следующая атака с помехой', ev.who === 'hero' ? 'bad' : 'good');
+      const told = fumbled === ev.who;
+      fumbled = null;
       if (ev.who === 'hero') tags();
+      if (told || !noticed(ev.who)) return;
+      log(ev.who === 'hero' ? 'Вы сбиты с толку: следующая атака с помехой' : nameOf(ev.who) + ': следующая атака с помехой', ev.who === 'hero' ? 'bad' : 'good');
     },
     door(ev) {
       if (ev.how === 'open') alter(ev, 'door_open');
@@ -729,9 +987,15 @@
       if (ev.id === 'lucky') { say(show.hero, 'переброс', '#ffe49a', 0.38); return log('Везучий: неудачный бросок переброшен', 'good'); }
       if (ev.id === 'pinned') return;
       if (ev.id === 'arrow_wasted') {
-        say(ev, 'не мимик', '#c9bfc4', 0.36);
-        return log(OBJECTS[ev.what].name + ': ' + Texts.MESSAGES.arrow_wasted);
+        const text = show.hero.kind === 'bow' ? Texts.MESSAGES.arrow_wasted : 'Обычный предмет, удар впустую'; // копьём
+        hint(text);
+        return log(text);
       }
+      if (ev.id === 'dodged') { say(show.hero, 'увернулись', '#8fe6d8', 0.4); return log('Кольцо ловкача: вы увернулись, осталось ' + ev.left, 'good'); }
+      if (ev.id === 'caught') { say(show.hero, 'поймали −' + ev.amount, '#8fe6d8', 0.38); return log('Перчатки ловца погасили урон: ' + ev.amount, 'good'); }
+      if (ev.id === 'beheaded') { if (noticed(ev.who)) say(being(ev.who), 'последний довод', '#ffd54a', 0.42); return; }
+      if (ev.id === 'stumble') { say(show.hero, 'шаг пропал', '#e08cff', 0.4); log('Панцирь черепахи: шаг пропал', 'bad'); return pause(120); }
+      if (ev.id === 'cloud_out') return log(ev.what === 'spores' ? 'Споры осели' : 'Дым рассеялся, вас снова видно');
       if (ev.id === 'resisted') { say(show.hero, 'защита', '#9fe07a', 0.38); return log('Амулет снял весь урон', 'good'); }
       if (ev.id === 'shove_blocked' && ev.what) return log(OBJECTS[ev.what].name + ': дальше не сдвинуть');
       if (Texts.MESSAGES[ev.id]) log(Texts.MESSAGES[ev.id], ev.id === 'boss_dead' || ev.id === 'surge' ? 'good' : '');
@@ -761,21 +1025,31 @@
   const drop = (id) => { show.enemies = show.enemies.filter((e) => e.id !== id); view.dirty = true; };
 
   /* Эти события идут поверх ходьбы, остальные ждут, пока все дойдут. */
-  const LOOSE = new Set(['move', 'turn', 'offer_choice', 'noise', 'door', 'hear', 'lost', 'infect', 'fire_out', 'release']);
+  const LOOSE = new Set(['move', 'turn', 'smoke', 'smoke_out', 'offer_choice', 'noise', 'door', 'hear', 'lost', 'infect', 'fire_out', 'release']);
 
   const isDice = (e) => e.kind === 'roll' && !e.path; // бочка тоже приходит как roll
+  /* Сколько займёт приём врага на экране сверх бросков и ходьбы. */
+  const trickTime = (e) => (typeof e.who !== 'number' ? 0 : e.kind === 'telegraph' ? 160 : e.kind === 'strike' ? 200 : e.kind === 'move' ? LEAPS[e.how] || 0 : e.kind === 'swap' ? SWAP_MS : 0);
   async function play(events, id) {
-    const foeRolls = events.filter((e) => isDice(e) && e.side === 'enemy' && (noticed(e.whoId) || e.targetId === 'hero'));
+    const foeRolls = events.filter((e) => isDice(e) && e.side === 'enemy' && e.purpose !== 'dodge' && (noticed(e.whoId) || e.targetId === 'hero'));
     swarm = foeRolls.length > 2;
     const expected = foeRolls.reduce((sum, e) => sum + (e.purpose === 'attack' ? 350 : 150), 0);
-    const foeRate = swarm ? Math.min(1, PHASE_MS / expected) : 1;
+    const tricks = events.reduce((sum, e) => sum + trickTime(e), 0);
+    const foeRate = Math.min(1, PHASE_MS / Math.max(1, (swarm ? expected : 0) + tricks));
     swing = null;
+    thrown = false;
+    fumbled = null;
     let foeStart = 0;
     if (swarm) $('pack').replaceChildren();
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       const foe = typeof ev.who === 'number' || ev.side === 'enemy';
       rate = foe ? foeRate : 1;
+      if (foeStart && performance.now() - foeStart > LATE_MS) { // затянулось: остальное сворачиваем
+        if (!swarm) $('pack').replaceChildren();
+        swarm = true;
+        rate = Math.min(rate, 0.3);
+      }
       if (!foeStart && typeof ev.who === 'number' && /^(move|attack|strike|telegraph|notice)$/.test(ev.kind)) foeStart = performance.now();
       if (!LOOSE.has(ev.kind)) await settle();
       if (id !== game) return;
@@ -825,7 +1099,10 @@
     if (run.over) return Platform.clearSave();
     const known = show && show.floor === run.floor ? explored.slice() : new Uint8Array(W * H);
     Combat.visible(run).forEach((v, c) => { if (v) known[c] = 1; });
-    Platform.writeSave({ state: run, explored: known.join(''), talked });
+    const seen = new Map(show && show.floor === run.floor ? noted : []);
+    const now = Combat.visible(run);
+    for (const e of run.enemies) if (e.disguised && inside(e.x, e.y) && now[cellOf(e)]) seen.set(e.id, cellOf(e));
+    Platform.writeSave({ state: run, explored: known.join(''), talked, noted: [...seen], tipped: [...tipped] });
   }
 
   function afterwards(events) {
@@ -862,7 +1139,7 @@
 
   const door = (x, y) => { // дверью считается и то, что ею притворяется
     const o = show.map.objects.find((q) => q.x === x && q.y === y && /^door/.test(q.type));
-    return !!o || show.enemies.some((e) => e.x === x && e.y === y && e.disguised === 'door');
+    return !!o || show.enemies.some((e) => known(e) && e.x === x && e.y === y && e.disguised === 'door');
   };
   function passable(x, y) {
     if (!inside(x, y) || !explored[idx(x, y)]) return false;
@@ -876,11 +1153,50 @@
       show.enemies.some((e) => e.telegraph && e.telegraph.cells.some(here));
   }
 
-  const PASSING = new Set(['luck', 'lucky', 'pinned', 'resisted']); // сообщения, которые не прерывают ходьбу
+  const PASSING = new Set(['luck', 'lucky', 'pinned', 'resisted', 'stumble', 'cloud_out']); // сообщения, которые не прерывают ходьбу
   const STOP = new Set(['attack', 'telegraph', 'item', 'story', 'loot', 'open', 'reveal', 'grab', 'levelup', 'offer_choice', 'floor', 'end', 'fall', 'push', 'invalid', 'message', 'offer', 'steal']);
   const alarmed = (events) => events.some((e) => (e.kind === 'damage' && e.target === 'hero') ||
     (e.kind === 'notice' && noticed(e.who)) || (STOP.has(e.kind) && e.item !== 'gold' && !PASSING.has(e.id) && (typeof e.who !== 'number' || noticed(e.who) || e.target === 'hero')));
   const awake = (e) => spotted(e) && e.mode !== 'sleep';
+
+  /* Путь по восьми сторонам; при равной длине прямые шаги лучше косых. Срез угла решают правила (AI.corner),
+   * а мимо неразведанной клетки наискось не ведём, чтобы путь её не выдал. */
+  function route(from, to) {
+    if (!Combat.DIRS8) return MapGen.findPath(from, to, passable, risky);
+    const world = { tiles: show.map.tiles, obj: new Array(W * H).fill(null), who: new Array(W * H).fill(null) };
+    for (const o of show.map.objects) world.obj[cellOf(o)] = o;
+    for (const e of show.enemies) if (e.disguised && known(e)) world.who[cellOf(e)] = e;
+    const free = (a, b) => inside(b.x, b.y) && (a.x === b.x || a.y === b.y ||
+      (explored[idx(a.x, b.y)] && explored[idx(b.x, a.y)] && AI.corner(world, cellOf(a), cellOf(b)) < 0));
+    const STEP = 1000;
+    const cost = new Map([[cellOf(from), 0]]);
+    const prev = new Map();
+    const open = [cellOf(from)];
+    const closed = new Set();
+    while (open.length) {
+      let k = 0;
+      for (let i = 1; i < open.length; i++) if (cost.get(open[i]) < cost.get(open[k])) k = i;
+      const c = open.splice(k, 1)[0];
+      closed.add(c);
+      const a = { x: c % W, y: Math.floor(c / W) };
+      for (const [dx, dy] of DIRS) {
+        const b = { x: a.x + dx, y: a.y + dy };
+        if (!free(a, b) || !passable(b.x, b.y) || closed.has(cellOf(b))) continue;
+        const next = cost.get(c) + STEP + (dx && dy ? 1 : 0) + (risky(b.x, b.y) ? STEP * W * H : 0);
+        const n = cellOf(b);
+        if (cost.has(n) && cost.get(n) <= next) continue;
+        if (!cost.has(n)) open.push(n);
+        cost.set(n, next);
+        prev.set(n, c);
+      }
+    }
+    const goals = passable(to.x, to.y) ? [to] : DIRS.map(([dx, dy]) => ({ x: to.x + dx, y: to.y + dy })).filter((p) => inside(p.x, p.y) && free(p, to));
+    const best = goals.map(cellOf).filter((c) => cost.has(c)).sort((a, b) => cost.get(a) - cost.get(b))[0];
+    if (best === undefined) return null;
+    const path = [];
+    for (let c = best; prev.has(c); c = prev.get(c)) path.unshift({ x: c % W, y: Math.floor(c / W) });
+    return path;
+  }
 
   /* last — что сделать на месте вместо обычного подхода. */
   async function goTo(target, last) {
@@ -888,7 +1204,7 @@
     const known = new Set(show.enemies.filter(spotted).map((e) => e.id));
     view.dirty = true;
     for (let steps = 0; walk === me && steps < W * H; steps++) {
-      const path = MapGen.findPath(show.hero, target, passable, risky);
+      const path = route(show.hero, target);
       if (!path) { if (!steps) hint('Прохода туда пока не видно'); break; }
       if (!path.length && last) { walk = null; await last(); break; }
       if (!path.length) { // рядом с тем, на что нельзя встать
@@ -897,10 +1213,10 @@
       }
       const [next] = path;
       if (risky(next.x, next.y)) { hint('Дальше опасно. Чтобы шагнуть, нажмите на саму клетку'); break; }
-      const near = new Set(show.enemies.filter((e) => awake(e) && dist(e, show.hero) === 1).map((e) => e.id));
+      const beside = new Set(show.enemies.filter((e) => awake(e) && dist(e, show.hero) === 1).map((e) => e.id));
       const events = await perform({ type: 'move', ...next });
       if (!events || alarmed(events)) break;
-      if (show.enemies.some((e) => spotted(e) && (!known.has(e.id) || (awake(e) && dist(e, show.hero) === 1 && !near.has(e.id))))) break;
+      if (show.enemies.some((e) => spotted(e) && (!known.has(e.id) || (awake(e) && dist(e, show.hero) === 1 && !beside.has(e.id))))) break;
       if (!$('card').hidden || run.choices.length) break;
     }
     if (walk === me) walk = null;
@@ -945,12 +1261,12 @@
 
   /* Шаг после толчка: ровно один, дальняя клетка задаёт только направление. */
   const pitAt = (p) => show.map.objects.some((o) => same(o, p) && o.type === 'pit');
-  const stepCells = () => Combat.DIRS.map(([dx, dy]) => ({ x: show.hero.x + dx, y: show.hero.y + dy }))
-    .filter((p) => passable(p.x, p.y) || pitAt(p));
+  const around = () => DIRS.map(([dx, dy]) => ({ x: show.hero.x + dx, y: show.hero.y + dy })).filter((p) => inside(p.x, p.y) && near(p));
+  const stepCells = () => around().filter((p) => passable(p.x, p.y) || pitAt(p));
   function stepTo(c) {
     if (same(c, show.hero)) return act('wait');
-    if (dist(c, show.hero) === 1) return pitAt(c) ? askPit(c) : perform({ type: 'move', x: c.x, y: c.y });
-    const path = MapGen.findPath(show.hero, c, passable, risky);
+    if (near(c)) return pitAt(c) ? askPit(c) : perform({ type: 'move', x: c.x, y: c.y });
+    const path = route(show.hero, c);
     if (!path || !path.length) return hint('Прохода туда пока не видно');
     if (risky(path[0].x, path[0].y)) return hint('Там опасно. Чтобы шагнуть, нажмите на саму клетку');
     return perform({ type: 'move', ...path[0] });
@@ -964,7 +1280,7 @@
       if (wayOut()) act('descend');
       return;
     }
-    if (dist(c, show.hero) === 1) return touch(c);
+    if (near(c)) return touch(c);
     const foe = foeAt(c);
     if (foe) {
       if (!Combat.canAttack(run, c.x, c.y)) return foeCard(foe);
@@ -981,8 +1297,12 @@
 
   function strikeAt(c) {
     if (!run || run.over || busy) return;
-    if (dist(c, show.hero) !== 1 && !(foeAt(c) && Combat.canAttack(run, c.x, c.y)) && !Combat.canProbe(run, c.x, c.y)) return hint(same(c, show.hero) ? 'Себя бить незачем' : Texts.REASONS.not_adjacent);
-    setAiming(false);
+    /* Сундук, дверь или шкаф издали проверяют стрелой. Мимик это или нет, до выстрела не выдаём. */
+    const probe = !!Combat.canProbe && Combat.canProbe(run, c.x, c.y);
+    if (!near(c) && !probe && !(foeAt(c) && Combat.canAttack(run, c.x, c.y))) {
+      return hint(same(c, show.hero) ? 'Себя бить незачем' : dist(c, show.hero) === 1 ? Texts.REASONS.corner : Texts.REASONS.not_adjacent);
+    }
+    setAiming(null);
     return perform({ type: 'attack', x: c.x, y: c.y });
   }
 
@@ -1017,8 +1337,8 @@
     if (stairs && same(stairs, run.hero)) return 'stairs';
     return run.exitOpen && exit && same(exit, run.hero) ? 'exit' : null;
   }
-  const pushable = () => show.enemies.some((e) => spotted(e) && dist(e, show.hero) === 1) ||
-    show.map.objects.some((o) => /^(crate|oil_barrel)$/.test(o.type) && dist(o, show.hero) === 1);
+  const PUSHED = Combat.DIRS8 ? /^(crate|oil_barrel|brazier|column)$/ : /^(crate|oil_barrel)$/;
+  const pushCells = () => around().filter((p) => foeAt(p) || show.map.objects.some((o) => same(o, p) && PUSHED.test(o.type)));
 
   /* Почему нельзя: спрашиваем сами правила пробным ходом, забег при этом не меняется. */
   function refusal(type) {
@@ -1026,7 +1346,7 @@
     if (type === 'wait') return null;
     if (run.choices.length) return 'choice';
     if (run.hero.freeStep) return 'step_only';
-    if (type === 'push') return pushable() ? null : 'no_push';
+    if (type === 'push') return pushCells().length ? null : 'no_push';
     if (type === 'descend') return wayOut() ? null : run.exitOpen ? 'no_exit' : run.map.stairs ? 'no_stairs' : 'exit_shut';
     const bad = Combat.act(run, { type }).events.find((e) => e.kind === 'invalid');
     return bad ? bad.reason : null;
@@ -1051,24 +1371,103 @@
     if (busy) { if (walk) walk = null; else rush(); return; }
     walk = null;
     const bad = refusal(type);
-    if (bad) { setAiming(false); return hint(Texts.REASONS[bad] || 'Сейчас нельзя'); }
-    if (type === 'push') return setAiming(!aiming);
-    setAiming(false);
+    if (bad) { setAiming(null); return hint(Texts.REASONS[bad] || 'Сейчас нельзя'); }
+    if (type === 'push') return setAiming(aiming && aiming.type === 'push' ? null : { type: 'push', cells: pushCells() });
+    setAiming(null);
     if (type === 'descend' && wayOut() === 'exit') return askExit();
     return perform({ type });
   }
-  function setAiming(on) {
-    aiming = on;
-    if (on) hint('Кого или что толкнуть? Выберите соседнюю клетку', 4000);
-    buttons.push.b.classList.toggle('ready', on);
+  function setAiming(next) {
+    aiming = next;
+    if (next) dice.hide(); // догорающая панель закрыла бы клетки для выбора
+    if (next) hint(next.type === 'push' ? 'Кого или что толкнуть? Выберите подсвеченную клетку' : next.name + ': выберите подсвеченную клетку', 4000);
+    buttons.push.b.classList.toggle('ready', !!next && next.type === 'push');
+    if (run) { useButtons(); tags(); }
     view.dirty = true;
   }
   function aimAt(c) {
-    setAiming(false);
-    if (dist(c, show.hero) !== 1) return hint('Толчок отменён');
+    const { type, slot, cells } = aiming;
+    setAiming(null);
+    if (type === 'use') {
+      if (!cells.some((p) => same(p, c))) return hint('Отменено, ход не потрачен');
+      $('hint').classList.remove('on');
+      return perform({ type: 'use', slot, x: c.x, y: c.y });
+    }
+    if (!cells.some((p) => same(p, c))) return hint('Толчок отменён');
     $('hint').classList.remove('on');
     return perform({ type: 'push', x: c.x, y: c.y });
   }
+
+  // ---------- вещи с действием ----------
+
+  /* Пока правила вещей не знают, список пуст и кнопок нет. */
+  const usesOf = (hero) => (Items.uses ? Items.uses(hero) : []);
+  const modeName = (u) => (Texts.TOGGLES[u.id] || ['Выключено', 'Включено'])[u.active ? 1 : 0];
+  const limited = (u) => Number.isFinite(u.max) && u.max > 0;
+  /* Клетки, куда вещь сработает; только те, что герой видит. */
+  function useCells(slot) {
+    const cells = [];
+    visible.forEach((v, c) => {
+      const p = { x: c % W, y: Math.floor(c / W) };
+      if (v && Combat.canUse(run, slot, p.x, p.y)) cells.push(p);
+    });
+    return cells;
+  }
+  function useRefusal(u) {
+    if (run.over) return 'over';
+    if (run.choices.length) return 'choice';
+    if (run.hero.freeStep) return 'step_only';
+    if (limited(u) && !(u.left > 0)) return 'no_charges';
+    if (u.use === 'target') return null;
+    if (u.use === 'self' && u.active) return 'active';
+    const bad = Combat.act(run, { type: 'use', slot: u.slot }).events.find((e) => e.kind === 'invalid');
+    return bad ? bad.reason : null;
+  }
+  function useItem(slot) {
+    if (!run || run.over) return;
+    if (busy) { if (walk) walk = null; else rush(); return; }
+    walk = null;
+    closeCard();
+    const u = usesOf(run.hero).find((q) => q.slot === slot);
+    const again = aiming && aiming.slot === slot;
+    setAiming(null);
+    if (!u) return;
+    if (again) return hint('Отменено, ход не потрачен');
+    const bad = useRefusal(u);
+    if (bad) return hint((Texts.USE_REASONS[u.id] || {})[bad] || Texts.REASONS[bad] || 'Сейчас нельзя');
+    if (u.use !== 'target') return perform({ type: 'use', slot });
+    const cells = useCells(slot);
+    if (!cells.length) return hint(u.name + ': подходящей цели не видно');
+    return setAiming({ type: 'use', slot, name: u.name, cells });
+  }
+  const usesRow = el('div', { id: 'uses', hidden: true });
+  usesRow.setAttribute('role', 'group');
+  usesRow.setAttribute('aria-label', 'Вещи');
+  $('actions').prepend(usesRow);
+  function useButtons() {
+    const list = usesOf(run.hero);
+    const held = document.activeElement && document.activeElement.dataset.slot;
+    usesRow.hidden = !list.length;
+    usesRow.classList.toggle('many', list.length > 3);
+    usesRow.style.setProperty('--n', list.length);
+    usesRow.replaceChildren(...list.map((u) => {
+      const chosen = !!aiming && aiming.slot === u.slot;
+      const toggle = u.use === 'toggle';
+      const count = limited(u) ? '×' + u.left : '';
+      const note = chosen ? 'Отмена' : toggle ? modeName(u) : u.active && list.length < 4 ? 'Действует' : '';
+      const b = el('button', { type: 'button', onclick: (e) => { if (e.detail) b.blur(); useItem(u.slot); } },
+        el('span', { className: 'pic' }, itemPicture(run.hero.gear[u.slot]), ...(count ? [el('b', { textContent: count })] : [])),
+        el('span', { className: 'name' }, u.name, ...(note ? [el('small', { textContent: note })] : [])));
+      b.dataset.slot = u.slot;
+      b.className = chosen ? 'ready' : u.active ? 'on' : '';
+      if (toggle) b.setAttribute('aria-pressed', String(!!u.active));
+      b.setAttribute('aria-label', [u.name, note, count && 'осталось: ' + u.left].filter(Boolean).join(', '));
+      b.setAttribute('aria-disabled', String(!!useRefusal(u)));
+      if (held === u.slot) setTimeout(() => b.isConnected && b.focus({ preventScroll: true }));
+      return b;
+    }));
+  }
+
   function nextSpeed() {
     const all = Object.keys(SPEEDS);
     speed = all[(all.indexOf(speed) + 1) % all.length];
@@ -1111,8 +1510,12 @@
   function tags() {
     const list = [];
     if (show.story.medicine && show.story.dragon !== 'cured') list.push(['Лекарство у вас', 'pink']);
+    if (aiming && aiming.type === 'use') list.push(['Цель для вещи: ' + aiming.name, '']);
     if (show.hero.freeStep) list.push(['Можно сделать шаг', '']);
     if (show.hero.surge) list.push(['Всплеск: ход без ответа', '']);
+    if (show.hero.pact) list.push(['Следующее попадание сильнее', '']);
+    if (show.hero.unseen > 0) list.push(['Вас не видят, ходов: ' + show.hero.unseen, '']);
+    if (show.hero.spores > 0) list.push(['Споры вокруг вас, ходов: ' + show.hero.spores, '']);
     if (show.hero.staggered) list.push(['Следующая атака с помехой', 'bad']);
     if (show.hero.heldBy !== null) list.push(['Вас держит мимик', 'bad']);
     $('tags').replaceChildren(...list.map(([text, className]) => el('span', { textContent: text, className })));
@@ -1125,7 +1528,8 @@
     steps = step ? stepCells() : [];
     buttons.wait.text.textContent = step ? 'Остаться' : 'Ждать';
     if (step && quiet && !run.choices.length) hint('Можно сделать шаг', 4000);
-    targets = new Set(run.over || step ? [] : show.enemies.filter((e) => spotted(e) && dist(e, show.hero) > 1 && Combat.canAttack(run, e.x, e.y)).map((e) => e.id));
+    targets = new Set(run.over || step ? [] : show.enemies.filter((e) => spotted(e) && !near(e) && Combat.canAttack(run, e.x, e.y)).map((e) => e.id));
+    useButtons();
     buttons.descend.text.textContent = run.map.exit ? 'Выйти' : 'Спуститься';
     for (const [type, { b, text }] of Object.entries(buttons)) {
       if (type === 'speed') continue;
@@ -1193,14 +1597,15 @@
   // ---------- карточки ----------
 
   let asking = false;
-  function card({ sprite, title, note = '', text, life = '', choices = [] }) {
+  function card({ sprite, title, note = '', text, life = '', warn = '', extra = [], choices = [] }) {
     const h = el('h2', { textContent: title });
     if (note) h.append(el('small', { textContent: note }));
     const body = el('p', { textContent: text });
     const box = el('div');
     if (life) box.append(el('p', { className: 'life', textContent: life }));
+    if (warn) box.append(el('p', { className: 'warn', textContent: warn }));
     box.append(body);
-    const nodes = [picture(sprite), h, box];
+    const nodes = [picture(sprite), h, box, ...extra];
     if (choices.length) {
       nodes.push(el('div', { className: 'buttons' }, ...choices.map(([label, onclick, primary]) =>
         el('button', { type: 'button', textContent: label, className: primary ? 'primary' : '', onclick: () => { closeCard(); onclick(); } }))));
@@ -1221,13 +1626,20 @@
     return picture('item_' + item.id, '', slot === 'weapon' && kind === 'bow' ? 'item_bow' : SPARE[slot]);
   };
   /* Строка вещи: рисунок, имя цветом ступени, ступень и что даёт. */
-  function itemRow(item, hero, slot) {
+  function itemRow(item, hero, slot, worn) {
     if (!item) return el('span', { className: 'item' }, el('span', { className: 'none' }), el('span', {}, el('b', { textContent: 'Пусто' }), el('small', { textContent: Items.SLOTS[slot] })));
     const d = Items.describe(item, hero);
-    return el('span', { className: 'item t' + d.tier }, itemPicture(item), el('span', {}, el('b', { textContent: d.name }),
+    const cursed = isCursed(item);
+    const curse = cursed ? d.lines.filter((line) => CURSE.test(line)) : [];
+    const left = worn && Items.charge ? Items.charge(hero, slot) : null;
+    return el('span', { className: 'item t' + d.tier + (cursed ? ' cursed' : '') }, itemPicture(item), el('span', {}, el('b', { textContent: d.name }),
       el('small', { textContent: d.slotName + ', ' + d.tierName.toLowerCase() }),
-      el('span', { className: 'lines' }, ...d.lines.map((line) => el('span', { textContent: line })))));
+      el('span', { className: 'lines' }, ...d.lines.filter((line) => !curse.includes(line)).map((line) => el('span', { textContent: line })), ...(left ? [el('span', { textContent: 'Осталось зарядов: ' + left.left })] : [])),
+      ...(cursed ? [el('span', { className: 'curse' }, el('b', { textContent: 'Проклятие' }),
+        ...curse.map((line) => el('span', { textContent: line.replace(/^Проклятие:\s*/, '').replace(/^./, (ch) => ch.toUpperCase()) })))] : [])));
   }
+  const CURSE = /^(Проклятие:|Снять можно)/; // строки описания о проклятии
+  const isCursed = (item) => !!item && !!Items.ITEMS[item.id].cursed;
   const FROM = { chest: 'В сундуке', elite: 'Добыча с элиты', boss: 'Добыча с босса' };
   const MODES = { equip: 'Надеть', upgrade: 'Усилить надетое', gold: 'В золото' };
 
@@ -1240,7 +1652,7 @@
     let picked = single ? 0 : -1;
     choiceTime = performance.now();
     closeCard();
-    setAiming(false);
+    setAiming(null);
     const worn = el('div', { className: 'worn' });
     const row = el('div', { className: 'buttons' });
     const decide = (mode) => {
@@ -1268,6 +1680,7 @@
         if (mode === 'gold' && item) b.append(el('small', { textContent: '+' + Items.meltGold(item) }));
         return b;
       }));
+      if (isCursed(now) && !modes.includes('equip')) worn.append(el('p', { className: 'why', textContent: Texts.CURSE.locked }));
     }
     mark();
     const title = isItem ? FROM[choice.from] || 'Находка' : 'Уровень ' + choice.level;
@@ -1285,16 +1698,44 @@
   function closeCard() { $('card').hidden = true; asking = false; }
   $('card').addEventListener('click', () => { if (!asking) closeCard(); });
 
+  /* Проглоченная мимиком вещь: имя, ступень и что она ему даёт. */
+  function loadOf(e) {
+    const { item, effect: gives } = e.swallowed;
+    const about = Items.describe(typeof item === 'string' ? { id: item, tier: 1, plus: 0 } : item, run.hero);
+    return { name: about.name, tier: about.tier, gives: Texts.ARTIFACTS[gives] || (/\s/.test(gives || '') ? gives : '') };
+  }
+  function traitRow(name, { about, answer }, id) {
+    const p = el('p', { className: 'trait' });
+    if (id) p.append(el('img', { src: Fx.traitIcon(id), alt: '' }));
+    if (name) p.append(el('b', { textContent: name + '. ' }));
+    p.append(about + ' ', el('span', { textContent: answer }));
+    return p;
+  }
   function foeCard(e) {
     const more = [Texts.MODES[e.mode]];
     if (e.buff > 0) more.push('усилен');
-    if (e.open) more.push('открыт');
+    if (e.open) more.push('открыт для удара');
+    if (e.bare) more.push('броня сорвана');
+    if (e.steadied) more.push('толчок теперь пройдёт');
+    if (e.low) more.push('щит опущен');
+    if (e.tangled) more.push('цепь запуталась');
+    if (e.noWall) more.push('в стену не уйдёт');
+    if (e.fear > 0) more.push('в ужасе');
+    if (e.rally) more.push('бежит за подмогой');
+    if (e.woundLeft > 0) more.push('истекает кровью');
+    if (run.hero.mark === e.id) more.push('помечен');
     if (e.staggered) more.push('сбит с толку: следующая атака с помехой');
+    const t = e.telegraph;
+    const rows = active(e).map((id) => traitRow(TRAITS[id].name, TRAITS[id], id));
+    if (INNATE[e.type]) rows.unshift(traitRow('', INNATE[e.type]));
+    if (e.swallowed) { const { name, gives } = loadOf(e); rows.push(traitRow('Проглотил: ' + name, { about: gives, answer: '' })); }
     card({
-      sprite: e.type === 'mimic' ? 'mimic_' + e.disguise : e.type, title: typeName(e.type), note: more.filter(Boolean).join(', '),
-      life: 'Здоровье ' + e.hp + ' из ' + e.maxHp, text: Texts.ABOUT[e.type],
+      warn: t ? moveOf(t.attack).name + ', ходов до удара: ' + t.in + '. ' + moveOf(t.attack).answer : '',
+      sprite: e.type === 'mimic' ? 'mimic_' + e.disguise : e.type, title: titled(e), extra: rows, note: more.filter(Boolean).join(', '),
+      life: 'Здоровье ' + e.hp + ' из ' + e.maxHp, text: (TONGUED && e.type === 'mimic' && Texts.MIMICS[e.disguise]) || Texts.ABOUT[e.type],
     });
   }
+  const moveOf = (attack) => Texts.MOVES[attack] || { name: 'Удар', sign: 'готовит удар', answer: 'Уйдите с отмеченных клеток' };
   function askPit(c) {
     const [title, text] = Texts.STORY.pit;
     card({ sprite: 'pit', title, text, choices: [['Прыгнуть', () => perform({ type: 'move', x: c.x, y: c.y, confirm: true }), true], ['Остаться', () => {}]] });
@@ -1305,7 +1746,7 @@
   }
   function askDeal(e) {
     const [title, text] = Texts.STORY.offer;
-    if (dist(e, show.hero) > 1) {
+    if (!near(e)) {
       return card({ sprite: 'garrick', title, text, choices: [['Подойти', () => goTo({ x: e.x, y: e.y }), true], ['Выстрелить', () => perform({ type: 'attack', x: e.x, y: e.y })]] });
     }
     card({ sprite: 'garrick', title, text, choices: [['Отпустить', () => perform({ type: 'move', x: e.x, y: e.y }), true], ['Добить', () => perform({ type: 'attack', x: e.x, y: e.y })]] });
@@ -1318,8 +1759,12 @@
 
   /* Отмеченные удары, которые видит герой. */
   function threats() {
-    const list = show.enemies.map((e) => e.telegraph).filter(Boolean);
-    if (show.dragonFire) list.push({ attack: 'dragon_fire', cells: show.dragonFire, in: 1 });
+    const list = show.enemies.filter((e) => e.telegraph).map((e) => {
+      const { cells } = e.telegraph;
+      const away = cells.length > 1 && dist(e, cells[0]) > dist(e, cells[cells.length - 1]); // стрелки рывка идут от врага
+      return { ...e.telegraph, area: away ? cells.slice().reverse() : cells };
+    });
+    if (show.dragonFire) list.push({ attack: 'dragon_fire', cells: show.dragonFire, area: show.dragonFire, in: 1 });
     return list.map((t) => ({ ...t, cells: t.cells.filter(sees) }));
   }
   function paintGround(g, box) {
@@ -1329,22 +1774,36 @@
   function paintOver(g, box) {
     const now = performance.now();
     for (const f of show.fires) if (sees(f)) Fx.fire(g, box, f, paintTime);
-    for (const t of threats()) Fx.countdown(g, box, t);
+    const veil = new Set([...show.enemies.filter(spotted), show.hero].map(cellOf)); // над фигурами дым реже
+    for (const c of show.smoke) if (sees(c)) Fx.smoke(g, box, c, paintTime, veil.has(cellOf(c)));
+    if (show.hero.unseen > 0) Fx.smoke(g, box, show.hero, paintTime, true);
+    const marked = new Set();
+    for (const t of threats()) {
+      Fx.countdown(g, box, t, (c) => marked.has(cellOf(c)));
+      for (const c of t.cells) marked.add(cellOf(c));
+    }
+    const using = aiming && aiming.type === 'use' ? aiming : null;
+    const aimed = (e) => (using ? using.cells.some((c) => same(c, e)) : targets.has(e.id));
     for (const e of show.enemies) {
-      if (!spotted(e) || e.fallen || e.alpha !== undefined) continue;
+      if (!spotted(e) || e.fallen || e.alpha !== undefined || e.lift) continue;
       if (e.hp < e.maxHp || e.mode === 'chase') Fx.health(g, box, e);
       if (e.type === 'shieldbearer') Fx.shield(g, box, e);
-      if (targets.has(e.id) && !busy) Fx.aim(g, box, e);
-      if (e.staggered) Fx.stars(g, box, e, paintTime);
+      if (e.traits && e.type !== 'larva') Fx.traits(g, box, e, active(e)); // на кучке личинок значки рябят
+      if (show.hero.mark === e.id) Fx.mark(g, box, e);
+      if (aimed(e) && !busy) Fx.aim(g, box, e);
+      if (e.open) Fx.opening(g, box, e, paintTime);
+      else if (e.staggered) Fx.stars(g, box, e, paintTime);
+      else if (e.fear > 0) Fx.badge(g, box, e, '!!', '#c2a0ff');
       else if (e.mode === 'sleep') Fx.badge(g, box, e, 'z', '#a9c4e8');
       else if (e.mode === 'search' || e.mode === 'investigate') Fx.badge(g, box, e, '?', '#ffd27a');
       else if (e.mode === 'deal') Fx.badge(g, box, e, '$', '#ffd27a');
       else if (e.buff > 0) Fx.badge(g, box, e, '+', '#ffab4a');
-      if (e.mode === 'chase' || targets.has(e.id)) Fx.pointer(g, box, e, canvas.width, canvas.height, targets.has(e.id) ? '#ffd27a' : undefined);
+      if (e.mode === 'chase' || aimed(e)) Fx.pointer(g, box, e, canvas.width, canvas.height, aimed(e) ? '#ffd27a' : undefined);
     }
     if (!busy) for (const c of steps) Fx.choice(g, box, c, paintTime);
     if (show.hero.staggered) Fx.stars(g, box, show.hero, paintTime);
-    if (aiming) for (const [dx, dy] of Combat.DIRS) Fx.choice(g, box, { x: show.hero.x + dx, y: show.hero.y + dy }, paintTime);
+    if (using) for (const c of using.cells) Fx.choice(g, box, c, paintTime, '127,224,208');
+    else if (aiming) for (const c of aiming.cells) Fx.choice(g, box, c, paintTime);
     if (hold) {
       const part = (now - hold.start - 90) / (HOLD_MS - 90);
       if (part > 0) Fx.hold(g, box, hold.cell, Math.min(1, part));
@@ -1451,7 +1910,7 @@
       hold = null;
       const foe = foeAt(cell);
       if (foe) { Platform.buzz('tap'); view.dirty = true; return foeCard(foe); }
-      if (dist(cell, show.hero) === 1 || Combat.canProbe(run, cell.x, cell.y)) { effect(Fx.flash([cell], '#ffd27a', 260), true); Platform.buzz('hit'); }
+      if (near(cell)) { effect(Fx.flash([cell], '#ffd27a', 260), true); Platform.buzz('hit'); }
       strikeAt(cell);
     }, HOLD_MS);
   });
@@ -1487,14 +1946,14 @@
     if (e.type !== 'pointerup' || gesture.moved || gesture.done) return;
     const p = toDevice(e);
     const cell = view.screenToCell(p.x, p.y);
-    if (!busy && !aiming && lookAt(p)) return;
+    if (!busy && !(aiming && aiming.type === 'push') && lookAt(p)) return;
     if (busy) { queued = () => tap(cell); if (walk) walk = null; else afterBusy(); } else tap(cell);
   }
   /* Тап по стрелке у края: камера показывает врага за пределами экрана. */
   function lookAt(p) {
     const box = view.origin();
     for (const e of show.enemies) {
-      if (!spotted(e) || (e.mode !== 'chase' && !targets.has(e.id))) continue;
+      if (!spotted(e) || (e.mode !== 'chase' && !targets.has(e.id) && !aiming)) continue;
       const at = Fx.pointerAt(box, e, canvas.width, canvas.height);
       if (!at || Math.hypot(p.x - at.px, p.y - at.py) > at.r * 2) continue;
       following = false;
@@ -1524,13 +1983,15 @@
 
   // ---------- клавиатура ----------
 
-  const ARROWS = { ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1], ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0] };
-  const HOTKEYS = { Space: 'wait', KeyE: 'push', Digit1: 'secondWind', Digit2: 'actionSurge', Digit3: 'potion', KeyR: 'rest', Enter: 'descend' };
+  const ARROWS = { ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1], ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0],
+    Numpad8: [0, -1], Numpad2: [0, 1], Numpad4: [-1, 0], Numpad6: [1, 0], ...(Combat.DIRS8 ? { Numpad7: [-1, -1], Numpad9: [1, -1], Numpad1: [-1, 1], Numpad3: [1, 1],
+      Home: [-1, -1], PageUp: [1, -1], End: [-1, 1], PageDown: [1, 1], KeyY: [-1, -1], KeyU: [1, -1], KeyB: [-1, 1], KeyN: [1, 1] } : {}) };
+  const HOTKEYS = { Space: 'wait', Numpad5: 'wait', KeyE: 'push', Digit1: 'secondWind', Digit2: 'actionSurge', Digit3: 'potion', KeyR: 'rest', Enter: 'descend' };
   root.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code === 'Escape') {
       if (!$('sheet').hidden) closeSheet();
-      else { closeCard(); setAiming(false); }
+      else { closeCard(); setAiming(null); }
       return;
     }
     if (!run || !$('sheet').hidden || !$('overlay').hidden || !$('choice').hidden) return;
@@ -1538,13 +1999,15 @@
     if (onButton && (e.code === 'Space' || e.code === 'Enter')) return; // кнопка под фокусом сама сработает
     const move = ARROWS[e.code];
     const type = HOTKEYS[e.code];
-    if (!move && !type) return;
+    const use = /^Digit[4-8]$/.test(e.code) && usesOf(run.hero)[e.code.slice(5) - 4];
+    if (!move && !type && !use) return;
     e.preventDefault();
     if (busy) {
       if (walk) walk = null;
       else if (!e.repeat && !quiet) { rush(); dice.skip(); }
       return;
     }
+    if (use) { if (!e.repeat) useItem(use.slot); return; }
     if (type) { if (!e.repeat || type === 'wait') act(type); return; }
     if (asking && e.repeat) return;
     closeCard();
@@ -1553,6 +2016,7 @@
     if (aiming) return aimAt(c);
     if (run.hero.freeStep) return e.repeat ? undefined : stepTo(c);
     if (e.repeat && show.map.objects.some((o) => same(o, c) && o.blocks)) return; // удержание стрелки мебель не ломает
+    if (!near(c)) return hint(Texts.REASONS.corner);
     touch(c);
   });
 
@@ -1625,16 +2089,23 @@
     const body = el('div', {}, el('header', {}, el('h2', { textContent: 'Справка' }), close));
     body.append(el('h3', { textContent: 'Управление' }), el('dl', {}, ...Texts.CONTROLS.flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })])));
     body.append(el('h3', { textContent: 'Бой' }), el('p', {
-      textContent: 'Каждый ваш ход враги отвечают. Удар: бросок к20 с прибавкой против брони. Подсвеченные клетки с цифрой: туда придётся удар через столько ходов, уйдите с них. Светлая полоса у щитоносца: сторона щита, бейте с другой. Красная стрелка у края: враг за пределами экрана. Жёлтая: до него достаёт выстрел.',
+      textContent: 'Каждый ваш ход враги отвечают. Ходить и бить можно в восемь сторон, но угол стены наискось не срезать. Удар: бросок к20 с прибавкой против брони. Единица на кубике: провал, у врагов тоже, чаще всего следующая атака с помехой. Подсвеченные клетки с цифрой: туда придётся удар через столько ходов, уйдите с них. Зелёная стрелка над врагом: он открыт, бейте с преимуществом. Светлая полоса у щитоносца: сторона щита, бейте с другой. Красная стрелка у края: враг за пределами экрана. Жёлтая: до него достаёт выстрел.',
     }));
+    const li = (pic, name, text) => el('li', {}, pic, el('span', { textContent: name }, el('small', { textContent: text })));
+    body.append(el('h3', { textContent: 'Приёмы врагов' }), el('ul', { className: 'moves' }, ...Object.entries(Texts.MOVES).filter(([attack]) => attack !== 'tongue' || TONGUED).map(([attack, m]) =>
+      li(el('img', { src: Fx.sample(attack), alt: '' }), m.name + ' (' + m.who + ')', m.answer))));
+    if (Object.keys(TRAITS).length) {
+      body.append(el('h3', { textContent: 'Особые враги' }), el('p', { textContent: 'Значок слева у врага и приставка к имени. Такие враги опаснее, но дают больше опыта и золота.' }),
+        el('ul', { className: 'moves' }, ...Object.entries(TRAITS).map(([id, t]) => li(el('img', { src: Fx.traitIcon(id, 84), alt: '' }), t.name, t.about + ' ' + t.answer))));
+    }
     body.append(el('h3', { textContent: 'Толчок' }), el('p', { textContent: Texts.SHOVE }));
     const { FOUND } = Texts;
     const found = [];
     if (run && run.story.medicine) found.push(FOUND.medicine);
     if (run && run.exitOpen) found.push(FOUND.exit);
     if (run && run.map.dragon && run.map.secret && run.map.secret.open) found.push(FOUND.dragon);
-    body.append(el('h3', { textContent: 'Что вокруг' }), el('ul', {}, ...[...Texts.LEGEND, ...found].map(([sprite, name, text]) =>
-      el('li', {}, picture(sprite), el('span', { textContent: name }, el('small', { textContent: text }))))));
+    body.append(el('h3', { textContent: 'Что вокруг' }), el('ul', {}, ...[...Texts.LEGEND, ...found].map(([sprite, name, text]) => li(picture(sprite), name, text))));
+    body.append(el('h3', { textContent: 'Вещи' }), el('p', { textContent: Texts.USES }));
     if (run && !run.over && $('overlay').hidden) {
       const again = el('button', { type: 'button', textContent: 'Начать забег заново', onclick: () => {
         if (again.dataset.sure) { closeSheet(); showKinds(); return; }
@@ -1678,7 +2149,7 @@
       el('div', { className: 'who' }, heroPicture(hero), el('div', {}, el('b', { textContent: kindName + ', уровень ' + hero.level }),
         el('p', { textContent: 'Золото: ' + hero.gold }),
         el('p', { textContent: 'Удача: ' + luck.tier + ' из 4. ' + (luck.next === null ? 'Вещи попадаются самые ценные' : 'До следующей ступени золота: ' + (luck.next - luck.gold)) }))),
-      el('h3', { textContent: 'Вещи' }), el('div', { className: 'gear' }, ...Object.keys(Items.SLOTS).map((slot) => itemRow(hero.gear[slot], hero, slot))),
+      el('h3', { textContent: 'Вещи' }), el('div', { className: 'gear' }, ...Object.keys(Items.SLOTS).map((slot) => itemRow(hero.gear[slot], hero, slot, true))),
       el('h3', { textContent: 'Черты' }), el('div', { className: 'feats' }, ...(hero.feats.length
         ? hero.feats.map((id) => el('p', {}, el('b', { textContent: Items.FEATS[id].name }), Items.FEATS[id].text))
         : [el('p', { className: 'muted', textContent: 'Пока нет. Первая на уровне ' + Rules.HERO.featLevels[0] })])),
@@ -1691,7 +2162,7 @@
 
   // ---------- забег ----------
 
-  function enter(state, known, saidOn) {
+  function enter(state, known, saidOn, marks = {}) {
     game++;
     for (const t of [...tweens]) t.end();
     run = state;
@@ -1699,7 +2170,10 @@
     busy = false;
     walk = queued = swing = hold = null;
     flying = [];
-    setAiming(false);
+    aiming = null;
+    tipped = new Set(marks.tipped);
+    /* В старых сохранениях пометок нет: там мимик ещё не умел прятаться заново, и разведанный значит увиденный. */
+    noted = new Map(marks.noted || run.enemies.filter((e) => e.disguised && known[cellOf(e)]).map((e) => [e.id, cellOf(e)]));
     show = copy(run);
     explored = known;
     $('log').replaceChildren();
@@ -1724,7 +2198,7 @@
   }
   function resume(saved) {
     try {
-      enter(saved.state, Uint8Array.from(saved.explored, Number), Array.isArray(saved.talked) ? saved.talked : []);
+      enter(saved.state, Uint8Array.from(saved.explored, Number), Array.isArray(saved.talked) ? saved.talked : [], saved);
       log('Забег продолжается');
     } catch (error) {
       run = null;
@@ -1764,7 +2238,7 @@
 
   /* Для проверок из консоли и автотестов. */
   root.game = {
-    view, stats, tap, act, perform, begin, strikeAt,
+    view, stats, tap, act, useItem, perform, begin, strikeAt, get aiming() { return aiming; },
     load(state) { enter(state, new Uint8Array(W * H), []); },
     get run() { return run; }, get show() { return show; }, get busy() { return busy; },
     get visible() { return visible; }, get explored() { return explored; },

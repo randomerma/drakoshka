@@ -23,9 +23,10 @@
   const KEPT_DEAD_ENDS = 2;
   const MAX_ATTEMPTS = 2000;
   const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+  const DIRS8 = [...DIRS, [1, -1], [1, 1], [-1, 1], [-1, -1]];
   const STEPS = [-W, 1, W, -1]; // те же направления в номерах клеток
 
-  const { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, KEYS, THEMES } = Content;
+  const { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SQUADS, TRAITS, TRAIT_ODDS, KEYS, THEMES } = Content;
 
   const idx = (x, y) => y * W + x;
   const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
@@ -104,7 +105,20 @@
 
   /* Расстояние запаха: держат только стены; двери, ямы, пропасть и предметы — нет. -1 — не доходит. */
   function smellDistances(map, x, y) {
-    return distances(x, y, (nx, ny) => map.tiles[idx(nx, ny)] !== WALL);
+    const out = new Int16Array(W * H).fill(-1);
+    const queue = [idx(x, y)];
+    out[queue[0]] = 0;
+    for (let q = 0; q < queue.length; q++) {
+      const c = queue[q];
+      for (const [dx, dy] of DIRS8) {
+        const n = c + dy * W + dx;
+        if (!inside(c % W + dx, Math.floor(c / W) + dy) || out[n] !== -1 || map.tiles[n] === WALL) continue;
+        if (dx && dy && (map.tiles[c + dx] === WALL || map.tiles[c + dy * W] === WALL)) continue; // угол не срезать
+        out[n] = out[c] + 1;
+        queue.push(n);
+      }
+    }
+    return out;
   }
 
   /* Ненормальное место для предмета: обычные сундуки, двери и шкафы так не стоят никогда,
@@ -133,8 +147,10 @@
   /* Путь без стартовой клетки. Если цель занята — ведёт к соседней.
    * avoid — клетки, на которые наступают только без иного выхода (шипы):
    * сперва наименьшее их число, затем наименьшая длина.
+   * near(a, b) — если задана, ходит по 8 направлениям там, где она разрешает (Combat.isNear); без неё — по 4.
    * null — пути нет, [] — уже на месте. */
-  function findPath(from, to, passable, avoid = () => false) {
+  function findPath(from, to, passable, avoid = () => false, near = null) {
+    const sides = near ? DIRS8 : DIRS;
     const PENALTY = W * H;
     const cost = new Int32Array(W * H).fill(-1);
     const prev = new Int32Array(W * H).fill(-1);
@@ -148,10 +164,11 @@
       closed[c] = 1;
       const x = c % W;
       const y = (c - x) / W;
-      for (const [dx, dy] of DIRS) {
+      for (const [dx, dy] of sides) {
         const nx = x + dx;
         const ny = y + dy;
         if (!inside(nx, ny) || closed[idx(nx, ny)] || !passable(nx, ny)) continue;
+        if (near && !near({ x, y }, { x: nx, y: ny })) continue;
         const n = idx(nx, ny);
         const next = cost[c] + 1 + (avoid(nx, ny) ? PENALTY : 0);
         if (cost[n] !== -1 && cost[n] <= next) continue;
@@ -160,7 +177,7 @@
         prev[n] = c;
       }
     }
-    const goals = passable(to.x, to.y) ? [to] : DIRS.map(([dx, dy]) => ({ x: to.x + dx, y: to.y + dy }));
+    const goals = passable(to.x, to.y) ? [to] : sides.map(([dx, dy]) => ({ x: to.x + dx, y: to.y + dy })).filter((g) => !near || near(g, to));
     let best = -1;
     for (const g of goals) {
       if (!inside(g.x, g.y)) continue;
@@ -198,8 +215,7 @@
           const [x, y] = at(depth, col);
           const wall = isOpaque(x, y);
           const symmetric = col >= depth * start - EPS && col <= depth * end + EPS;
-          if ((wall || symmetric) && inside(x, y) &&
-              depth * depth + col * col <= radius * radius + radius) {
+          if ((wall || symmetric) && inside(x, y)) { // дальность — max(|dx|, |dy|)
             seen[idx(x, y)] = 1;
           }
           if (prev === true && !wall) start = (2 * col - 1) / (2 * depth);
@@ -940,6 +956,7 @@
     const budget = DANGER_BUDGET[floor];
     let left = budget;
     let packs = 0;
+    let squads = 0;
     const used = {};
     const limit = (type) => ENEMIES[type].maxOn?.[floor] ?? ENEMIES[type].max;
     let options = Object.keys(ENEMIES);
@@ -957,6 +974,7 @@
       options = options.filter((t) => between(ENEMIES[t].floors, floor) &&
         ENEMIES[t].cost <= left && (used[t] || 0) < limit(t));
       if (!options.length) break;
+      if (rng.chance(SQUADS.chance) && placeSquad()) continue;
       const type = rng.pick(options);
       if (type === 'mimic' || (rift && RIFT_ENEMIES.includes(type) && (type === 'skeleton_archer' || rng.chance(0.4)))) {
         if (type === 'mimic' ? placeMimic() : placeSniper(type)) spend(type);
@@ -975,6 +993,28 @@
       spend(type);
     }
     if (left > 1) return null;
+
+    /* Двое, которым есть что делать вместе, — в одну комнату и рядом. */
+    function placeSquad() {
+      const pairs = SQUADS.pairs.filter((pair) => pair.every((t) => options.includes(t) && !(rift && t === 'skeleton_archer')) && // у разлома лучники на том берегу
+        pair.reduce((sum, t) => sum + ENEMIES[t].cost, 0) <= left);
+      if (!pairs.length) return false;
+      const pair = rng.pick(pairs);
+      const homes = rng.shuffle(hostile.filter((r) => (groups.get(r) === 0 || groups.get(r) + 2 <= capacity(r)) &&
+        (!r.theme || pair.every((t) => THEMES[r.theme].enemies.includes(t))))).sort((a, b) => groups.get(a) - groups.get(b));
+      const room = homes.find((r) => placeGroup(pair[0], r));
+      if (!room) return false;
+      const first = enemies[enemies.length - 1];
+      groups.set(room, groups.get(room) + 1);
+      spend(pair[0]);
+      const p = putActor(cellsOf(room).filter((q) => far(q) && Math.abs(q.x - first.x) + Math.abs(q.y - first.y) <= SQUADS.near));
+      if (!p) return true; // второму не нашлось места — остался одиночка
+      first.squad = ++squads;
+      enemies.push({ type: pair[1], x: p.x, y: p.y, squad: squads });
+      groups.set(room, groups.get(room) + 1);
+      spend(pair[1]);
+      return true;
+    }
 
     function placeSniper(type) {
       const p = snipers < 3 && putActor(firing.filter((q) => available(q.x, q.y)));
@@ -1141,6 +1181,17 @@
 
   // ---------- вход ----------
 
+  /* Случайные особенности обычных врагов. Свой поток случайных чисел: план этажа от них не зависит. */
+  function giveTraits(map, seed, floor) {
+    if (!TRAIT_ODDS.on) return;
+    const rng = createRng(seed + '|' + floor + '|traits');
+    for (const e of map.enemies) {
+      if (!ENEMIES[e.type] || e.type === 'mimic' || !rng.chance(TRAIT_ODDS.chance[floor])) continue;
+      const fit = rng.shuffle(Object.keys(TRAITS).filter((id) => !(TRAIT_ODDS.never[e.type] || []).includes(id)));
+      e.traits = fit.slice(0, floor >= TRAIT_ODDS.twiceFrom && rng.chance(TRAIT_ODDS.twice) ? 2 : 1);
+    }
+  }
+
   function generate(seed, floor) {
     const s = String(seed);
     const f = Number(floor);
@@ -1150,7 +1201,10 @@
       const rng = createRng(s + '|' + f + '|' + attempt);
       const layout = createLayout(rng, f, plan.riftFloors.includes(f));
       const map = layout && populate(rng, f, plan, layout);
-      if (map) return Object.assign(map, { seed: s, attempt });
+      if (map) {
+        giveTraits(map, s, f);
+        return Object.assign(map, { seed: s, attempt });
+      }
     }
     throw new Error('Не удалось построить этаж ' + f + ' для seed ' + s);
   }

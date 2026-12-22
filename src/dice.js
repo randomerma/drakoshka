@@ -14,7 +14,7 @@
   const OWN_NAMES = /^(hero|player|you|герой|вы|ты)$/i;
 
   const PURPOSES = { attack: 'атака', damage: 'урон', save: 'спасбросок', saving_throw: 'спасбросок',
-    check: 'проверка', initiative: 'инициатива', heal: 'лечение', healing: 'лечение' };
+    check: 'проверка', initiative: 'инициатива', heal: 'лечение', healing: 'лечение', dodge: 'увёртка' };
   const OUTCOMES = { crit: 'критический удар!', hit: 'попал', miss: 'промах', success: 'успех', fail: 'провал' };
 
   /* Силуэты в координатах -1..1: points — вершины, faces — [номера вершин, яркость], at — место числа. */
@@ -216,6 +216,7 @@
 
     let word = ev.outcome ? OUTCOMES[ev.outcome] || String(ev.outcome) : '';
     if (crit) word = natural === 20 ? 'натуральная 20 — ' + (ev.purpose === 'attack' ? 'крит!' : 'успех!') : 'критический удар!';
+    if (ev.purpose === 'dodge') word = ev.outcome === 'success' ? 'увернулся' : 'не увернулся';
     if (botch) word = 'натуральная 1' + (word ? ' — ' + word : '');
 
     const purpose = PURPOSES[ev.purpose] || ev.purpose || '';
@@ -384,6 +385,8 @@
         });
       },
       skip,
+      /* Убрать панели, которые уже отыграли и просто догорают на экране. */
+      hide() { if (!now) for (const box of Object.values(panels)) box.card.classList.remove('rdc-on'); },
       setSpeed(value) {
         if (value === 'normal' || value === 'fast' || value === 'off') speed = value;
       },

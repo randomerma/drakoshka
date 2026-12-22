@@ -14,9 +14,9 @@
   const PX = 16;         // сторона процедурного спрайта
   const SUB = 4;         // ячеек карты света на клетку
   const VIEW_RADIUS = 9;
-  const TEXTURES = ['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
+  const TEXTURES = [...new Set(['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
     ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
-    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic')]; // у мимика облик по disguise
+    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'larva', 'cocoon', 'beetle'])]; // у мимика облик по disguise
   const BACKGROUND = '#08070a';
 
   // ---------- процедурные спрайты ----------
@@ -249,6 +249,10 @@
     urn: [(r) => { r(6, 2, 4, 1, '#b5724d'); r(7, 3, 2, 2, '#8d5438'); r(4, 5, 8, 6, '#a4643f'); r(5, 11, 6, 3, '#8d5438'); r(5, 6, 1, 4, '#c98a62'); }],
     table: [(r) => { r(1, 5, 14, 5, '#8a5a30'); r(1, 5, 14, 1, '#a9743f'); r(2, 10, 2, 4, '#5c3a20'); r(12, 10, 2, 4, '#5c3a20'); r(5, 4, 2, 2, '#d8ccb0'); }],
     bones: [(r) => { r(4, 5, 5, 4, '#d8ccb0'); r(5, 7, 1, 1, '#17131a'); r(7, 7, 1, 1, '#17131a'); r(3, 11, 9, 1, '#c2b598'); r(9, 9, 5, 1, '#c2b598'); }],
+    brazier_tipped: [(r) => { r(3, 6, 6, 6, '#55504f'); r(4, 7, 3, 4, '#17120f'); r(9, 7, 4, 1, '#74706f'); r(9, 10, 4, 1, '#74706f'); r(1, 11, 3, 2, '#6b6462'); }],
+    larva: [(r) => { r(3, 9, 9, 4, '#d8c9a3'); r(5, 8, 6, 1, '#e8dcbc'); r(2, 11, 2, 2, '#5b3a2c'); r(6, 9, 1, 4, '#b8a67e'); r(9, 9, 1, 4, '#b8a67e'); }],
+    cocoon: [(r) => { r(5, 2, 6, 12, '#d8ccb0'); r(4, 4, 8, 9, '#c4b896'); r(6, 5, 4, 6, '#2b2622'); r(3, 13, 10, 1, '#b9ad8c'); }],
+    beetle: [(r) => { r(4, 3, 8, 7, '#2c3444'); r(5, 4, 2, 5, '#4a566c'); r(5, 10, 6, 3, '#222836'); r(4, 13, 2, 2, '#b3402e'); r(10, 13, 2, 2, '#b3402e'); r(2, 6, 2, 1, '#222836'); r(12, 6, 2, 1, '#222836'); r(2, 9, 2, 1, '#222836'); r(12, 9, 2, 1, '#222836'); }],
     rubble: [(r) => { r(4, 8, 4, 3, '#7d7572'); r(8, 9, 5, 3, '#6b6462'); r(6, 6, 3, 2, '#8d8581'); r(3, 11, 2, 2, '#6b6462'); }],
     cobweb: [(r) => { for (let i = 0; i < 12; i++) { r(i, 0, 1, 1, '#b9b4b2'); r(0, i, 1, 1, '#b9b4b2'); if (i < 9) r(i, i, 1, 1, '#8f8a88'); if (i < 7) r(i, 6 - i, 1, 1, '#8f8a88'); if (i < 11) r(i, 10 - i, 1, 1, '#8f8a88'); } }, { outline: false, alpha: 0.7 }],
     mushrooms: [(r) => { r(3, 7, 6, 3, '#7fb5ae'); r(5, 10, 2, 4, '#d8ccb0'); r(9, 9, 5, 2, '#5f958f'); r(11, 11, 1, 3, '#d8ccb0'); r(4, 7, 2, 1, '#b9e2da'); }],
@@ -541,10 +545,11 @@
     slime: 1.15, shieldbearer: 1.2, shaman: 1.25, ghost: 1.2, bookshelf: 1.3, column: 1.3, column_broken: 1.1,
     brazier: 1.25, campfire: 1.4, campfire_out: 1.4, chest: 1.15, altar: 1.2, urn: 1.05, table: 1.2, cage: 1.15,
     stairs_down: 1.15, medicine: 1.1, dragon_sick: 1.4, dragon: 1.5, microbe: 1.5, spike_trap: 1.25, cobweb: 1.15, bones: 1.05,
+    larva: 0.72, cocoon: 1.15, beetle: 1.25, brazier_tipped: 1.15,
     mimic_chest: 1.25, mimic_door: 1.22, mimic_bookshelf: 1.35, corpse: 1.1,
   };
   /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
-  const FOOT = { rats: 0.78, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86 };
+  const FOOT = { rats: 0.78, larva: 0.9, cocoon: 0.92, beetle: 0.92, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86 };
   const FOOT_DEFAULT = 0.9;
   const MARK = { hero: '#7fb4e8', hero_bow: '#7fb4e8', exit: '#bfe0f5', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
     medicine: '#f08bb0', dragon_sick: '#f08bb0', dragon: '#f08bb0', microbe: '#9bdc4a' };
@@ -781,6 +786,7 @@
         if (obj.type === 'door' || obj.type === 'door_open') drawDoor(obj);
         else if (obj.type === 'pit') tile('pit', obj.x, obj.y);
         else if (obj.type === 'cobweb') drawCobweb(obj);
+        else if (obj.tipped) scaled('brazier_tipped', obj.x, obj.y);
         else if (!obj.blocks && obj.type !== 'chest_open') scaled(obj.type, obj.x, obj.y);
         else actors.push({ name: obj.used ? 'campfire_out' : obj.type, x: obj.x, y: obj.y, searched: obj.searched });
       }
@@ -827,21 +833,22 @@
       }
 
       function drawActor(a, highlight) {
-        const { dx = 0, dy = 0, alpha = 1, grow = 1, tilt = 0, flash } = a;
+        const { dx = 0, dy = 0, lift = 0, alpha = 1, grow = 1, tilt = 0, flash } = a; // lift — подпрыгнул: тень остаётся на полу
         if (alpha <= 0 || grow <= 0) return;
         const size = Math.round(s * (SCALE[a.name] || 1) * grow);
         const middleX = ox + Math.round((a.x + dx + 0.5) * s);
         const foot = loaded[a.name] ? FOOT[a.name] || FOOT_DEFAULT : 0.94;
-        const ground = oy + Math.round((a.y + dy + 0.93) * s);
+        const shade = oy + Math.round((a.y + dy + 0.93) * s);
+        const ground = shade - Math.round(lift * s);
         g.globalAlpha = alpha;
         if (!highlight) {
           g.fillStyle = 'rgba(0,0,0,.3)';
           g.beginPath();
-          g.ellipse(middleX, ground - size * 0.03, size * 0.32, size * 0.08, 0, 0, 7);
+          g.ellipse(middleX, shade - size * 0.03, size * 0.32, size * 0.08, 0, 0, 7);
           g.fill();
         }
         if (highlight) g.globalAlpha = alpha * (a.hp === undefined ? 0.45 : 0.75); // живых видно лучше обстановки
-        if (MARK[a.name] && !dx && !dy) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
+        if (MARK[a.name] && !dx && !dy && !lift) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
         let img = a.searched ? dim(sprites[a.name]) : sprites[a.name];
         if (flash && highlight) {
           tintCtx.globalCompositeOperation = 'copy';
@@ -937,8 +944,8 @@
     return view;
   }
 
-  /* Мимик скрыт, пока бой не снял маскировку: disguised === null или revealed. */
-  const isHiddenMimic = (e) => e.type === 'mimic' && !e.revealed && e.disguised !== null;
+  /* Мимик скрыт, пока бой не снял маскировку (disguised === null); потом он может спрятаться снова. */
+  const isHiddenMimic = (e) => e.type === 'mimic' && (!!e.disguised || (e.disguised === undefined && !e.revealed));
 
   function floorName(map, x, y) {
     const n = noise(x, y, map.seed + map.floor);

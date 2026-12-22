@@ -4,7 +4,13 @@
  *
  * Режимы существа (e.mode): sleep, patrol — не знает о герое; investigate — идёт на шум;
  * chase — преследует; search — потерял и ищет; return — идёт домой;
- * scent, eat — крысы идут к трупу и едят; flee, deal — Гаррик убегает и торгуется. */
+ * scent, eat — крысы идут к трупу и едят; flee, deal — Гаррик убегает и торгуется.
+ *
+ * Приёмы. Удар по области объявляет только announce: он проверяет законы честности (docs/release-3.md).
+ * Прежние удары (smash, lightning, chain) исполняет combat.js, новые — таблица STRIKES отсюда.
+ * Память приёмов на существе: last — прошлый особый приём, пока после него не сделано ничего другого;
+ * swapCd, passed — обмены местами (раздел «обмен местами»); bare, steadied — отработавшие особенности;
+ * plain — простых ударов подряд; lag — сколько ходов ждёт удобного мига; поля на Cd — перезарядки. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./rules.js'));
@@ -16,24 +22,69 @@
   const CHASM = M.CHASM === undefined ? 2 : M.CHASM;
   const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
   const STEP = [-W, 1, W, -1];
+  /* Восемь сторон: первые четыре — прямые, как в DIRS, дальше вверх-вправо, вниз-вправо, вниз-влево, вверх-влево. */
+  const DIRS8 = [...DIRS, [1, -1], [1, 1], [-1, 1], [-1, -1]];
+  const RING = [0, 4, 1, 5, 2, 6, 3, 7]; // стороны по часовой стрелке
+  const PLACE = RING.map((_, d) => RING.indexOf(d));
   const N = W * H;
 
-  const dist = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+  const dist = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)); // шагов по 8 направлениям
   const cell = (p) => p.y * W + p.x;
   const point = (c) => ({ x: c % W, y: Math.floor(c / W) });
   const interior = (c) => {
     const x = c % W;
     return x > 0 && x < W - 1 && c >= W && c < N - W;
   };
-  /* Сторона, в которой b лежит от a. При равенстве осей сохраняет prefer, если та подходит. */
-  function dirTo(a, b, prefer = -1) {
+  /* Ближайшая из восьми сторон, в которой b лежит от a. */
+  function dirTo(a, b) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
-    const h = dx > 0 ? 1 : 3;
-    const v = dy > 0 ? 2 : 0;
-    if (Math.abs(dx) === Math.abs(dy) && (prefer === h || prefer === v)) return prefer;
-    return Math.abs(dx) >= Math.abs(dy) ? h : v;
+    const h = Math.abs(dx) > 2 * Math.abs(dy);
+    const v = Math.abs(dy) > 2 * Math.abs(dx);
+    const [i, j] = [v ? 0 : Math.sign(dx), h ? 0 : Math.sign(dy)];
+    return DIRS8.findIndex(([x, y]) => x === i && y === j) & 7;
   }
+  /* На сколько восьмых оборота расходятся две стороны: 0–4. */
+  function turnGap(a, b) {
+    const d = Math.abs(PLACE[a] - PLACE[b]);
+    return Math.min(d, 8 - d);
+  }
+  /* Повернуться к стороне want не больше чем на четверть. */
+  function turned(facing, want) {
+    const right = (PLACE[want] - PLACE[facing] + 8) % 8;
+    const step = right <= 4 ? Math.min(2, right) : -Math.min(2, 8 - right);
+    return RING[(PLACE[facing] + step + 8) % 8];
+  }
+  /* На одной из восьми прямых. */
+  const aligned = (a, b) => a.x === b.x || a.y === b.y || Math.abs(a.x - b.x) === Math.abs(a.y - b.y);
+
+  /* Клетка, которая не даёт срезать угол между соседними c и n: любая стена сбоку либо одна из двух преград; -1 — угол открыт. */
+  function corner(w, c, n) {
+    const dx = n % W - c % W;
+    if (!dx || Math.abs(n - c) === 1) return -1;
+    const a = c + dx;
+    const b = n - dx;
+    if (w.tiles[a] === WALL) return a;
+    if (w.tiles[b] === WALL) return b;
+    return barrier(w, a) && barrier(w, b) ? a : -1;
+  }
+  /* Мебель, закрытая дверь и мимик под их видом; яма угла не держит. */
+  function barrier(w, c) {
+    const o = w.obj[c];
+    return (!!o && ((o.blocks && o.type !== 'pit') || o.type === 'door')) || !!(w.who[c] && w.who[c].disguised);
+  }
+  /* Соседние клетки, между которыми можно шагнуть, ударить, толкнуть. */
+  const near = (w, a, b) => dist(a, b) === 1 && corner(w, cell(a), cell(b)) < 0;
+  /* Соседи клетки, до которых угол открыт. */
+  function around(w, c) {
+    const x = c % W;
+    const y = (c - x) / W;
+    const out = [];
+    for (const [dx, dy] of DIRS8) if (M.inside(x + dx, y + dy) && corner(w, c, c + dy * W + dx) < 0) out.push(c + dy * W + dx);
+    return out;
+  }
+  /* Расстояние для ближнего боя: за закрытым углом — уже 2. */
+  const gap = (w, a, b) => (near(w, a, b) ? 1 : Math.max(2, dist(a, b)));
 
   // ---------- путь ----------
 
@@ -44,16 +95,17 @@
   }
   const reached = (d) => d !== undefined && d >= 0 && Number.isFinite(d);
 
-  /* Шаги до ближайшей из целей; pass(c) — можно ли стоять на клетке. */
-  function field(goals, pass) {
+  /* Шаги до ближайшей из целей; pass(c) — можно ли стоять на клетке. С миром w — по 8 направлениям, без него по 4. */
+  function field(goals, pass, w = null) {
     const out = new Int16Array(N).fill(-1);
     const queue = [];
     for (const g of goals) if (out[g] < 0) { out[g] = 0; queue.push(g); }
     for (let q = 0; q < queue.length; q++) {
       const c = queue[q];
-      for (let d = 0; d < 4; d++) {
-        const n = c + STEP[d];
-        if (n < 0 || n >= N || out[n] !== -1 || !pass(n)) continue;
+      const x = c % W;
+      for (let d = 0; d < (w ? 8 : 4); d++) {
+        const n = c + DIRS8[d][1] * W + DIRS8[d][0];
+        if (n < 0 || n >= N || out[n] !== -1 || Math.abs(n % W - x) > 1 || !pass(n) || (d > 3 && corner(w, c, n) >= 0)) continue;
         out[n] = out[c] + 1;
         queue.push(n);
       }
@@ -66,7 +118,7 @@
   /* Куда существо готово наступить по своей воле, если не считать других существ. */
   function terrain(w, e) {
     if (e.type === 'ghost') {
-      return (c) => interior(c) && !w.fire[c] && (w.tiles[c] !== FLOOR || !w.solid(c) || w.isPit(c));
+      return (c) => interior(c) && !(e.noWall && w.tiles[c] === WALL) && !w.fire[c] && (w.tiles[c] !== FLOOR || !w.solid(c) || w.isPit(c));
     }
     const rat = e.type === 'rats' || e.type === 'rat_mother';
     const germ = e.type === 'microbe';
@@ -82,11 +134,10 @@
     const here = cell(e);
     const own = (c) => !w.who[c];
     for (const pass of [(c) => base(c) && (own(c) || c === here), (c) => base(c) || c === here]) {
-      const f = field(goals, pass);
+      const f = field(goals, pass, w);
       let best = -1;
-      for (let d = 0; d < 4; d++) {
-        const n = here + STEP[d];
-        if (n < 0 || n >= N || f[n] < 0 || !base(n) || !own(n)) continue;
+      for (const n of around(w, here)) {
+        if (f[n] < 0 || !base(n) || !own(n) || seals(w, n)) continue;
         if (best < 0 || f[n] < f[best]) best = n;
       }
       if (f[here] < 0) continue;
@@ -99,7 +150,7 @@
   function openSteps(w, e) {
     const pass = terrain(w, e);
     const here = cell(e);
-    return STEP.map((s) => here + s).filter((n) => n >= 0 && n < N && pass(n) && !w.who[n]);
+    return around(w, here).filter((n) => pass(n) && !w.who[n] && !seals(w, n));
   }
 
   function stepAway(w, e) {
@@ -110,7 +161,7 @@
       const p = point(c);
       const d = dist(p, hero);
       if (d <= now) continue;
-      const exits = STEP.filter((s) => terrain(w, e)(c + s) && !w.who[c + s]).length;
+      const exits = around(w, c).filter((n) => terrain(w, e)(n) && !w.who[n]).length;
       const score = d * 10 + exits;
       if (!best || score > best.score) best = { p, score };
     }
@@ -127,7 +178,7 @@
     const ring = [];
     for (let dy = -2; dy <= 2; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
-        if (Math.abs(dx) + Math.abs(dy) !== 2) continue;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
         const x = hero.x + dx;
         const y = hero.y + dy;
         if (!M.inside(x, y)) continue;
@@ -139,7 +190,283 @@
   }
 
   function melee(w, e) {
-    if (dist(e, w.s.hero) === 1) return w.strike(e);
+    if (near(w, e, w.s.hero)) return w.strike(e);
+    return approach(w, e);
+  }
+
+  // ---------- особенности ----------
+
+  const trait = (e, id) => !!e.traits && e.traits.includes(id);
+  /* Настороже: знает о герое и твёрдо стоит на ногах. */
+  const alert = (e) => e.mode === 'chase' && !e.disguised && !e.open && !e.staggered && !e.pinned;
+  /* С какого числа на d20 увернётся от стрелы; 0 — не умеет или не может. Вплотную не увёртываются. */
+  function dodgeOf(w, e) {
+    if (!R.SPECIALS.on || !alert(e) || near(w, e, w.s.hero)) return 0;
+    const all = [R.DODGE[e.type], trait(e, 'nimble') && R.TRAITS.nimble.dodge].filter(Boolean);
+    return all.length ? Math.min(...all) : 0;
+  }
+  /* Увёртливый после промаха героя отскакивает на клетку; прижатому к стене некуда. */
+  function hop(w, e) {
+    const { hero } = w.s;
+    if (!trait(e, 'nimble') || !alert(e) || e.telegraph || !near(w, e, hero)) return;
+    const c = openSteps(w, e).filter((n) => dist(point(n), hero) > 1 && !areaAt(w, n, e))[0];
+    if (c === undefined) return;
+    w.moveEnemy(e, point(c), 'dash');
+    if (e.facing !== undefined) e.facing = dirTo(e, hero);
+  }
+
+  // ---------- честность ударов по области ----------
+
+  const ROOTED = new Set(['smash', 'charge']); // сдвинули с места — удар сорван
+
+  /* Объявленные удары: клетки и сколько действий героя до каждого. Те, что сработают ещё в эту вражескую фазу, не в счёт. */
+  function areas(w) {
+    return w.s.enemies.filter((e) => e.telegraph).map((e) => ({
+      cells: new Set(e.telegraph.cells.map(cell)), in: e.telegraph.in - (w.done && w.done.has(e.id) ? 0 : 1),
+    })).filter((a) => a.in > 0);
+  }
+  /* Успеет ли герой уйти и от этой области, и от уже объявленных: идёт по безопасному полу, шаг за ход. */
+  function escapable(w, cells, delay) {
+    const { hero } = w.s;
+    if (hero.heldBy !== null) return false;
+    const all = areas(w);
+    if (all.length >= R.AI.maxAreas) return false;
+    return leaves(w, [...all, { cells: new Set(cells.map(cell)), in: delay }]);
+  }
+  function leaves(w, all, shut = -1) {
+    const { hero } = w.s;
+    const { lag = 1, rooted } = w.gear; // «Панцирь черепахи» теряет каждый lag-й шаг, «Топор безумца» не отпускает от врага
+    const stuck = (c) => !!rooted && w.s.enemies.some((e) => (w.fair(e) && near(w, e, point(c))) || (shut >= 0 && dist(point(shut), point(c)) === 1));
+    const safe = (c) => c !== shut && w.tiles[c] === FLOOR && !w.solid(c) && !w.who[c] && !w.isTrap(c) && !w.fire[c] && !w.infected[c];
+    let at = new Set([cell(hero) * lag + (lag > 1 ? hero.steps || 0 : 0)]); // клетка и счёт шагов
+    for (let t = 1; t <= Math.max(...all.map((a) => a.in)); t++) {
+      const next = new Set(at);
+      for (const q of at) {
+        const c = Math.floor(q / lag);
+        const step = (q % lag + 1) % lag;
+        if (stuck(c)) continue;
+        if (lag > 1 && !step) next.add(c * lag); // этот шаг пропадёт
+        else for (const n of around(w, c)) if (safe(n)) next.add(n * lag + step);
+      }
+      for (const a of all) if (a.in === t) for (const q of next) if (a.cells.has(Math.floor(q / lag))) next.delete(q);
+      if (!next.size) return false;
+      at = next;
+    }
+    return true;
+  }
+  /* Заняв клетку c, существо отрежет герою последний выход из-под уже объявленного удара: своей волей туда не идут. */
+  function seals(w, c) {
+    if (dist(point(c), w.s.hero) > 2) return false;
+    const all = areas(w);
+    return all.length > 0 && leaves(w, all) && !leaves(w, all, c);
+  }
+  /* Объявить удар по области; false — нечестно, из невидимости или второй раз подряд. */
+  function announce(w, e, attack, cells, delay, more) {
+    if (e.last === attack || !w.heroSees(cell(e)) || !escapable(w, cells, delay)) return false;
+    w.telegraph(e, attack, cells, delay, more);
+    if (attack !== 'smash') e.last = attack; // для громилы это обычный удар
+    return true;
+  }
+  /* Клетки не дальше r по каждой оси, кроме стен. */
+  function block(w, p, r) {
+    const out = [];
+    for (let y = p.y - r; y <= p.y + r; y++) {
+      for (let x = p.x - r; x <= p.x + r; x++) if (M.inside(x, y) && w.tiles[y * W + x] !== WALL) out.push({ x, y });
+    }
+    return out;
+  }
+  /* Честный квадрат 3×3 на героя: из возможных тот, что закрывает больше путей прочь от e. */
+  function square(w, e, fits = () => true) {
+    const { hero } = w.s;
+    let best = null;
+    for (const at of block(w, hero, 1)) {
+      if (w.tiles[cell(at)] !== FLOOR || !fits(cell(at))) continue;
+      const cells = block(w, at, 1);
+      if (!escapable(w, cells, 1)) continue;
+      const score = cells.filter((p) => w.canStand(cell(p)) && dist(p, e) > dist(hero, e)).length;
+      if (!best || score > best.score) best = { at, cells, score };
+    }
+    return best;
+  }
+  // ---------- обмен местами ----------
+
+  /* Можно ли честно поменяться с героем: обе клетки годятся, удар по области не накроет его до его хода,
+   * и из объявленных областей он ещё успеет уйти. */
+  function canSwap(w, e) {
+    const { hero } = w.s;
+    const c = cell(e);
+    if (!R.SPECIALS.on || e.pinned || hero.heldBy !== null || !near(w, e, hero)) return false;
+    if (w.tiles[c] !== FLOOR || w.solid(c) || !terrain(w, e)(cell(hero))) return false;
+    if (w.s.enemies.some((a) => a !== e && a.telegraph && !w.done.has(a.id) && a.telegraph.in <= 1 &&
+      a.telegraph.cells.some((p) => cell(p) === c))) return false;
+    const all = areas(w);
+    if (!all.length) return true;
+    w.exchange(e, hero);
+    const fair = leaves(w, all);
+    w.exchange(e, hero);
+    return fair;
+  }
+  /* Выгодно ли: герой окажется под ударом, в огне, у масла, в толпе или заперт в комнате. */
+  function swapPays(w, e) {
+    const c = cell(e);
+    const h = cell(w.s.hero);
+    if (areaAt(w, c, e) || w.fire[c]) return true;
+    const back = h * 2 - c;
+    if (w.tiles[back] === WALL || w.solid(back)) return false; // сам встал бы спиной к стене: герой его прижмёт
+    if (w.obj[c] && w.obj[c].type === 'oil_puddle') return true;
+    if (around(w, c).some((n) => w.obj[n] && w.obj[n].type === 'oil_barrel')) return true;
+    const crowd = (n) => w.s.enemies.filter((a) => a !== e && fighting(a) && near(w, a, point(n))).length;
+    return crowd(c) > crowd(h) || (isChoke(w, h) && !isChoke(w, c)); // вытащил из прохода и встал в нём сам
+  }
+  /* Ловкач. true — ход потрачен. */
+  function swapper(w, e) {
+    if (!trait(e, 'swapper') || !ready(e, 'swapCd') || !canSwap(w, e) || !swapPays(w, e)) return false;
+    e.swapCd = R.TRAITS.swapper.cooldown;
+    w.swapHero(e);
+    return true;
+  }
+
+  const tick = (e, ...keys) => { for (const k of keys) if (e[k] > 0) e[k]--; };
+  const ready = (e, key) => !(e[key] > 0);
+
+  /* Оказаться на клетке без ходьбы: прыжок, нора, перенос. */
+  function appear(w, e, to, how) {
+    const from = { x: e.x, y: e.y };
+    w.place(e, to);
+    w.emit({ kind: 'move', who: e.id, from, to: { x: to.x, y: to.y }, how });
+    w.openDoor(cell(to), e.id, 'open');
+    return true;
+  }
+  /* Отскок от героя, лучше на одну с ним прямую. */
+  function bounce(w, e, range) {
+    const { hero } = w.s;
+    const land = terrain(w, e);
+    const f = field([cell(e)], (c) => land(c) && !w.who[c], w);
+    let best = null;
+    for (let c = 0; c < N; c++) {
+      const p = point(c);
+      if (f[c] < 1 || f[c] > range || dist(p, hero) <= dist(e, hero) || !w.heroSees(c)) continue;
+      const score = dist(p, hero) * 2 + (aligned(p, hero) ? 1 : 0);
+      if (!best || score > best.score) best = { p, score };
+    }
+    return !!best && w.moveEnemy(e, best.p, 'dash');
+  }
+  /* Второй толчок подряд: упёрся, рванул к герою и ударил. */
+  function lunge(w, e) {
+    const { hero } = w.s;
+    e.shoves = 0;
+    const land = terrain(w, e);
+    const f = field([cell(e)], (c) => land(c) && !w.who[c], w);
+    const spot = around(w, cell(hero)).filter((c) => f[c] > 0 && f[c] <= R.AI.lunge).sort((a, b) => f[a] - f[b])[0];
+    if (spot === undefined || w.meleeCount(e) >= R.AI.maxMelee) return false;
+    w.moveEnemy(e, point(spot), 'dash');
+    if (w.s.over || e.hp <= 0 || e.mode !== 'chase' || !near(w, e, hero)) return true;
+    if (e.facing !== undefined) e.facing = dirTo(e, hero);
+    w.strike(e, e.type === 'brute' ? { dmg: R.BRUTE.jab } : {});
+    return true;
+  }
+
+  // ---------- свои в бою ----------
+
+  const SHOOTERS = new Set(['skeleton_archer', 'shaman']);
+  const fighting = (a) => a.mode === 'chase' && !a.disguised && !a.rally;
+  /* Кто ещё в бою рядом с героем. */
+  const allies = (w, e) => w.s.enemies.filter((a) => a !== e && fighting(a) && dist(a, w.s.hero) <= R.AI.allyRange);
+  /* Кто связал героя ближним боем. */
+  const grips = (w, e) => allies(w, e).filter((a) => near(w, a, w.s.hero));
+  const nearest = (list, p) => list.slice().sort((a, b) => dist(a, p) - dist(b, p) || a.id - b.id)[0];
+  const areaAt = (w, c, self) => w.s.enemies.some((a) => a !== self && a.telegraph && a.telegraph.cells.some((p) => cell(p) === c));
+
+  /* Обстреливают, а подойти нельзя: прочь с глаз. */
+  function takeCover(w, e) {
+    const pass = terrain(w, e);
+    const f = field([cell(e)], (c) => pass(c) && !w.who[c], w);
+    let best = -1;
+    for (let c = 0; c < N; c++) {
+      if (f[c] < 1 || f[c] > R.AI.coverRange || w.heroSees(c)) continue;
+      if (best < 0 || f[c] < f[best]) best = c;
+    }
+    return best >= 0 && moveToward(w, e, [best]);
+  }
+
+  const LONERS = new Set(['rats', 'shieldbearer', 'shaman', 'brute']); // живые: нежить и слизень не боятся
+  const RESTING = new Set(['sleep', 'patrol', 'return', 'investigate', 'search']);
+  /* Клетка ближайшей группы, до которой раненый добежит, не задев героя; -1 — некуда. */
+  function helpAt(w, e, left) {
+    const { hero } = w.s;
+    const pass = terrain(w, e);
+    const f = field([cell(e)], (c) => pass(c) && !w.who[c] && dist(point(c), hero) > 1, w);
+    let best = null;
+    for (const a of w.s.enemies) {
+      if (a === e || a.type === 'mimic' || !RESTING.has(a.mode)) continue;
+      const d = Math.min(999, ...around(w, cell(a)).filter((c) => f[c] >= 0).map((c) => f[c]));
+      if (d <= left && (!best || d < best.d)) best = { d, c: cell(a) };
+    }
+    return best ? best.c : -1;
+  }
+  /* true — раненый одиночка занят бегством. */
+  function rally(w, e) {
+    const { hero } = w.s;
+    if (!e.rally) {
+      if (e.fled || !LONERS.has(e.type) || e.hp >= e.maxHp * R.RALLY.below || allies(w, e).length) return false;
+      if (helpAt(w, e, R.RALLY.turns) < 0) return false;
+      e.fled = true;
+      e.rally = { left: R.RALLY.turns };
+      w.emit({ kind: 'flee', who: e.id, x: e.x, y: e.y });
+    }
+    const goal = helpAt(w, e, 999);
+    if (goal >= 0 && dist(e, point(goal)) <= 2) {
+      e.rally = null;
+      w.noise(e, R.NOISE.rally, 'rally');
+      for (const a of w.s.enemies) { // ведёт к герою, а не к себе
+        if (a.mode === 'investigate' && a.goal && dist(a.goal, e) === 0) a.goal = { x: hero.x, y: hero.y };
+      }
+      return true;
+    }
+    const left = e.rally.left - 1;
+    if (left < 0 || goal < 0 || !moveToward(w, e, [goal], (c) => dist(point(c), hero) > 1)) {
+      e.rally = null;
+      return false;
+    }
+    e.rally = { left };
+    return true;
+  }
+
+  /* Крысы: каждая вторая в стае обходит героя и встаёт на пути отхода. */
+  function rats(w, e) {
+    const { hero } = w.s;
+    if (near(w, e, hero)) return w.strike(e);
+    const pack = w.s.enemies.filter((a) => a.type === 'rats' && fighting(a) && dist(a, hero) <= R.AI.allyRange)
+      .sort((a, b) => a.id - b.id);
+    const front = pack.filter((a, i) => i % 2 === 0);
+    const crowd = (c) => front.reduce((n, a) => n + dist(point(c), a), 0);
+    if (pack.indexOf(e) % 2 === 1 && w.meleeCount(e) < R.AI.maxMelee) {
+      const land = terrain(w, e);
+      const back = around(w, cell(hero)).filter((c) => land(c) && !w.who[c])
+        .sort((a, b) => crowd(b) - crowd(a) || a - b)[0];
+      if (back !== undefined && moveToward(w, e, [back], (c) => c === back || dist(point(c), hero) > 1)) return true;
+    }
+    return approach(w, e);
+  }
+
+  /* Слизень: пока героя держат другие, затыкает проём у него за спиной. */
+  function slime(w, e) {
+    const { hero } = w.s;
+    if (near(w, e, hero)) return w.strike(e);
+    const grip = nearest(grips(w, e), hero);
+    if (grip && !e.sniped) {
+      const here = cell(e);
+      const land = terrain(w, e);
+      const f = field([here], (c) => land(c) && !w.who[c] && dist(point(c), hero) > 1, w);
+      const behind = (c) => dist(point(c), hero) <= R.SLIME.plugRange && dist(point(c), hero) < dist(point(c), grip);
+      if (isChoke(w, here) && behind(here)) return true;
+      let best = -1;
+      for (let c = W; c < N - W; c++) {
+        if (f[c] < 1 || !isChoke(w, c) || !behind(c)) continue;
+        if (best < 0 || f[c] < f[best]) best = c;
+      }
+      if (best >= 0 && f[best] <= R.SLIME.plugRange * 2) return moveToward(w, e, [best], (c) => dist(point(c), hero) > 1);
+    }
     return approach(w, e);
   }
 
@@ -147,9 +474,11 @@
 
   function sees(w, e) {
     const d = dist(e, w.s.hero);
-    if (e.mode !== 'chase' && d > w.noticeRange) return false; // плащ теней
-    if (e.type === 'ghost') return d <= R.AI.sight; // стены призраку не мешают
-    if (e.mode === 'sleep' && d > R.AI.sleepSight) return false;
+    const extra = trait(e, 'warden') ? R.TRAITS.warden.sight : 0;
+    if (e.mode !== 'chase' && d > w.noticeRange + extra) return false; // плащ теней
+    if (e.type === 'ghost') return d <= R.AI.sight + extra; // стены призраку не мешают
+    if (e.mode === 'sleep' && d > R.AI.sleepSight + extra) return false;
+    if (d > R.AI.sight) return d <= R.AI.sight + extra && w.clear(e, w.s.hero);
     return w.heroSees(cell(e));
   }
 
@@ -158,12 +487,22 @@
     e.goal = { x: w.s.hero.x, y: w.s.hero.y };
     e.stuck = 0;
     w.emit({ kind: 'notice', who: e.id, x: e.x, y: e.y });
+    const wakes = trait(e, 'warden');
+    if (e.squad === undefined && !wakes) return;
+    for (const a of w.s.enemies) { // связка поднимается вместе, сторож будит всех соседей
+      const called = (wakes && a.type !== 'mimic' && dist(a, e) <= R.TRAITS.warden.wake) ||
+        (e.squad !== undefined && a.squad === e.squad && dist(a, e) <= R.NOISE.fight);
+      if (!called || a === e || !RESTING.has(a.mode) || a.mode === 'investigate') continue;
+      w.emit({ kind: 'hear', who: a.id, x: e.goal.x, y: e.goal.y });
+      Object.assign(a, { mode: 'investigate', goal: { ...e.goal }, stuck: 0, patience: R.AI.travelTurns });
+    }
   }
 
   function goHome(e) {
     e.mode = 'return';
     e.goal = null;
     e.stuck = 0;
+    for (const k of ['bare', 'steadied', 'passed']) if (e[k]) e[k] = false; // бой окончен
   }
 
   function wander(w, e) {
@@ -181,6 +520,14 @@
   }
 
   function search(w, e) {
+    if (e.type === 'boss' && e.goal && --e.patience > 0) { // укрылся — выходит на линию за два шага
+      e.goal = { x: w.s.hero.x, y: w.s.hero.y };
+      e.hid = true;
+      if (seekPosition(w, e)) {
+        if (e.hp > 0 && !sees(w, e)) seekPosition(w, e);
+        return;
+      }
+    }
     if (e.goal) {
       if (e.type === 'skeleton_archer' && --e.patience > 0 && seekPosition(w, e)) return;
       if (e.goal && !walkGoal(w, e, 0)) return;
@@ -193,7 +540,7 @@
   function patrol(w, e) {
     if (!e.goal || walkGoal(w, e, 0)) {
       e.stuck = 0;
-      const f = field([cell(e.home)], terrain(w, e));
+      const f = field([cell(e.home)], terrain(w, e), w);
       const spots = [];
       for (let c = 0; c < N; c++) if (f[c] >= 0 && f[c] <= R.AI.patrolRadius && !w.who[c]) spots.push(c);
       e.goal = spots.length ? point(w.pick(spots)) : null;
@@ -228,10 +575,10 @@
       if (e.mode === 'scent' || e.mode === 'eat') goHome(e);
       return false;
     }
-    const near = ready.find((s) => dist(w.corpse(s.id), e) <= 1);
-    if (near) {
+    const beside = ready.find((s) => dist(w.corpse(s.id), e) === 0 || near(w, w.corpse(s.id), e));
+    if (beside) {
       e.mode = 'eat';
-      w.eat(e, w.corpse(near.id));
+      w.eat(e, w.corpse(beside.id));
       return true;
     }
     e.mode = 'scent';
@@ -245,7 +592,7 @@
   function seekPosition(w, e) {
     const here = cell(e);
     const pass = terrain(w, e);
-    const steps = field([here], (c) => pass(c) && !w.who[c]);
+    const steps = field([here], (c) => pass(c) && !w.who[c], w);
     const view = w.fovFrom(e.goal);
     let best = null;
     for (let c = 0; c < N; c++) {
@@ -259,13 +606,31 @@
   }
 
   function archer(w, e) {
-    const close = dist(e, w.s.hero) === 1;
+    const close = near(w, e, w.s.hero);
     if (close && !e.retreated && stepAway(w, e)) { // два раза подряд не отходит, иначе его не догнать
       e.retreated = true;
       return;
     }
     e.retreated = false;
+    if (!close && !e.shifted && behindShield(w, e)) { // место занял — со следующего хода стреляет
+      e.shifted = true;
+      return;
+    }
+    e.shifted = false;
     w.strike(e, { ranged: true, adv: close ? -1 : 0 });
+  }
+  /* Шаг на место за щитоносцем: в 1–3 клетках от него, дальше от героя, с обзором. */
+  function behindShield(w, e) {
+    const { hero } = w.s;
+    const guard = nearest(allies(w, e).filter((a) => a.type === 'shieldbearer' && dist(a, e) <= R.AI.allyRange), e);
+    if (!guard) return false;
+    const off = (p) => Math.max(0, dist(p, guard) - 3) + Math.max(0, dist(guard, hero) + 1 - dist(p, hero));
+    let best = { p: null, v: off(e) };
+    for (const c of openSteps(w, e)) {
+      const p = point(c);
+      if (w.heroSees(c) && off(p) < best.v) best = { p, v: off(p) };
+    }
+    return !!best.p && w.moveEnemy(e, best.p);
   }
 
   const wallAt = (w, c) => w.tiles[c] === WALL;
@@ -274,29 +639,31 @@
 
   function shieldbearer(w, e) {
     const hero = w.s.hero;
-    const want = dirTo(e, hero, e.facing);
+    const want = dirTo(e, hero);
     if (want !== e.facing) { // за ход поворачивается на четверть
-      e.facing = (e.facing + ((want - e.facing + 4) % 4 === 3 ? 3 : 1)) % 4;
+      e.facing = turned(e.facing, want);
       w.emit({ kind: 'turn', who: e.id, facing: e.facing });
     }
     if (e.cd > 0) e.cd--;
-    if (dist(e, hero) === 1) {
-      if (dirTo(e, hero) !== e.facing) return;
-      const behind = { x: hero.x + DIRS[e.facing][0], y: hero.y + DIRS[e.facing][1] };
+    if (near(w, e, hero)) {
+      if (turnGap(want, e.facing) > 1) return;
+      const behind = { x: hero.x + DIRS8[want][0], y: hero.y + DIRS8[want][1] };
       if (e.cd === 0) { // в преграду тоже толкает: удар о неё ранит
-        const deadly = w.canShove(behind) && w.dangerAt(cell(behind));
-        if (deadly || w.chance(R.SHIELD.pushChance)) {
+        const deadly = w.canShove(behind, hero) && w.dangerAt(cell(behind));
+        const swap = !deadly && canSwap(w, e) && swapPays(w, e);
+        if (deadly || swap || trap(w, e, behind) || w.chance(R.SHIELD.pushChance)) {
           e.cd = R.SHIELD.pushCooldown;
-          return w.shoveHero(e, behind);
+          return w.shoveHero(e, behind, swap);
         }
       }
       return w.strike(e);
     }
     const here = cell(e);
-    if (isChoke(w, here)) return; // держит проём
+    if (isChoke(w, here) && !e.sniped) return; // держит проём
+    if (coverShooter(w, e)) return;
     const pass = terrain(w, e);
-    const mine = field([here], (c) => pass(c) && !w.who[c]);
-    const his = field([cell(hero)], (c) => pass(c) || c === here);
+    const mine = field([here], (c) => pass(c) && !w.who[c], w);
+    const his = field([cell(hero)], (c) => pass(c) || c === here, w);
     let best = -1;
     for (let c = W; c < N - W; c++) {
       if (mine[c] < 0 || mine[c] > R.SHIELD.chokeRange || !isChoke(w, c)) continue;
@@ -307,37 +674,92 @@
     approach(w, e);
   }
 
+  /* Стоит ли толкать: за героем объявленный удар, горючее у огня, а если рядом громила или шаман — любая преграда. */
+  function trap(w, e, behind) {
+    const c = cell(behind);
+    if (w.canShove(behind, w.s.hero)) {
+      if (areaAt(w, c, e)) return true;
+      const beside = STEP.map((s) => w.obj[c + s]).filter(Boolean);
+      const oil = (w.obj[c] && w.obj[c].type === 'oil_puddle') || beside.some((o) => o.type === 'oil_barrel');
+      return oil && (nearFire(w, c) || beside.some((o) => o.type === 'brazier'));
+    }
+    return allies(w, e).some((a) => a.type === 'brute' || a.type === 'shaman');
+  }
+  /* Встать на линию между героем и ближайшим своим стрелком. true — занят этим. */
+  function coverShooter(w, e) {
+    const { hero } = w.s;
+    const ward = nearest(allies(w, e).filter((a) => SHOOTERS.has(a.type)), e);
+    if (!ward || e.sniped) return false;
+    const n = Math.max(Math.abs(ward.x - hero.x), Math.abs(ward.y - hero.y));
+    const land = terrain(w, e);
+    for (let i = 1; i < n; i++) { // ближе к герою — лучше
+      const c = cell({ x: Math.round(hero.x + (ward.x - hero.x) * i / n), y: Math.round(hero.y + (ward.y - hero.y) * i / n) });
+      if (c === cell(e)) return dist(e, hero) <= 2; // уже прикрывает; издалека идёт вперёд
+      if (land(c) && !w.who[c] && moveToward(w, e, [c])) return true;
+    }
+    return false;
+  }
+
   function shaman(w, e) {
     const hero = w.s.hero;
     const S = R.SHAMAN;
     for (const k of ['cd', 'healCd', 'buffCd']) if (e[k] > 0) e[k]--;
-    const allies = w.s.enemies.filter((a) => a !== e && !w.hidden(a) &&
+    const mates = w.s.enemies.filter((a) => a !== e && !w.hidden(a) &&
       dist(a, e) <= S.range && w.clear(e, a));
-    const hurt = allies.filter((a) => a.hp <= a.maxHp * S.healBelow)
-      .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp || a.id - b.id)[0];
+    if (R.SPECIALS.on && near(w, e, hero) && ready(e, 'swapCd') && !e.pinned) { // герой вплотную — подставляет ему бойца
+      const land = terrain(w, e);
+      const guard = nearest(mates.filter((a) => fighting(a) && !SHOOTERS.has(a.type) && a.type !== 'boss' && !a.telegraph && !a.open &&
+        !a.pinned && dist(a, hero) > 1 && w.tiles[cell(a)] === FLOOR && land(cell(a)) && terrain(w, a)(cell(e))), e);
+      if (guard) {
+        e.swapCd = S.swapCooldown;
+        return w.swapFoes(e, guard);
+      }
+    }
+    const hurt = mates.filter((a) => a.hp <= a.maxHp * S.healBelow)
+      .sort((a, b) => (dist(a, hero) > 1) - (dist(b, hero) > 1) || a.hp / a.maxHp - b.hp / b.maxHp || a.id - b.id)[0]; // сперва связанного боем
     if (hurt && e.healCd === 0) {
       e.healCd = S.healCooldown;
       return w.healEnemy(e, hurt, S.heal);
     }
-    const fighter = allies.filter((a) => a.mode === 'chase' && !a.buff && a.type !== 'shaman')
-      .sort((a, b) => dist(a, hero) - dist(b, hero) || a.id - b.id)[0];
+    const swings = (a) => a.type === 'brute' && (!!a.telegraph || dist(a, hero) <= 2); // вот-вот ударит
+    const fighter = mates.filter((a) => a.mode === 'chase' && !a.buff && a.type !== 'shaman')
+      .sort((a, b) => swings(b) - swings(a) || dist(a, hero) - dist(b, hero) || a.id - b.id)[0];
     if (fighter && e.buffCd === 0) {
       e.buffCd = S.buffCooldown;
       return w.buff(e, fighter, S.buffTurns);
     }
-    const d = dist(e, hero);
-    if (e.cd === 0 && d >= 2) {
+    const d = gap(w, e, hero);
+    if (e.cd === 0 && d >= 2 && !(e.lag > S.patience)) {
       const cells = [hero, ...DIRS.map(([dx, dy]) => ({ x: hero.x + dx, y: hero.y + dy }))]
         .filter((p) => !wallAt(w, cell(p))).map((p) => ({ x: p.x, y: p.y }));
-      return w.telegraph(e, 'lightning', cells, S.lightningDelay);
+      const wide = [...cells, ...retreat(w, e, cells)]; // сперва с путём отхода, нечестно — только крест
+      if (announce(w, e, 'lightning', wide, S.lightningDelay) || announce(w, e, 'lightning', cells, S.lightningDelay)) return;
     }
-    if (d === 1 && (e.retreated || !stepAway(w, e))) {
+    if (d === 1 && (e.retreated || e.lag > S.patience || !stepAway(w, e))) {
       e.retreated = false;
+      e.lag = 0;
       return w.strike(e);
     }
     e.retreated = d === 1;
     if (d === 1) return;
+    // Прикрывать некому, а бой затянулся: идёт в рукопашную, иначе двое шаманов водят героя вечно.
+    const covered = w.s.enemies.some((a) => a !== e && fighting(a) && !SHOOTERS.has(a.type));
+    e.lag = covered ? 0 : (e.lag || 0) + 1;
+    if (e.lag > S.patience) { approach(w, e); return; }
     keepBehind(w, e);
+  }
+
+  /* Куда герой вероятнее уйдёт от тех, кто с ним дерётся: клетки за крестом, дальше прочих от ближайшего из них. */
+  function retreat(w, e, cross) {
+    const { hero } = w.s;
+    const foe = nearest(allies(w, e).filter((a) => !SHOOTERS.has(a.type) && dist(a, hero) <= 2), hero);
+    if (!foe) return [];
+    const inside = new Set(cross.map(cell));
+    const first = around(w, cell(hero)).filter((c) => w.canStand(c));
+    const out = new Set([...first, ...first.flatMap((c) => around(w, c).filter((n) => w.canStand(n)))]
+      .filter((c) => !inside.has(c) && dist(point(c), foe) > dist(hero, foe)));
+    return [...out].map(point).sort((a, b) => dist(a, hero) - dist(b, hero) || dist(b, foe) - dist(a, foe) || cell(a) - cell(b))
+      .slice(0, R.SHAMAN.retreatCells);
   }
 
   /* Держит расстояние и старается, чтобы между ним и героем стоял свой. */
@@ -358,14 +780,34 @@
     if (best.p) w.moveEnemy(e, best.p);
   }
 
+  /* Три клетки в сторону удара от p: прямо — цель и её бока, наискось — уголок. */
+  function fan(p, dx, dy) {
+    const cells = dx && dy ? [[dx, dy], [dx, 0], [0, dy]] : [[dx, dy], [dx - dy, dy - dx], [dx + dy, dy + dx]];
+    return cells.map(([i, j]) => ({ x: p.x + i, y: p.y + j }));
+  }
+  const smashCells = (w, p) => fan(p, ...DIRS8[dirTo(p, w.s.hero)]).filter((q) => !wallAt(w, cell(q)));
   function brute(w, e) {
     const hero = w.s.hero;
-    if (dist(e, hero) !== 1) return approach(w, e);
+    if (!near(w, e, hero)) {
+      const guard = nearest(allies(w, e).filter((a) => a.type === 'shieldbearer' && dist(a, e) <= R.AI.allyRange), e);
+      // Щитоносец ещё не дошёл: громила держится у него за спиной.
+      if (guard && !e.sniped && dist(guard, hero) > 1 && dist(e, hero) - 1 <= dist(guard, hero) && (e.lag || 0) < R.BRUTE.lag) {
+        e.lag = (e.lag || 0) + 1;
+        const back = openSteps(w, e).filter((c) => dist(point(c), hero) > dist(guard, hero) && dist(point(c), guard) < dist(e, guard))[0];
+        return back !== undefined && dist(e, hero) <= dist(guard, hero) ? w.moveEnemy(e, point(back)) : true;
+      }
+      return approach(w, e);
+    }
+    e.lag = 0;
     e.facing = dirTo(e, hero);
-    const [dx, dy] = DIRS[e.facing];
-    const cells = [0, -1, 1].map((k) => ({ x: e.x + dx + dy * k, y: e.y + dy + dx * k }))
-      .filter((p) => !wallAt(w, cell(p)));
-    w.telegraph(e, 'smash', cells, 1);
+    const crowd = (p) => smashCells(w, p).filter((q) => { const a = w.who[cell(q)]; return a && a.id && a !== e && !a.disguised; }).length;
+    if (crowd(e) && !e.shifted) { // свои под ударом: обойти героя, если рядом есть место без них
+      const land = terrain(w, e);
+      const free = around(w, cell(hero)).filter((c) => land(c) && !w.who[c] && !crowd(point(c)));
+      if (free.length && moveToward(w, e, free)) { e.shifted = true; return; }
+    }
+    e.shifted = false;
+    if (!announce(w, e, 'smash', smashCells(w, e), 1)) w.strike(e, { dmg: R.BRUTE.jab }); // уйти некуда — короткий тычок
   }
 
   function ghost(w, e) {
@@ -376,28 +818,166 @@
       const walls = openSteps(w, e).filter((c) => wallAt(w, c));
       if (walls.length) return w.moveEnemy(e, point(walls[0]));
     }
-    if (!inWall && dist(e, hero) === 1) {
-      if (w.strike(e)) e.retreated = true;
+    if (!inWall && near(w, e, hero)) {
+      let adv = 0;
+      if (!e.passed && canSwap(w, e)) { // раз за бой — сквозь героя и в спину
+        e.passed = true;
+        if (w.swapHero(e)) adv = 1;
+        if (w.s.over || e.hp <= 0 || !near(w, e, hero)) return;
+      }
+      if (w.strike(e, { adv })) e.retreated = true;
       return;
     }
+    const mates = allies(w, e).filter((a) => a.type !== 'ghost' && !SHOOTERS.has(a.type));
+    const grip = nearest(mates.filter((a) => near(w, a, hero)), hero);
+    if (mates.length && !grip && (e.lag || 0) < R.GHOST.patience) { // ждёт в стене, пока героя свяжут
+      e.lag = (e.lag || 0) + 1;
+      if (inWall && dist(e, hero) <= R.GHOST.lurk) return;
+      const walls = [];
+      for (let c = 0; c < N; c++) if (interior(c) && wallAt(w, c) && !w.who[c] && dist(point(c), hero) <= R.GHOST.lurk) walls.push(c);
+      if (walls.length) moveToward(w, e, walls, (c) => wallAt(w, c) || dist(point(c), hero) > 1);
+      return;
+    }
+    if (grip) e.lag = 0;
     if (w.meleeCount(e) >= R.AI.maxMelee) return;
     const pass = terrain(w, e);
-    const spots = STEP.map((s) => cell(hero) + s).filter((c) => pass(c) && !wallAt(w, c) && !w.who[c]);
+    const spots = around(w, cell(hero)).filter((c) => pass(c) && !wallAt(w, c) && !w.who[c]);
+    const far = grip && spots.find((c) => c === cell(hero) * 2 - cell(grip)); // с противоположной стороны
+    if (far !== undefined && far && moveToward(w, e, [far], (c) => c === far || wallAt(w, c) || dist(point(c), hero) > 1)) return;
     if (spots.length) moveToward(w, e, spots);
   }
 
+  // ---------- Мать Крыс ----------
+
+  /* Прямая от e через героя до преграды; null — не на прямой или путь к герою закрыт. */
+  function chargeLine(w, e, from = e) {
+    const { hero } = w.s;
+    if (!aligned(from, hero) || dist(from, hero) < 2) return null;
+    const land = terrain(w, e);
+    const [dx, dy] = DIRS8[dirTo(from, hero)];
+    const cells = [];
+    for (let x = from.x + dx, y = from.y + dy; ; x += dx, y += dy) {
+      const c = y * W + x;
+      const b = w.who[c];
+      if ((b !== hero && ((b && b !== e) || !land(c))) || corner(w, c - dy * W - dx, c) >= 0) break;
+      cells.push({ x, y });
+    }
+    return cells.some((p) => dist(p, hero) === 0) ? cells : null;
+  }
+  /* Свободные клетки у нор. */
+  function burrowSides(w, e, burrows) {
+    const land = terrain(w, e);
+    return burrows.flatMap((o) => around(w, cell(o))).filter((c) => land(c) && !w.who[c]);
+  }
+  /* Нырнуть в нору рядом и выйти из другой, лучше на прямой для тарана. */
+  function dive(w, e, burrows) {
+    if (!ready(e, 'burrowCd') || !burrows.some((o) => near(w, o, e))) return false;
+    const exits = burrowSides(w, e, burrows.filter((o) => !near(w, o, e))).map(point)
+      .map((p) => ({ p, v: (chargeLine(w, e, p) ? 20 : 0) + dist(p, w.s.hero) })).filter((q) => dist(q.p, w.s.hero) > 1);
+    if (!exits.length) return false;
+    e.burrowCd = R.MOTHER.burrowCooldown;
+    e.plain = 0;
+    return appear(w, e, exits.sort((a, b) => b.v - a.v)[0].p, 'burrow');
+  }
+  /* Подкоп к стрелку: выходит рядом с ним, следом — крысы. Там, где она стояла, ход осыпается. */
+  function tunnel(w, e) {
+    const { hero } = w.s;
+    const land = terrain(w, e);
+    const near2 = field([cell(hero)], (c) => land(c) && !w.who[c], w);
+    const free = (d) => {
+      let best = -1;
+      for (let c = 0; c < N; c++) {
+        if (near2[c] < 1 || near2[c] > d || w.who[c] || areaAt(w, c, e) || seals(w, c)) continue;
+        if (best < 0 || near2[c] < near2[best] || (near2[c] === near2[best] && dist(point(c), e) > dist(point(best), e))) best = c;
+      }
+      return best;
+    };
+    const to = free(2);
+    if (to < 0) return false;
+    e.tunnelCd = R.MOTHER.tunnelCooldown;
+    e.plain = 0;
+    appear(w, e, point(to), 'burrow');
+    for (let k = w.s.enemies.filter((a) => a.brood === e.id).length, n = 0; n < R.MOTHER.escort && k < R.MOTHER.maxBrood; n++, k++) {
+      const c = free(3);
+      if (c < 0) break;
+      w.spawn('rats', point(c), 'burrow', { brood: e.id, xp: 0 });
+    }
+    return true;
+  }
   function ratMother(w, e) {
+    const { hero } = w.s;
+    const archer = hero.kind === 'bow'; // от стрелка не отходит: ему это только на руку
     const burrows = w.s.map.objects.filter((o) => o.type === 'burrow');
-    if (!burrows.length) return melee(w, e);
-    if (--e.cd <= 0) {
+    tick(e, 'burrowCd', 'chargeCd', 'tunnelCd');
+    if (gap(w, e, hero) > 2 && (archer || e.sniped) && ready(e, 'tunnelCd') && !e.pinned && tunnel(w, e)) return;
+    if (burrows.length && --e.cd <= 0) {
       e.cd = R.MOTHER.callEvery;
       const brood = w.s.enemies.filter((a) => a.brood === e.id).length;
       if (brood < R.MOTHER.maxBrood && w.callRats(e, w.pick(burrows))) return;
     }
-    const d = dist(e, w.s.hero);
-    if (d <= 2 && !e.retreated && stepAway(w, e)) { e.retreated = true; return; }
+    const d = gap(w, e, hero);
+    if (((d <= 2 && !archer) || e.sniped) && dive(w, e, burrows)) return;
+    if (ready(e, 'chargeCd') && d <= R.MOTHER.chargeRange) {
+      const line = chargeLine(w, e);
+      if (line && announce(w, e, 'charge', line, 1)) { e.plain = 0; e.chargeCd = R.MOTHER.chargeCooldown + 1; return; }
+    }
+    if (burrows.length && d <= 2 && !e.retreated && !archer) { // отходит к норе
+      const sides = burrowSides(w, e, burrows);
+      const away = (c) => dist(point(c), hero) > 1;
+      if ((sides.length && !burrows.some((o) => near(w, o, e)) && moveToward(w, e, sides, away)) || stepAway(w, e)) {
+        e.retreated = true;
+        e.plain = 0;
+        return;
+      }
+    }
     e.retreated = false;
-    if (d === 1) w.strike(e);
+    if (d === 1) {
+      if ((e.plain || 0) >= 2 && !archer) { e.plain = 0; if (bounce(w, e, 3)) return; }
+      e.plain = (e.plain || 0) + 1;
+      return w.strike(e);
+    }
+    e.plain = 0;
+    if (!burrows.length || archer) return approach(w, e);
+    if (d > R.MOTHER.chargeRange && !e.sniped) return; // у нор ждёт, пока стая работает
+    const spots = [];
+    for (let k = 2; k <= R.MOTHER.chargeRange; k++) {
+      for (const [dx, dy] of DIRS8) {
+        const p = { x: hero.x + dx * k, y: hero.y + dy * k };
+        if (M.inside(p.x, p.y) && !w.who[cell(p)] && terrain(w, e)(cell(p)) && chargeLine(w, e, p)) spots.push(cell(p));
+      }
+    }
+    if (spots.length && !spots.includes(cell(e)) && moveToward(w, e, spots, (c) => dist(point(c), hero) > 1)) return;
+    if (e.sniped) approach(w, e);
+  }
+
+  // ---------- Гаррик ----------
+
+  function garrick(w, e) {
+    const { hero } = w.s;
+    const G = R.GARRICK;
+    tick(e, 'knivesCd', 'smokeCd');
+    const d = gap(w, e, hero);
+    if (d === 1) {
+      if (e.plain > 0) {
+        if (ready(e, 'smokeCd')) { // дым и отскок
+          e.smokeCd = G.smokeCooldown;
+          e.plain = 0;
+          w.puff(block(w, e, 1).filter((p) => w.tiles[cell(p)] === FLOOR && !w.solid(cell(p))), G.smokeTurns);
+          bounce(w, e, G.bounce);
+          return;
+        }
+        if (e.plain >= 2) { e.plain = 0; if (bounce(w, e, G.bounce)) return; }
+      }
+      e.plain = (e.plain || 0) + 1;
+      return w.strike(e);
+    }
+    e.plain = 0;
+    if (d > 2 && d <= G.knivesRange && ready(e, 'knivesCd')) {
+      const [dx, dy] = DIRS8[dirTo(e, hero)];
+      const cells = [-1, 0, 1].map((k) => ({ x: hero.x - dy * k, y: hero.y + dx * k })).filter((p) => !wallAt(w, cell(p)));
+      if (announce(w, e, 'knives', cells, 1)) { e.knivesCd = G.knivesCooldown + 1; return; }
+    }
+    return approach(w, e);
   }
 
   function garrickFlee(w, e) {
@@ -416,55 +996,272 @@
     w.emit({ kind: 'message', id: 'deal_expired', who: e.id });
   }
 
-  function boss(w, e) {
-    const hero = w.s.hero;
+  // ---------- Цепной Палач ----------
+
+  const SMASHED = new Set(['column', 'column_broken', 'table', 'bookshelf', 'cage', 'crate', 'urn', 'oil_barrel']); // ломает прыжком
+  /* Можно ли приземлиться: свободный пол или то, что прыжок сломает. */
+  const landing = (w, e) => (c) => w.tiles[c] === FLOOR && (!w.who[c] || w.who[c] === e) &&
+    (!w.solid(c) || SMASHED.has(w.obj[c].type));
+
+  function leap(w, e) {
+    if (!ready(e, 'leapCd') || e.last === 'leap' || dist(e, w.s.hero) > R.BOSS.leapRange) return false;
+    const fits = landing(w, e);
+    const sq = square(w, e, (c) => fits(c) || c === cell(w.s.hero));
+    if (!sq || !announce(w, e, 'leap', sq.cells, 1, { at: sq.at })) return false;
+    e.leapCd = (e.free ? R.BOSS.freeLeapCooldown : R.BOSS.leapCooldown) + 1;
+    e.hid = false;
+    return true;
+  }
+  const BREAKS = new Set(['oil_barrel', 'crate', 'urn']); // разлетается от любого удара по области
+  function chainPull(w, e) {
+    const { hero } = w.s;
     const B = R.BOSS;
-    if (e.cd > 0) e.cd--;
-    if (dist(e, hero) === 1) return w.strike(e);
-    if (e.free) { // без цепей: два шага либо шаг и удар
-      approach(w, e);
-      if (e.hp <= 0) return; // получил от «Стража»
-      if (dist(e, hero) === 1) return w.strike(e);
-      return approach(w, e);
+    if (e.tangled || e.cd > 0 || !aligned(e, hero) || dist(e, hero) > B.chainRange) return false;
+    const [dx, dy] = DIRS8[dirTo(e, hero)];
+    const cells = [];
+    for (let k = 1; k <= B.chainRange; k++) {
+      const p = { x: e.x + dx * k, y: e.y + dy * k };
+      // Бочка, ящик и урна цепь не держат: ударит по ним.
+      if (corner(w, cell(p) - dy * W - dx, cell(p)) >= 0 || w.tiles[cell(p)] === WALL ||
+        (w.solid(cell(p)) && !w.isPit(cell(p)) && !BREAKS.has(w.obj[cell(p)].type))) break;
+      cells.push(p);
     }
-    const straight = e.x === hero.x || e.y === hero.y;
-    if (straight && e.cd === 0 && dist(e, hero) <= B.chainRange) {
-      const [dx, dy] = DIRS[dirTo(e, hero)];
-      const cells = [];
-      for (let k = 1; k <= B.chainRange; k++) {
-        const p = { x: e.x + dx * k, y: e.y + dy * k };
-        if (w.tiles[cell(p)] === WALL || (w.solid(cell(p)) && !w.isPit(cell(p)))) break;
-        cells.push(p);
-      }
-      if (cells.some((p) => dist(p, hero) === 0)) {
-        e.cd = B.chainCooldown + 1;
-        return w.telegraph(e, 'chain', cells, 1);
-      }
+    if (!cells.some((p) => dist(p, hero) === 0) || !announce(w, e, 'chain', cells, 1)) return false;
+    e.cd = B.chainCooldown + 1;
+    return true;
+  }
+  /* Подцепить цепью жаровню поблизости и бросить в героя. */
+  function throwBrazier(w, e) {
+    if (e.tangled || !ready(e, 'brazierCd') || e.last === 'brazier_throw') return false;
+    const from = nearest(w.s.map.objects.filter((o) => o.type === 'brazier' && dist(o, e) <= R.BOSS.brazierRange && w.clear(e, o))
+      .map((o) => ({ x: o.x, y: o.y, id: cell(o) })), e);
+    const sq = from && square(w, e);
+    if (!sq || !announce(w, e, 'brazier_throw', sq.cells, 1, { from: { x: from.x, y: from.y } })) return false;
+    e.brazierCd = R.BOSS.brazierCooldown + 1;
+    return true;
+  }
+  function spin(w, e) {
+    if (e.tangled) return false;
+    const r = e.free ? 2 : 1;
+    return announce(w, e, 'spin', block(w, e, r).filter((p) => dist(p, e) > 0), r); // шире круг — дольше замах
+  }
+  /* Герой прижался к мебели или колонне со стороны босса. */
+  function sheltered(w, e) {
+    const { hero } = w.s;
+    return DIRS8.some(([dx, dy]) => {
+      const c = (hero.y + dy) * W + hero.x + dx;
+      return w.solid(c) && SMASHED.has(w.obj[c].type) && dist(point(c), e) < dist(hero, e);
+    });
+  }
+  /* Смена места: от мечника отскакивает, лучнику простора не даёт — заходит с другого бока. */
+  function shift(w, e) {
+    const { hero } = w.s;
+    if (hero.kind === 'bow') {
+      const land = terrain(w, e);
+      const f = field([cell(e)], (c) => land(c) && !w.who[c], w);
+      const side = around(w, cell(hero)).filter((c) => f[c] > 0 && f[c] <= R.BOSS.bounce).sort((a, b) => f[a] - f[b] || a - b);
+      if (side.length) return w.moveEnemy(e, point(w.pick(side)), 'dash');
     }
+    return bounce(w, e, R.BOSS.bounce);
+  }
+  /* Перехват: меняется с героем местами, ставя его к жаровне, к стене или под свой прыжок, и сразу замахивается. */
+  function intercept(w, e) {
+    if (!ready(e, 'swapCd') || e.last === 'swap' || !canSwap(w, e)) return false;
+    const c = cell(e);
+    const back = c * 2 - cell(w.s.hero);
+    const brazier = around(w, c).some((n) => w.obj[n] && w.obj[n].type === 'brazier');
+    if (!brazier && w.tiles[back] !== WALL && !w.solid(back) && !(ready(e, 'leapCd') && e.last !== 'leap')) return false;
+    if (!w.chance(R.BOSS.swapChance)) return false;
+    e.swapCd = R.BOSS.swapCooldown;
+    e.last = 'swap';
+    if (w.swapHero(e) && !w.s.over && e.hp > 0) leap(w, e) || throwBrazier(w, e);
+    return true;
+  }
+  function boss(w, e) {
+    const { hero } = w.s;
+    const B = R.BOSS;
+    tick(e, 'cd', 'brazierCd', 'leapCd');
+    if (near(w, e, hero)) {
+      const plain = e.plain || 0;
+      if (plain && intercept(w, e)) { e.plain = 0; return; }
+      if (plain && w.chance(e.free ? B.freeSpinChance : B.spinChance) && spin(w, e)) { e.plain = 0; return; }
+      if (plain < (e.free ? 1 : 2)) { e.plain = plain + 1; return w.strike(e); }
+      e.plain = 0; // двух простых ударов хватит: приём или смена места
+      return e.free ? shift(w, e) || spin(w, e) : spin(w, e) || shift(w, e);
+    }
+    if ((e.free || e.hid || sheltered(w, e)) && leap(w, e)) { e.plain = 0; return; }
+    if ((!e.free && chainPull(w, e)) || throwBrazier(w, e)) { e.plain = 0; return; }
+    approach(w, e);
+    e.plain = 0;
+    if (!e.free || e.hp <= 0) return;
+    if (near(w, e, hero)) { e.plain = 1; return w.strike(e); } // без цепей: два шага либо шаг и удар
     approach(w, e);
   }
 
+  // ---------- Микроб ----------
+
+  /* Перенестись с заражённой клетки на другую: подходит та, что нравится want. */
+  function blink(w, e, want) {
+    if (!ready(e, 'blinkCd') || !w.infected[cell(e)]) return false;
+    const land = terrain(w, e);
+    const { hero } = w.s;
+    const spots = w.s.infection.map((q) => ({ x: q.x, y: q.y })).filter((p) => land(cell(p)) && !w.who[cell(p)] && w.heroSees(cell(p)) && want(dist(p, hero)));
+    if (!spots.length) return false;
+    e.blinkCd = R.MICROBE.blinkCooldown;
+    e.plain = 0;
+    return appear(w, e, spots.sort((a, b) => dist(b, hero) - dist(a, hero) || cell(a) - cell(b))[0], 'blink');
+  }
   function microbe(w, e) {
-    if (!e.bit) {
-      const pass = terrain(w, e);
-      w.infect(cell(e));
-      const around = STEP.map((s) => cell(e) + s).filter((c) => pass(c) && !w.infected[c]);
-      if (around.length) w.infect(w.pick(around));
+    if (e.bit) return melee(w, e);
+    const pass = terrain(w, e);
+    w.infect(cell(e));
+    const clean = around(w, cell(e)).filter((c) => pass(c) && !w.infected[c]);
+    if (clean.length) w.infect(w.pick(clean));
+    tick(e, 'spitCd', 'blinkCd');
+    const d = gap(w, e, w.s.hero);
+    if (d === 1) {
+      if ((e.plain || 0) < 2) { e.plain = (e.plain || 0) + 1; if (e.plain < 2 || !blink(w, e, (k) => k > 1)) return w.strike(e); return; }
+      if (blink(w, e, (k) => k > 1) || spit(w, e)) return;
+      e.plain = 0;
+      return bounce(w, e, 2);
     }
-    melee(w, e);
+    e.plain = 0;
+    if (d <= R.MICROBE.spitRange && spit(w, e)) return;
+    if (d > 2 && blink(w, e, (k) => k === 1)) return;
+    return approach(w, e);
+  }
+  function spit(w, e) {
+    if (!ready(e, 'spitCd') || e.last === 'spit') return false;
+    const sq = square(w, e);
+    if (!sq || !announce(w, e, 'spit', sq.cells, 1)) return false;
+    e.spitCd = R.MICROBE.spitCooldown + 1;
+    e.plain = 0;
+    return true;
   }
 
+  // ---------- исполнение приёмов: событие strike уже отправлено ----------
+
+  const inside = (w, cells) => cells.some((p) => dist(p, w.s.hero) === 0);
+  const STRIKES = {
+    spin(w, e, cells) {
+      if (inside(w, cells)) w.areaHit(e, R.BOSS.spin, R.BOSS.areaDc, 'spin');
+      w.wreck(e, cells);
+    },
+    brazier_throw(w, e, cells, { from }) {
+      const o = w.obj[cell(from)];
+      if (o && o.type === 'brazier') {
+        w.removeObject(o);
+        w.emit({ kind: 'break', x: from.x, y: from.y, what: 'brazier' });
+      }
+      if (inside(w, cells)) w.areaHit(e, R.BOSS.brazier, R.BOSS.areaDc, 'brazier_throw');
+      if (w.s.over) return;
+      for (const p of cells) w.igniteOil(cell(p));
+      w.ignite(cells.map(cell).filter((c) => !w.solid(c)), R.BOSS.brazierFire);
+    },
+    leap(w, e, cells, { at }) {
+      const fits = landing(w, e);
+      const calm = (c) => (w.fire[c] || w.isTrap(c) ? 1 : 0);
+      const to = cells.filter((p) => fits(cell(p))).sort((a, b) => calm(cell(a)) - calm(cell(b)) || dist(a, at) - dist(b, at) || cell(a) - cell(b))[0];
+      if (to && dist(to, e) > 0) appear(w, e, to, 'leap');
+      for (const p of cells) {
+        const o = w.obj[cell(p)];
+        if (!o || !SMASHED.has(o.type)) continue;
+        if (BREAKS.has(o.type)) w.wreck(e, [p]);
+        else {
+          const what = o.type;
+          w.changeObject(o, 'rubble');
+          w.emit({ kind: 'break', x: p.x, y: p.y, what });
+        }
+      }
+      if (inside(w, cells)) w.areaHit(e, R.BOSS.leap, R.BOSS.areaDc, 'leap');
+      if (!w.s.over) w.expose(e);
+    },
+    charge(w, e, cells) {
+      const { hero } = w.s;
+      const land = terrain(w, e);
+      let last = null;
+      let next = null;
+      const [dx, dy] = DIRS8[dirTo(e, cells[0])];
+      for (const p of cells) {
+        if (w.who[cell(p)] || !land(cell(p)) || corner(w, cell(p) - dy * W - dx, cell(p)) >= 0) { next = p; break; }
+        last = p;
+      }
+      const hit = !!next && dist(next, hero) === 0;
+      if (last) {
+        w.moveEnemy(e, last, 'dash');
+        if (w.s.over || e.hp <= 0 || dist(e, last) > 0) return; // «Страж» или пригвоздили
+      }
+      if (hit) {
+        w.fought = true;
+        const outcome = w.attackRoll(e.id, 'hero', R.ENEMIES.rat_mother.atk + (e.buff > 0 ? R.SHAMAN.buffBonus : 0), w.heroAc(false), w.edge(e));
+        if (outcome === 'miss') { w.prick(e); return w.flubEnemy(e); }
+        const [n, sides, plus] = R.MOTHER.charge;
+        w.hurtHero(w.dice('damage', e.id, 'hero', [outcome === 'crit' ? n * 2 : n, sides, plus]), 'charge', e.id);
+        if (!w.s.over) w.prick(e);
+        return;
+      }
+      const wall = next || { x: e.x + dx, y: e.y + dy };
+      const o = w.obj[cell(wall)];
+      if (o && BREAKS.has(o.type) && corner(w, cell(e), cell(wall)) < 0) { // бочка улетает, ящик разлетается
+        w.wreck(e, [wall], dx, dy);
+        if (!w.s.over && !w.moved) w.expose(e);
+        return;
+      }
+      if (dist(wall, e) === 1 && !w.canShove(wall, e)) w.collide(e, wall, e);
+      if (!w.s.over) w.expose(e);
+    },
+    knives(w, e, cells) {
+      if (!inside(w, cells)) return;
+      w.fought = true;
+      const outcome = w.attackRoll(e.id, 'hero', R.ENEMIES.garrick.atk + (e.buff > 0 ? R.SHAMAN.buffBonus : 0), w.heroAc(true), w.edge(e));
+      if (outcome === 'miss') return w.flubEnemy(e, true);
+      const [n, sides, plus] = R.GARRICK.knives;
+      w.hurtHero(w.dice('damage', e.id, 'hero', [outcome === 'crit' ? n * 2 : n, sides, plus]), 'knives', e.id);
+    },
+    spit(w, e, cells) {
+      if (inside(w, cells)) w.areaHit(e, R.MICROBE.spit, R.MICROBE.spitDc, 'spit');
+      if (!w.s.over) for (const p of cells) if (!w.solid(cell(p))) w.infect(cell(p));
+    },
+  };
+
   const KINDS = {
-    rats: melee, slime: melee, skeleton_archer: archer, shieldbearer, shaman, brute, ghost,
-    rat_mother: ratMother, garrick: melee, boss, microbe,
+    rats, slime, skeleton_archer: archer, shieldbearer, shaman, brute, ghost,
+    rat_mother: ratMother, garrick, boss, microbe,
   };
 
   // ---------- ход ----------
 
+  const PRESSING = new Set(['chain', 'spin', 'brazier_throw', 'knives', 'spit']); // после такого удара ещё и шагает к герою
+  const LUNGERS = new Set(['rats', 'shieldbearer', 'brute', 'rat_mother', 'garrick']);
+  const COVERS = new Set(['rats', 'slime', 'shieldbearer', 'brute']);
+  /* Ход преследователя, который видит героя. */
+  function fight(w, e) {
+    if (e.shoves >= 2 && LUNGERS.has(e.type) && dist(e, w.s.hero) > 1 && lunge(w, e)) return;
+    tick(e, 'swapCd');
+    if (dist(e, w.s.hero) > R.AI.sight) { moveToward(w, e, [cell(w.s.hero)]); return; } // сторож видит дальше, чем виден сам
+    if (swapper(w, e)) return;
+    const here = cell(e);
+    const said = w.events.length;
+    KINDS[e.type](w, e);
+    if (e.sniped) e.shy = R.AI.shy;
+    else tick(e, 'shy');
+    if (e.shy > 0 && COVERS.has(e.type) && e.hp > 0 && cell(e) === here && w.events.length === said) takeCover(w, e);
+  }
+
   function takeTurn(w, e) {
+    (w.done || (w.done = new Set())).add(e.id);
+    const busy = !!e.telegraph || !!e.open;
+    const { noWall, tangled, last } = e;
+    if (e.low) e.low = false; // поднял щит
+    ownTurn(w, e);
+    if (noWall) e.noWall = false; // провал прошлого хода отработан
+    if (tangled) e.tangled = false;
+    if (e.last && e.last === last && !busy && !e.telegraph) e.last = null; // сделал что-то другое — приём снова доступен
+  }
+  function ownTurn(w, e) {
     if (e.buff > 0) e.buff--;
     if (e.type === 'mimic') { // с места не сходит
-      if (!e.disguised && dist(e, w.s.hero) === 1) w.strike(e, { hold: true });
+      if (!e.disguised && near(w, e, w.s.hero)) w.strike(e, { hold: true });
       return;
     }
     if (e.type === 'slime') { // ходит через ход
@@ -473,7 +1270,10 @@
     }
     if (e.telegraph) {
       e.telegraph.in--;
-      if (e.telegraph.in <= 0) w.resolveTelegraph(e);
+      if (e.telegraph.in > 0) return;
+      const { attack } = e.telegraph;
+      w.resolveTelegraph(e);
+      if (PRESSING.has(attack) && !w.s.over && !w.moved && e.hp > 0 && e.mode === 'chase' && dist(e, w.s.hero) > 1) approach(w, e);
       return;
     }
     if (e.open) { // промахнулся с размаха — открыт
@@ -486,10 +1286,12 @@
     const seen = sees(w, e);
     const hurt = e.hurt;
     e.hurt = false;
+    e.sniped = hurt && dist(e, w.s.hero) > 1;
+    if (e.mode === 'chase' && (e.rally || seen) && rally(w, e)) return;
     if (e.mode === 'chase') {
       if (seen) {
         e.goal = { x: w.s.hero.x, y: w.s.hero.y };
-        return KINDS[e.type](w, e);
+        return fight(w, e);
       }
       w.emit({ kind: 'lost', who: e.id });
       e.mode = 'search';
@@ -502,7 +1304,7 @@
     if (seen || hurt) {
       const quick = e.mode === 'search' && seen;
       notice(w, e);
-      if (quick) KINDS[e.type](w, e); // ищущий настороже и хода не теряет
+      if (quick) fight(w, e); // ищущий настороже и хода не теряет
       return;
     }
     if (e.type === 'rats' && followScent(w, e)) return;
@@ -510,5 +1312,5 @@
     calm(w, e);
   }
 
-  return { CHASM, DIRS, STEP, dist, cell, point, dirTo, smell, reached, field, terrain, isChoke, takeTurn };
+  return { CHASM, DIRS, DIRS8, STEP, near, around, corner, gap, fan, aligned, turnGap, dist, cell, point, dirTo, smell, reached, field, terrain, isChoke, takeTurn, ROOTED, STRIKES, escapable, seals, trait, dodgeOf, hop };
 });

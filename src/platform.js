@@ -53,8 +53,8 @@
       map.objects.every((o) => root.Content.OBJECTS[o.type]) && Array.isArray(map.walls) && Array.isArray(map.rooms);
     if (!ok) return null;
     data.state = root.Combat.adopt(state);
-    root.Combat.visible(state);
-    root.Combat.act(state, { type: 'wait' }); // пробный ход: состояние не меняется, но негодное упадёт здесь
+    root.Combat.visible(data.state);
+    root.Combat.act(data.state, { type: 'wait' }); // пробный ход: состояние не меняется, но негодное упадёт здесь
     return data;
   }
 

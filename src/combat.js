@@ -3,73 +3,117 @@
  * Браузер: глобал Combat (подключать после content, mapgen, story, rules, items, ai). Node: require('./combat.js').
  *
  * Ещё наружу: visible(state) — видимые клетки; canAttack(state, x, y) — достанет ли удар или выстрел до врага
- * (замаскированный мимик врагом не считается); canProbe(state, x, y) — можно ли издали проверить ударом клетку, где стоит
+ * (замаскированный мимик врагом не считается); canUse(state, slot, x, y) — примет ли действие use;
+ * canProbe(state, x, y) — можно ли издали проверить ударом клетку, где стоит
  * сундук, дверь или шкаф: для мимика и настоящего предмета ответ одинаков; adopt(state) — сохранение под нынешние числа вещей;
  * score(state) → { gold, floors, foes, ending, total };
+ * canStep(state, from, to) — шагнёт ли герой с клетки from на соседнюю to: угол открыт, пол свободен (яма — нет, ей нужен confirm);
+ * isNear(state, a, b) — соседи ли клетки для удара, толчка и обыска: рядом по 8 направлениям и угол не закрыт;
  * heroStats(state) → { str, dex, con, proficiency, ac, hit, damage: [n, граней, прибавка], range, attacks } для экрана героя.
  *
- * ДЕЙСТВИЯ { type, ... } — координаты клетки этажа, соседство по четырём сторонам:
+ * ДЕЙСТВИЯ { type, ... } — координаты клетки этажа, соседство по восьми сторонам.
+ * Наискось нельзя, если хотя бы одна из двух боковых клеток — стена либо обе заняты преградой (invalid, reason corner).
+ * Расстояние везде — max(|dx|, |dy|). Стороны (facing, Combat.DIRS8): 0 вверх, 1 вправо, 2 вниз, 3 влево,
+ * 4 вверх-вправо, 5 вниз-вправо, 6 вниз-влево, 7 вверх-влево; Combat.DIRS — первые четыре:
  *   move {x,y}          шаг; в сундук — открыть; в шкаф и клетку — обыскать (один раз); в рычаг — потянуть;
  *                       в сдающегося Гаррика — принять сделку; в яму — только с confirm: true
  *   attack {x,y}        удар по любой соседней клетке (существо, труп — сжечь, нора — завалить, рычаг — потянуть,
  *                       дверь — выбить, колонна — обрушить, ящик, урна и бочка — разбить);
  *                       лук и копьё достают врага дальше, см. canAttack. Издали бьют и по сундуку, двери, шкафу (canProbe):
  *                       мимик раскрывается с критом, обычный предмет цел, а ход потрачен (message arrow_wasted)
- *   push {x,y}          толкнуть существо, ящик или бочку с маслом. Удалось (враг проиграл состязание, ящик или бочка
- *                       сдвинулись или разбились) — в том же ходу один шаг (hero.freeStep):
+ *   push {x,y}          толкнуть существо, ящик, бочку с маслом, жаровню или колонну. Толчок удался — в том же ходу один шаг (hero.freeStep):
  *                       принимаются только move на клетку, куда можно встать (яма — с confirm), и wait — остаться;
- *                       прочее — invalid, reason step_only. Враги ходят после шага. Шага нет, если некуда или держат
+ *                       прочее — invalid, reason step_only. Враги ходят после шага. Шага нет, если состязание проиграно,
+ *                       цель не сдвинуть, шагать некуда или держат
  *   choose {index, mode} ответ на state.choices[0]; для вещи mode: equip | upgrade | gold (см. Items.modes).
  *                       Хода не тратит. Пока choices не пуст, остальное — invalid, reason choice
  *   wait, potion, secondWind, rest (рядом с костром), descend (на лестнице; на открытом выходе — конец забега)
  *   actionSurge         ход не тратит: следующее действие пройдёт без ответа врагов
+ *   use {slot, x?, y?}  применить надетую вещь (см. Items.uses); x, y — клетка врага для вещей с use: target.
+ *                       Хода не тратят janus и bloodpact; после ramshield и pusher — шаг, как после push.
+ *                       Можно ли — canUse(state, slot, x, y)
  *
  * СОСТОЯНИЕ, важное экрану:
  *   hero: kind sword|bow, gold, gear { weapon, offhand, armor, amulet, ring } (вещь или null), feats [id],
  *         ac (с вещами, но без прибавок против дальних атак), secondWind — счётчик (с 7 уровня 2 на отдых),
  *         rerolls — остаток перебросов «Везучего» на этаже, staggered — следующая атака с помехой,
  *         freeStep — ждём шаг после толчка (если есть и choices, сперва выбор)
- *   враг: staggered — следующая атака с помехой; pinned — пропустит следующий шаг
+ *         charges { слот: остаток } — нет записи, значит полные; mark — номер помеченного врага (vendetta) или null;
+ *         pact — следующее попадание усилено (bloodpact); spores, unseen — сколько ходов ещё держатся споры и дым кольца;
+ *         veilAt — с какого хода снова действует wavercloak; steps — счёт шагов turtleshell (2 — следующий пропадёт)
+ *   враг: staggered — следующая атака с помехой; pinned — пропустит следующий шаг; open — открыт: по нему бьют
+ *         с преимуществом, ближайший ход он пропустит; low — щит опущен (защита как сбоку) до своего хода; rally — { left } или null: ранен и бежит за подмогой
+ *         traits: [id] — случайные особенности (Content.TRAITS: name, one, many, about, answer), нет поля — нет и их; врождённые
+ *         по виду — Content.INNATE. bare — броня «Бронированного» сорвана; steadied — «Стойкий» уже погасил толчок.
+ *         Имя с приставкой — titleOf(враг), то же имя стоит в who и target бросков
+ *         wound, woundLeft — урон раны и сколько ходов ещё; fear — сколько ходов бежит от героя
+ *   smoke: [ { x, y, left } ] — дым Гаррика: удары и выстрелы героя с помехой, если в дыму он сам или цель
  *   choices: [ { kind: item, from: chest|elite|boss, options: [вещь] } | { kind: feat, level, options: [id] } ]
  *   exitOpen — выход map.exit открыт; map.secret.open; foes — счёт убитых; object.searched — шкаф, клетка обысканы
  *
  * СОБЫТИЯ { kind, ... } идут в порядке показа. who/target — 'hero', 'dragon', номер врага (enemy.id)
  * или строка-источник ('fire', 'spikes', 'fall', 'infection', 'barrel', 'collide').
  *   invalid   { reason, x?, y? }                 действие невозможно, ход не потрачен. Причины: over, choice, step_only, no_choice,
- *             bad_choice, not_adjacent, out_of_range, no_sight, no_target, searched, lever_used, exit_closed, wall,
+ *             bad_choice, not_adjacent, corner (угол не срезать), out_of_range, no_sight, no_target, searched, lever_used, exit_closed, wall,
  *             chasm, pit, enemy, npc, dragon, spent, full_hp, no_potion, low_level, no_campfire, campfire_used,
- *             hunted, no_stairs, unknown_action или тип предмета-преграды
+ *             hunted, no_stairs, unknown_action или тип предмета-преграды; у use ещё no_use (в слоте нечего применять),
+ *             no_charges, heavy (не сдвинуть); cursed — madaxe не даёт отойти от врага
  *   roll      { side, purpose, who, target, whoId, targetId, die, rolls, bonus, total, ... }  БРОСОК КОСТЕЙ
  *             side — hero|enemy; who/target — имена по-русски для показа, whoId/targetId — ссылки
  *             как в остальных событиях ('area' — удар по площади).
  *             Бросок d20: ещё vs, outcome и used (взятое число: два в rolls — преимущество или помеха);
- *               purpose attack → crit|hit|miss; save, check → success|fail;
+ *               purpose attack → crit|hit|miss; save, check, dodge → success|fail;
+ *               dodge — враг увёртывается от стрелы (идёт после попадания в attack): success — damage не будет;
  *               у check поле check: escape (вырваться) | contest (толчок: два события подряд).
  *             Кости: ещё count; purpose damage | heal; у кости лечения на отдыхе hitDie: true
  *   roll      { what: oil_barrel, from, to, path, hit, target }  БОЧКА КАТИТСЯ. Отличие от костей: есть path, нет purpose.
  *             path — пройденные клетки без начальной (пусто — разбилась на месте), to — последняя из них или from;
- *             hit: enemy|wall|object|fire|pit|none; target — номер врага, тип предмета или null.
+ *             hit: enemy|hero|wall|object|fire|pit|none; target — номер врага, 'hero', тип предмета или null.
+ *             Бочку запускает и враг: замах громилы, таран, цепь; тогда её содержимое пропадает
  *             После hit pit и none события break нет: упала в яму или встала целой перед NPC
  *   free_step { }                                после удачного толчка можно сделать шаг
  *   shift     { what: crate, from, to, fell }    ящик сдвинут; fell — упал в яму и исчез
+ *   tip       { x, y, cells }                    жаровню опрокинули: угли на cells (дальше damage, fire); на её месте щебень
+ *   topple    { from, cells }                    колонна упала на cells (дальше damage); на её месте обломок (break column)
+ *   swap      { who, target, from, to, success } обмен местами: who встал с from на to, target ('hero' или номер врага) — с to на from.
+ *             success: false — герой устоял, все на местах. Событий move при обмене нет. Перед swap — два roll contest,
+ *             у шамана со своим бойцом бросков нет. После обмена у героя всегда есть ход до удара по области
+ *   strip     { who }                            с «Бронированного» сорвало броню
+ *   fumble    { who, cause, effect, x?, y? }     критический провал, единица на кубике. cause: attack|push|resist|escape|save|dodge.
+ *             effect: stagger — следующая атака с помехой; stray — стрела ушла дальше и попала в клетку x,y (у героя ещё и
+ *             помеха); redirect — удар достался своему в x,y; guard_down — щит опущен; open — открыт; no_wall — призрак ход
+ *             не уйдёт в стену; tangled — ход без приёмов цепью; recoil — толкавший отступил; far — отлетел на клетку дальше;
+ *             escape — следующая попытка вырваться с помехой; full — полный урон от области и помеха
  *   collide   { who, into: wall|object|enemy, x, y, target }  толкнули в преграду x,y; target — номер врага, тип предмета
  *             или null. Дальше обычные damage, break, fire; в клетку разбитого ящика, урны, бочки — move how: pushed
  *   stagger   { who }                            следующая атака who с помехой
  *   pin       { who }                            пропустит следующий шаг (черта pinning)
  *   attack    { who, target, style: melee|shoot, from, to }  замах перед броском
  *   damage    { target, amount, hp, cause, who } урон врагу от героя: cause — id оружия, blade (клинок лучника), dagger,
- *             fire, splitbow, thorns, reflect (стрела вернулась), barrel, collide
- *   heal      { target, amount, hp, cause, who } cause: potion, second_wind, rest, blood, eat, shaman
- *   move      { who, from, to, how: walk|pushed|pulled }   turn { who, facing }  0 вверх, 1 вправо, 2 вниз, 3 влево
- *   push      { who, target, to, success }        pull { who, target, from, to }
+ *             fire, splitbow, thorns, reflect (стрела вернулась), barrel, collide, cold, wound, pact, throwshield, blackarrow
+ *   heal      { target, amount, hp, cause, who } cause: potion, second_wind, rest, blood, eat, shaman, leech
+ *   move      { who, from, to, how: walk|pushed|pulled|leap|burrow|blink|dash }   leap — прыжок босса; burrow — Мать Крыс
+ *             ушла в нору и вышла из другой либо прорыла ход к стрелку (дальше spawn крыс); blink — Микроб между заражёнными клетками; dash — рывок по прямой: таран
+ *             Матери, отскок босса и Гаррика, ответ врага на второй толчок подряд
+ *   turn { who, facing }  0 вверх, 1 вправо, 2 вниз, 3 влево
+ *   push      { who, target, to, success, steady? }  steady — толчок погасил «Стойкий», success: false.
+ *                  pull { who, target, from, to }
  *             success: true бывает и без move: to занята преградой, дальше идёт collide
  *   fall      { who, x, y }                       floor { floor, by: stairs|fall }
  *   death     { who, type, x, y, cause }          corpse { id, x, y, type }
  *   revive    { item: phoenix, hp }               феникс спас героя: death нет, у вещи теперь spent: true
  *   corpse_gone { id, x, y, cause: eaten|burned } eat { who, corpse, x, y }
  *   notice    { who, x, y }  lost { who }  hear { who, x, y }  noise { x, y, radius, cause }
- *   telegraph { who, attack: smash|lightning|chain|dragon_fire, cells, in }  in — через сколько ходов
- *   strike    { who, attack, cells }              телеграфированный удар состоялся
+ *   telegraph { who, attack, cells, in, from? }  in — через сколько ходов. attack: smash громила, lightning шаман,
+ *             chain, spin, brazier_throw, leap босс (from — клетка жаровни, которую он бросит), charge Мать Крыс,
+ *             knives Гаррик, spit Микроб, dragon_fire дракошка. Объявлено разом не больше двух, не считая дракошки
+ *   strike    { who, attack, cells }              телеграфированный удар состоялся. Дальше: leap — move how: leap (кроме
+ *             случая, когда сесть некуда), break разбитой мебели (what — любой тип предмета), damage, opening;
+ *             charge — move how: dash, потом collide или damage; brazier_throw — break { what: brazier } на from, fire;
+ *             spit — infect. damage героя: cause — имя приёма (lightning, chain, spin, leap...), у smash — brute
+ *   opening   { who }                             открыт для удара (e.open): промах громилы, прыжок босса, таран в преграду
+ *   smoke     { cells }  smoke_out { cells }      дым появился, рассеялся
+ *   flee      { who, x, y }                       раненый одиночка побежал за подмогой; добежал — noise cause: rally
  *   spawn     { who, type, x, y, cause: burrow|split|story }  split { who, into, hp }
  *   reveal    { who, x, y, crit }                 мимик раскрыт; crit — первым ударил герой
  *   grab, release { who, target }                 buff { who, target, turns }
@@ -78,6 +122,8 @@
  *   loot      { item: potion|gold, count, from, x, y }  from — тип предмета или врага, melt — переплавка
  *   offer_choice { choice }                       в очередь state.choices встал выбор
  *   equip, upgrade { slot, item }                 feat { id }
+ *   use       { slot, item, x?, y? }              вещь применена (item — вещь целиком, у janus уже переключённая: item.on — защита)
+ *   mark      { who }  wound { who, turns }  fear { who, turns }  метка vendetta, рана ragged, бегство от terrorskull
  *   open      { x, y }  сундук                    search { x, y, what: bookshelf|cage }
  *   secret    { lever, entry }                    рычаг потянули, вход в тайник открыт
  *   exit      { x, y }                            босс убит, выход открыт
@@ -89,7 +135,9 @@
  *   message   { id, ... }                         прочее: surge, nothing_found { x, y, what }, attack_empty, immune,
  *             arrow_wasted { x, y, what } — удар издали пришёлся в обычный сундук, дверь или шкаф,
  *             shove_blocked { who | what }, held, no_target, deal_expired, boss_dead, luck { tier } — удача выросла,
- *             lucky { left } — переброс, pinned { who } — шаг пропущен, resisted { cause } — амулет снял весь урон
+ *             lucky { left } — переброс, pinned { who } — шаг пропущен, resisted { cause } — амулет снял весь урон,
+ *             dodged { left } — dodger, caught { who, amount } — catcher погасил столько урона, beheaded { who } — крит lastword,
+ *             stumble — turtleshell съел шаг, cloud_out { what: spores|smoke } — облако рассеялось (smoke — и от удара героя)
  *   end       { result: win|lose, ending: left|sick|cured|null, cause, score } */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -100,7 +148,7 @@
   'use strict';
 
   const { W, H, WALL, FLOOR } = M;
-  const { CHASM, DIRS, STEP, dist, cell, point } = AI;
+  const { CHASM, DIRS, DIRS8, STEP, dist, near, around, cell, point } = AI;
   const N = W * H;
   const { OBJECTS } = Content;
   const UNAWARE = new Set(['sleep', 'patrol', 'return', 'investigate', 'search']);
@@ -119,6 +167,15 @@
   const FRAGILE = new Set(['crate', 'urn']);
   const has = (hero, feat) => hero.feats.includes(feat);
   const clamp = (n) => Math.max(-1, Math.min(1, n)); // преимущество и помеха гасят друг друга
+  const STRIPS = new Set(['collide', 'barrel', 'column']); // срывают броню; жаровня — в tipBrazier
+  /* Имя с приставками особенностей: «Увёртливый скелет-лучник». */
+  function titleOf(e) {
+    const { name } = Content.ENEMIES[e.type] || Content.MARKERS[e.type];
+    if (!e.traits || !e.traits.length) return name;
+    const words = e.traits.map((id) => Content.TRAITS[id][e.type === 'rats' ? 'many' : 'one']);
+    const full = [...words, name].join(' ').toLowerCase();
+    return full[0].toUpperCase() + full.slice(1);
+  }
   const statsOf = (e) => (e.bit ? R.MICROBE_BIT : R.ENEMIES[e.type]);
 
   // ---------- мир: состояние плюс быстрые таблицы клеток на время одного действия ----------
@@ -155,7 +212,7 @@
     /* Что дают вещи; пересчитывается, когда их меняют. */
     get gear() { return this.worn || (this.worn = Items.stats(this.s.hero)); }
     /* С какого расстояния герой заметен тому, кто его ещё не преследует (для ai.js). */
-    get noticeRange() { return this.gear.notice === null ? Infinity : this.gear.notice; }
+    get noticeRange() { return this.s.hero.unseen > 0 ? -1 : this.gear.notice === null ? Infinity : this.gear.notice; }
     /* После смены вещи или характеристик: здоровье и защита. */
     refit(change) {
       const { hero } = this.s;
@@ -196,8 +253,7 @@
     nameOf(id) {
       if (NAMES[id]) return NAMES[id];
       const e = this.s.enemies.find((q) => q.id === id);
-      if (!e) return '';
-      return (Content.ENEMIES[e.type] || Content.MARKERS[e.type]).name;
+      return e ? titleOf(e) : '';
     }
     /* Неудачный d20 «Везучего» перебрасывается сам. */
     reroll(who) {
@@ -208,32 +264,39 @@
       return true;
     }
     attackRoll(who, target, bonus, vs, adv = 0, critFrom = 20) {
+      if (target === 'hero') adv = clamp(adv - Items.hinder(this, who));
       const r = this.throwD20(bonus, adv);
-      const outcome = r.used >= critFrom ? 'crit' : r.used > 1 && r.total >= vs ? 'hit' : 'miss';
+      let outcome = r.used >= critFrom ? 'crit' : r.used > 1 && r.total >= vs ? 'hit' : 'miss';
+      if (outcome === 'crit' && target === 'hero' && this.gear.tempered) outcome = 'hit';
       this.emitRoll(who, target, 'attack', { ...r, vs, outcome });
       if (outcome === 'miss' && this.reroll(who)) return this.attackRoll(who, target, bonus, vs, adv, critFrom);
+      this.natural = r.used; // единица — критический провал, разбирает вызвавший
       return outcome;
     }
     check(who, target, purpose, bonus, vs, extra = {}) {
-      const r = this.throwD20(bonus);
-      const ok = r.total >= vs;
-      this.emitRoll(who, target, purpose, { ...r, vs, outcome: ok ? 'success' : 'fail', ...extra });
+      const { adv = 0, ...show } = extra;
+      const r = this.throwD20(bonus, adv);
+      const ok = r.used > 1 && r.total >= vs;
+      this.emitRoll(who, target, purpose, { ...r, vs, outcome: ok ? 'success' : 'fail', ...show });
       if (!ok && this.reroll(who)) return this.check(who, target, purpose, bonus, vs, extra);
+      if (r.used === 1) this.flubCheck(who, purpose);
       return ok;
     }
     /* Состязание: ничья за тем, кого толкают. */
     contest(who, target, bonus, resist) {
       const a = this.throwD20(bonus);
       const b = this.throwD20(resist);
-      const ok = a.total > b.total;
+      const ok = a.used > 1 && (b.used === 1 || a.total > b.total);
       this.emitRoll(who, target, 'check', { ...a, vs: b.total, outcome: ok ? 'success' : 'fail', check: 'contest' });
       this.emitRoll(target, who, 'check', { ...b, vs: a.total, outcome: ok ? 'fail' : 'success', check: 'contest' });
       if (this.reroll(ok ? target : who)) return this.contest(who, target, bonus, resist);
+      this.flub = a.used === 1 ? 'push' : b.used === 1 ? 'resist' : null;
       return ok;
     }
     /* Прибавка преимущества (1) или помехи (-1) для атаки; «сбит с толку» на ней и кончается. */
     edge(being, adv = 0) {
-      const out = clamp(adv - (being.staggered ? 1 : 0));
+      const rage = AI.trait(being, 'fierce') && being.hp * 2 < being.maxHp ? 1 : 0;
+      const out = clamp(adv + rage - (being.staggered ? 1 : 0));
       being.staggered = false;
       return out;
     }
@@ -279,15 +342,15 @@
     canStand(c) { return this.tiles[c] === FLOOR && !this.who[c] && (!this.solid(c) || this.isPit(c)); }
     dangerAt(c) { return this.dropAt(c) || this.isTrap(c) || !!this.fire[c]; }
     /* Можно ли вытолкнуть на клетку: свободный пол, яма или пропасть. */
-    canShove(p) {
+    canShove(p, from = null) {
       const c = cell(p);
-      return !this.who[c] && (this.dropAt(c) || (this.tiles[c] === FLOOR && !this.solid(c)));
+      return (!from || AI.corner(this, cell(from), c) < 0) && !this.who[c] && (this.dropAt(c) || (this.tiles[c] === FLOOR && !this.solid(c)));
     }
     meleeCount(self) {
       let n = 0;
       const h = cell(this.s.hero);
-      for (const s of STEP) {
-        const e = this.who[h + s];
+      for (const c of around(this, h)) {
+        const e = this.who[c];
         if (e && e !== self && e.mode === 'chase' && !e.disguised) n++;
       }
       return n;
@@ -310,7 +373,7 @@
       this.fov = null;
       this.emit({ kind: 'door', x: o.x, y: o.y, how, who });
     }
-    moveEnemy(e, to) {
+    moveEnemy(e, to, how = 'walk') {
       const from = xy(e);
       if (e.pinned) {
         e.pinned = false;
@@ -318,14 +381,14 @@
         return true;
       }
       const { hero } = this.s;
-      if (has(hero, 'sentinel') && dist(e, hero) === 1 && dist(to, hero) > 1 && this.tiles[cell(e)] !== WALL) {
+      if (has(hero, 'sentinel') && near(this, e, hero) && !near(this, to, hero) && this.tiles[cell(e)] !== WALL) {
         this.fought = true;
         this.swing(e, this.melee());
         if (this.s.over || e.hp <= 0 || e.mode === 'deal') return true; // не ушёл
       }
       this.place(e, to);
       if (e.type === 'shieldbearer') e.facing = AI.dirTo(from, to);
-      this.emit({ kind: 'move', who: e.id, from, to: xy(to), how: 'walk' });
+      this.emit({ kind: 'move', who: e.id, from, to: xy(to), how });
       this.openDoor(cell(to), e.id, 'open');
       return true;
     }
@@ -350,9 +413,11 @@
 
     // ----- урон и смерть -----
 
-    hurtHero(amount, cause, who) {
+    hurtHero(amount, cause, who, ranged = false) {
       const { hero } = this.s;
       const { gear } = this;
+      amount = Items.guard(this, amount, cause, who, ranged);
+      if (amount <= 0) return;
       if (typeof who === 'number' && gear.soak) amount = Math.max(1, amount - gear.soak);
       if (gear.resist && (cause === 'fire' || cause === 'spikes' || cause === 'infection')) {
         amount = Math.floor(amount * (1 - gear.resist) + 1e-9);
@@ -360,6 +425,7 @@
       }
       hero.hp = Math.max(0, hero.hp - amount);
       this.emit({ kind: 'damage', target: 'hero', amount, hp: hero.hp, cause, who });
+      if (gear.veil) hero.veilAt = this.s.turn + gear.veil + 1;
       if (hero.hp > 0 || this.s.over) return;
       if (gear.revive) {
         hero.hp = Math.max(1, Math.ceil(hero.maxHp * gear.revive));
@@ -390,6 +456,7 @@
       e.hurt = true;
       this.emit({ kind: 'damage', target: e.id, amount, hp: e.hp, cause, who });
       if (e.hp === 0) return this.kill(e, cause);
+      if (STRIPS.has(cause)) this.strip(e);
       if (e.type === 'slime' && amount >= R.SLIME.splitDamage && e.hp >= R.SLIME.minHp) this.splitSlime(e);
       if (e.type === 'boss' && !e.free && e.hp <= e.maxHp * R.BOSS.freeBelow) {
         e.free = true;
@@ -415,6 +482,13 @@
           this.emit({ kind: 'offer', who: e.id });
         }
       }
+    }
+
+    /* Удар обстановки сорвал броню. */
+    strip(e) {
+      if (!AI.trait(e, 'armored') || e.bare || e.hp <= 0) return;
+      e.bare = true;
+      this.emit({ kind: 'strip', who: e.id });
     }
 
     splitSlime(e) {
@@ -614,12 +688,13 @@
       const { hero } = s;
       const steady = has(hero, 'pointblank');
       if (hero.kind !== 'bow' || (d === 1 && !steady)) return this.melee();
-      const crowded = d > 1 && !steady && s.enemies.some((e) => dist(e, hero) === 1 && e.mode === 'chase' && !e.disguised);
+      const crowded = d > 1 && !steady && s.enemies.some((e) => near(this, e, hero) && e.mode === 'chase' && !e.disguised);
       return { ...this.main('shoot'), adv: crowded ? -1 : 0 };
     }
     /* Враг, которого можно задеть сверх цели. */
     fair(e) { return e.hp > 0 && !e.disguised && e.mode !== 'deal' && !this.walled(e); }
     /* Скрыт в стене (призрак). Мимик-дверь тоже стоит в клетке стены, но он снаружи. */
+    near(a, b) { return near(this, a, b); }
     walled(e) { return this.tiles[cell(e)] === WALL && e.type !== 'mimic'; }
     /* Похоже на то, чем притворяется мимик: замаскированный мимик или настоящий предмет. */
     suspect(c) {
@@ -629,27 +704,36 @@
 
     /* Один удар или выстрел: бросок, урон, свойства оружия. true — попал. */
     swing(e, p) {
+      p = Items.sharpen(this, e, p);
       const { s } = this;
       const { hero } = s;
       const { gear } = this;
       this.emit({ kind: 'attack', who: 'hero', target: e.id, style: p.style, from: xy(hero), to: xy(e) });
-      const adv = this.edge(hero, (p.adv || 0) + (e.open ? 1 : 0));
+      const adv = this.edge(hero, (p.adv || 0) + (e.open ? 1 : 0) - (this.smoky(hero) || this.smoky(e) ? 1 : 0));
       let outcome = 'crit';
       if (e.disguised) this.reveal(e, true); // не ждал удара: крит без броска
       else {
         outcome = this.attackRoll('hero', e.id, mainOf(hero) + bonusOf(hero.level) + p.hit, armorOf(e, hero),
           adv, R.HERO.critFrom[hero.level]);
       }
-      if (outcome === 'miss') return false;
+      if (outcome === 'miss') {
+        if (this.natural === 1) this.flubHero(e, p);
+        return false;
+      }
+      if (p.style === 'shoot' && outcome !== 'miss' && this.dodged(e)) return false;
       const [n, sides, plus = 0] = p.dice;
       const finish = has(hero, 'executioner') && e.hp * 2 < e.maxHp ? R.FEATS.executioner.dmg : 0;
-      const amount = this.dice('damage', 'hero', e.id, [outcome === 'crit' ? n * 2 : n, sides, plus],
+      let rolled = this.dice('damage', 'hero', e.id, [outcome === 'crit' ? n * 2 : n, sides, plus],
         mainOf(hero) + p.dmg + gear.might + finish);
+      if (p.own && outcome === 'crit') rolled = Items.crit(this, e, rolled);
+      const amount = R.SPECIALS.on && e.type === 'brute' && !e.open ? Math.max(1, rolled - R.BRUTE.hide) : rolled; // толстая шкура
       const at = xy(e);
       const beside = p.own && gear.splash ? s.enemies.find((a) => a !== e && this.fair(a) &&
-        Math.max(Math.abs(a.x - e.x), Math.abs(a.y - e.y)) === 1) : null;
+        dist(a, e) === 1) : null;
       this.hurtEnemy(e, amount, p.cause, 'hero');
       if (!p.own || s.over) return true;
+      Items.landed(this, e, at);
+      if (s.over) return true;
       if (gear.fire) {
         if (e.hp > 0) this.hurtEnemy(e, this.dice('damage', 'hero', e.id, gear.fire), 'fire', 'hero');
         if (s.over) return true;
@@ -664,26 +748,42 @@
       }
       return true;
     }
+    /* Увернулся ли враг от стрелы. Единица — не увернулся и потерял равновесие. */
+    dodged(e) {
+      const vs = AI.dodgeOf(this, e);
+      if (!vs) return false;
+      const r = this.throwD20(0);
+      const ok = r.used >= vs;
+      this.emitRoll(e.id, 'hero', 'dodge', { ...r, vs, outcome: ok ? 'success' : 'fail' });
+      if (r.used === 1) {
+        this.emit({ kind: 'fumble', who: e.id, cause: 'dodge', effect: 'stagger' });
+        this.stagger(e);
+      }
+      return ok;
+    }
     /* Действие «атака»: все удары хода и черты, которые за ними следуют. */
     assault(e) {
       const { s } = this;
       const { hero } = s;
       const { gear } = this;
-      const p = this.profile(dist(e, hero));
+      const p = this.profile(AI.gap(this, e, hero));
       const standing = () => e.hp > 0 && e.mode !== 'deal' && !s.over; // сдаётся — следующий удар придержан
       this.fought = true;
       let hit = false;
+      let missed = false;
+      const blow = (q) => { if (this.swing(e, q)) hit = true; else missed = true; };
       let shots = R.HERO.attacks[hero.level];
       if (p.style === 'shoot' && gear.second && this.chance(gear.second)) shots++;
-      for (let i = 0; i < shots && (i === 0 || standing()); i++) hit = this.swing(e, p) || hit;
-      if (gear.extra && standing()) hit = this.swing(e, { style: 'melee', cause: 'dagger', dice: gear.extra, hit: 0, dmg: gear.extraDmg - mainOf(hero) }) || hit;
+      for (let i = 0; i < shots && (i === 0 || standing()); i++) blow(p);
+      if (gear.extra && standing()) blow({ style: 'melee', cause: 'dagger', dice: gear.extra, hit: 0, dmg: gear.extraDmg - mainOf(hero) });
       if (s.over) return;
       if (e.hp <= 0) {
-        const near = (list) => list.sort((a, b) => dist(a, hero) - dist(b, hero) || a.hp - b.hp || a.id - b.id)[0];
-        const next = p.style === 'melee' && has(hero, 'cleave') ? near(s.enemies.filter((a) => this.fair(a) && dist(a, hero) === 1))
-          : p.style === 'shoot' && has(hero, 'ricochet') ? near(s.enemies.filter((a) => this.fair(a) && this.heroSees(cell(a)))) : null;
+        const first = (list) => list.sort((a, b) => dist(a, hero) - dist(b, hero) || a.hp - b.hp || a.id - b.id)[0];
+        const next = p.style === 'melee' && has(hero, 'cleave') ? first(s.enemies.filter((a) => this.fair(a) && near(this, a, hero)))
+          : p.style === 'shoot' && has(hero, 'ricochet') ? first(s.enemies.filter((a) => this.fair(a) && this.heroSees(cell(a)))) : null;
         if (next) this.swing(next, { ...p, adv: 0 });
       } else if (hit && standing() && has(hero, 'shieldbreaker') && !HEAVY.has(e.type)) this.shove(e);
+      else if (missed && standing() && p.style === 'melee') AI.hop(this, e);
     }
     /* Почему до дальней клетки не достать; null — достанет. */
     outOfReach(p) {
@@ -695,9 +795,10 @@
         if (d > gear.range) return 'out_of_range';
       } else {
         const mid = { x: (p.x + hero.x) / 2, y: (p.y + hero.y) / 2 };
-        if (gear.reach < 2 || d !== 2 || (p.x !== hero.x && p.y !== hero.y)) return 'not_adjacent';
+        if (d === 1) return 'corner';
+        if (gear.reach < 2 || d !== 2 || !AI.aligned(p, hero)) return 'not_adjacent';
         const m = cell(mid);
-        if (this.tiles[m] === WALL || this.who[m] || (this.solid(m) && !this.isPit(m))) return 'no_sight';
+        if (!near(this, hero, mid) || !near(this, mid, p) || this.tiles[m] === WALL || this.who[m] || (this.solid(m) && !this.isPit(m))) return 'no_sight';
       }
       if (!this.heroSees(c)) return 'no_sight';
       const e = this.who[c];
@@ -709,18 +810,32 @@
     // ----- толчки -----
 
     /* Герой толкает врага от себя: сдвиг, падение или столкновение. false — враг устоял. */
-    shove(e) {
+    shove(e, far = 1, ram = 0) {
       const { hero } = this.s;
-      const [dx, dy] = [Math.sign(e.x - hero.x), Math.sign(e.y - hero.y)];
+      const [dx, dy] = DIRS8[AI.dirTo(hero, e)];
       const to = { x: e.x + dx, y: e.y + dy };
-      const ok = this.contest('hero', e.id, strOf(hero) + bonusOf(hero.level) + this.gear.push, statsOf(e).str);
-      this.emit({ kind: 'push', who: 'hero', target: e.id, to: xy(to), success: ok });
+      const won = this.contest('hero', e.id, strOf(hero) + bonusOf(hero.level) + this.gear.push + ram, statsOf(e).str);
+      const { flub } = this;
+      const steady = won && AI.trait(e, 'steady') && !e.steadied; // первый удачный толчок гасится
+      const ok = won && !steady;
+      if (steady) e.steadied = true;
+      this.emit({ kind: 'push', who: 'hero', target: e.id, to: xy(to), success: ok, ...(steady ? { steady } : {}) });
       e.hurt = true;
+      if (flub === 'push') this.recoil(hero, e);
       if (!ok) return false;
-      if (this.canShove(to)) this.shoved(e, to);
-      else this.collide(e, to, 'hero');
+      if (!this.canShove(to, e)) { this.collide(e, to, 'hero'); return true; }
+      e.shoves = e.shovedAt !== undefined && this.s.turn - e.shovedAt <= R.AI.shoveMemory ? e.shoves + 1 : 1;
+      e.shovedAt = this.s.turn;
+      this.shoved(e, to);
+      if (flub === 'resist' && e.hp > 0) { this.emit({ kind: 'fumble', who: e.id, cause: 'resist', effect: 'far' }); far++; }
+      for (let k = 1; k < far && e.hp > 0 && !this.s.over; k++) { // летит дальше
+        const next = { x: e.x + dx, y: e.y + dy };
+        if (!this.canShove(next, e)) { this.collide(e, next, 'hero'); return true; }
+        this.shoved(e, next);
+      }
       return true;
     }
+    movable(e) { return !HEAVY.has(e.type); }
     /* Враг действительно сдвинулся. */
     shoved(e, to) {
       const from = xy(e);
@@ -732,8 +847,8 @@
         this.kill(e, 'fall');
         return;
       }
-      // Замах громилы привязан к месту: сдвинули — удар сорван.
-      if (e.telegraph && e.telegraph.attack === 'smash') e.telegraph = null;
+      // Замах громилы и таран привязаны к месту: сдвинули — удар сорван.
+      if (e.telegraph && AI.ROOTED.has(e.telegraph.attack)) e.telegraph = null;
       this.openDoor(c, e.id, 'open');
       if (this.isTrap(c)) this.hurtEnemy(e, this.dice('damage', 'spikes', e.id, R.SPIKES), 'spikes', 'spikes');
     }
@@ -751,6 +866,8 @@
     collide(being, to, by) {
       const mine = being === this.s.hero;
       const id = mine ? 'hero' : being.id;
+      const shut = AI.corner(this, cell(being), cell(to));
+      if (shut >= 0) to = point(shut); // угол не пускает: удар о то, что сбоку
       const c = cell(to);
       const other = this.inTheWay(c);
       const o = this.obj[c];
@@ -781,14 +898,14 @@
       this.stagger(being);
     }
     /* Ящик или урна разбиты: щебень и содержимое. */
-    smashObject(o) {
+    smashObject(o, loot = true) {
       const { type } = o;
       this.changeObject(o, 'rubble');
       this.emit({ kind: 'break', ...xy(o), what: type });
-      this.find({ ...xy(o), type });
+      if (loot) this.find({ ...xy(o), type });
     }
     /* Бочка разбилась: лужа на клетке at и на свободных соседних, содержимое — герою. Бочки на карте уже нет. */
-    spill(barrel, at, lit = false) {
+    spill(barrel, at, lit = false, loot = true) {
       this.emit({ kind: 'break', ...xy(at), what: 'oil_barrel' });
       const c = cell(at);
       const free = (n) => this.tiles[n] === FLOOR && !this.obj[n];
@@ -799,12 +916,14 @@
         this.obj[n] = o;
       }
       if (cells.length) this.emit({ kind: 'spill', cells: cells.map(point) });
-      this.find({ ...xy(at), type: 'oil_barrel' });
+      if (loot) this.find({ ...xy(at), type: 'oil_barrel' });
       if (lit) this.scorch(c, R.FIRE.turns);
       for (const n of cells) if (lit || this.fire[n]) this.igniteOil(n);
     }
     /* Бочка катится до первой преграды. true — сдвинулась или разбилась. */
-    rollBarrel(o, dx, dy) {
+    rollBarrel(o, dx, dy, by = 'hero') {
+      const mine = by === 'hero';
+      const who = mine ? 'hero' : by.id;
       const from = xy(o);
       const path = [];
       let at = from;
@@ -817,6 +936,13 @@
         const c = cell(to);
         const b = this.inTheWay(c);
         const q = this.obj[c];
+        const shut = AI.corner(this, cell(at), c);
+        if (shut >= 0) {
+          hit = this.tiles[shut] === WALL ? 'wall' : 'object';
+          if (hit === 'object' && this.obj[shut]) target = this.obj[shut].type;
+          break;
+        }
+        if (b === this.s.hero) { hit = 'hero'; target = 'hero'; break; }
         if (b) {
           if (b.id) { hit = 'enemy'; target = b.id; struck = b; }
           break;
@@ -834,7 +960,7 @@
         if (this.fire[c]) { hit = 'fire'; break; }
       }
       this.emit({ kind: 'roll', what: 'oil_barrel', from, to: xy(at), path: path.map(xy), hit, target });
-      for (const p of path) this.openDoor(cell(p), 'hero', 'open');
+      for (const p of path) this.openDoor(cell(p), who, 'open');
       if (hit === 'pit') return true;
       if (hit === 'none') { // встала целой; на вещи и ловушки не встаёт
         const spot = [from, ...path].reverse().find((p) => !this.obj[cell(p)] || OBJECTS[this.obj[cell(p)].type].decor) || from;
@@ -847,12 +973,17 @@
       }
       if (hit === 'enemy') {
         const under = this.tiles[cell(struck)] === FLOOR ? xy(struck) : at;
-        this.hurtEnemy(struck, this.dice('damage', 'barrel', struck.id, R.PUSH.barrel), 'barrel', 'hero');
-        if (!this.s.over) this.spill(o, under);
+        this.hurtEnemy(struck, this.dice('damage', 'barrel', struck.id, R.PUSH.barrel), 'barrel', who);
+        if (!this.s.over) this.spill(o, under, false, mine);
         return true;
       }
-      if (struck) this.smashObject(struck);
-      this.spill(o, at, hit === 'fire');
+      if (hit === 'hero') {
+        this.hurtHero(this.dice('damage', 'barrel', 'hero', R.PUSH.barrel), 'barrel', who);
+        if (!this.s.over) this.spill(o, this.s.hero, false, false);
+        return true;
+      }
+      if (struck) this.smashObject(struck, mine);
+      this.spill(o, at, hit === 'fire', mine);
       return true;
     }
     clearDecor(c) {
@@ -866,7 +997,7 @@
       const { exit } = this.s.map;
       const q = this.obj[c];
       const free = this.dropAt(c) || (this.tiles[c] === FLOOR && (!q || OBJECTS[q.type].decor) && !(exit && dist(exit, to) === 0));
-      if (this.who[c] || !free) {
+      if (this.who[c] || !free || AI.corner(this, cell(o), c) >= 0) {
         this.emit({ kind: 'message', id: 'shove_blocked', what: o.type });
         return false;
       }
@@ -882,6 +1013,120 @@
       this.fov = null;
       this.emit({ kind: 'shift', what: o.type, from, to, fell });
       return true;
+    }
+    /* Опрокинуть жаровню: угли на клетку за ней и две соседние. */
+    tipBrazier(o, dx, dy) {
+      const cells = AI.fan(o, dx, dy).filter((p) => this.tiles[cell(p)] !== WALL && AI.corner(this, cell(o), cell(p)) < 0);
+      this.changeObject(o, 'rubble');
+      this.emit({ kind: 'tip', ...xy(o), cells: cells.map(xy) });
+      for (const p of cells) {
+        const e = this.who[cell(p)];
+        if (e && e.id && !e.disguised) this.hurtEnemy(e, this.dice('damage', 'hero', e.id, R.FIRE.damage), 'fire', 'hero');
+        if (e && e.id) this.strip(e);
+        if (this.s.over) return;
+      }
+      for (const p of cells) {
+        const q = this.obj[cell(p)];
+        if (q && (q.type === 'oil_puddle' || q.type === 'oil_barrel')) this.igniteOil(cell(p));
+        else if (!this.solid(cell(p))) this.scorch(cell(p), R.FIRE.coals);
+      }
+    }
+    /* Повалить колонну: падает на две клетки от толкнувшего. */
+    toppleColumn(o, dx, dy) {
+      const cells = [];
+      let at = xy(o);
+      for (let k = 1; k <= R.PUSH.columnReach; k++) {
+        const to = { x: o.x + dx * k, y: o.y + dy * k };
+        const c = cell(to);
+        if (this.tiles[c] === WALL || AI.corner(this, cell(at), c) >= 0 || (this.solid(c) && !this.isPit(c))) break;
+        cells.push(to);
+        at = to;
+      }
+      this.changeObject(o, 'column_broken');
+      this.emit({ kind: 'topple', from: xy(o), cells: cells.map(xy) });
+      this.emit({ kind: 'break', ...xy(o), what: 'column' });
+      for (const p of cells) {
+        const e = this.who[cell(p)];
+        if (e && e.id && !this.s.over) this.hurtEnemy(e, this.dice('damage', 'hero', e.id, R.PUSH.column), 'column', 'hero');
+      }
+      this.noise(this.s.hero, R.NOISE.column, 'column');
+    }
+    /* Удар врага по области задел обстановку: бочка улетает в сторону удара (без dx, dy разбивается на месте), хрупкое ломается. */
+    wreck(e, cells, dx = 0, dy = 0) {
+      for (const p of cells) {
+        if (this.s.over || this.moved) return;
+        const o = this.obj[cell(p)];
+        if (!o) continue;
+        if (o.type === 'oil_barrel') {
+          if (dx || dy) this.rollBarrel(o, dx, dy, e);
+          else { this.removeObject(o); this.spill(o, p, false, false); }
+        } else if (FRAGILE.has(o.type)) this.smashObject(o, false);
+      }
+    }
+
+    // ----- критический провал -----
+
+    /* Единица героя на атаке: помеха, а стрела летит дальше и бьёт первое, что встретит. */
+    flubHero(e, p) {
+      const { hero } = this.s;
+      const line = p.style === 'shoot' ? this.ray(hero, e).filter((q) => dist(q, hero) > dist(e, hero)) : [];
+      const at = line.find((q) => this.who[cell(q)] || (this.solid(cell(q)) && !this.isPit(cell(q))));
+      this.emit({ kind: 'fumble', who: 'hero', cause: 'attack', effect: at ? 'stray' : 'stagger', ...(at ? xy(at) : {}) });
+      this.stagger(hero);
+      if (!at) return;
+      const other = this.who[cell(at)];
+      const o = this.obj[cell(at)];
+      if (other) {
+        if (other.id && !other.disguised) this.hurtEnemy(other, this.dice('damage', 'hero', other.id, p.dice, mainOf(hero) + p.dmg + this.gear.might), p.cause, 'hero');
+      } else if (o.type === 'oil_barrel') {
+        this.removeObject(o);
+        this.spill(o, at);
+      } else if (FRAGILE.has(o.type)) this.smashObject(o);
+    }
+    /* Единица врага на атаке: одно наказание, у каждого вида своё. */
+    flubEnemy(e, ranged = false) {
+      if (this.natural !== 1 || e.hp <= 0 || this.s.over) return;
+      const { hero } = this.s;
+      const say = (effect, p) => this.emit({ kind: 'fumble', who: e.id, cause: 'attack', effect, ...(p ? xy(p) : {}) });
+      const hitFriend = (a, effect) => {
+        say(effect, a);
+        this.hurtEnemy(a, this.dice('damage', e.id, a.id, statsOf(e).dmg), e.type, e.id);
+      };
+      const mate = (a) => !!a && !!a.id && a !== e && this.fair(a);
+      if (e.type === 'shieldbearer') { e.low = true; return say('guard_down'); }
+      if (e.type === 'brute') { say('open'); return this.expose(e); }
+      if (e.type === 'ghost') { e.noWall = true; return say('no_wall'); }
+      if (e.type === 'boss') { e.tangled = true; return say('tangled'); }
+      const a = ranged
+        ? this.ray(e, hero).filter((p) => dist(p, e) < dist(e, hero)).map((p) => this.who[cell(p)]).find(mate)
+        : this.s.enemies.find((q) => mate(q) && near(this, q, e) && near(this, q, hero));
+      if (a) return hitFriend(a, ranged ? 'stray' : 'redirect');
+      say('stagger');
+      this.stagger(e);
+    }
+    flubCheck(who, purpose) {
+      const being = who === 'hero' ? this.s.hero : this.s.enemies.find((q) => q.id === who);
+      if (!being) return;
+      const save = purpose === 'save';
+      this.emit({ kind: 'fumble', who, cause: save ? 'save' : 'escape', effect: save ? 'full' : 'escape' });
+      if (save) this.stagger(being);
+      else being.clumsy = true;
+    }
+    /* Толкавший сам отступает от цели, если есть куда, и сбит с толку. */
+    recoil(being, from) {
+      const mine = being === this.s.hero;
+      const to = { x: being.x + Math.sign(being.x - from.x), y: being.y + Math.sign(being.y - from.y) };
+      this.emit({ kind: 'fumble', who: mine ? 'hero' : being.id, cause: 'push', effect: 'recoil' });
+      if (this.canShove(to, being) && !this.dangerAt(cell(to))) {
+        if (mine) this.throwHero(to, 'pushed');
+        else {
+          const was = xy(being);
+          this.place(being, to);
+          this.emit({ kind: 'move', who: being.id, from: was, to: xy(to), how: 'pushed' });
+          this.openDoor(cell(to), being.id, 'open');
+        }
+      }
+      this.stagger(being);
     }
 
     // ----- тайник -----
@@ -907,7 +1152,7 @@
     // ----- приёмы врагов -----
 
     /* Удар врага по герою. false — вплотную уже бьют трое. */
-    strike(e, { ranged = false, adv = 0, hold = false } = {}) {
+    strike(e, { ranged = false, adv = 0, hold = false, dmg = null } = {}) {
       const { hero } = this.s;
       if (!ranged) {
         if (!this.strikers.has(e.id) && this.strikers.size >= R.AI.maxMelee) return false;
@@ -921,11 +1166,12 @@
         if (ranged && this.gear.mirror !== null) {
           this.hurtEnemy(e, this.dice('damage', 'hero', e.id, st.dmg, this.gear.mirror), 'reflect', 'hero');
         } else if (!ranged) this.prick(e);
+        this.flubEnemy(e, ranged);
         return true;
       }
-      const [n, sides, plus] = e.type === 'rats' && e.hp * 2 <= e.maxHp ? st.weakDmg : st.dmg;
+      const [n, sides, plus] = dmg ? dmg : e.type === 'rats' && e.hp * 2 <= e.maxHp ? st.weakDmg : st.dmg;
       const amount = this.dice('damage', e.id, 'hero', [outcome === 'crit' ? n * 2 : n, sides, plus]);
-      this.hurtHero(amount, e.type, e.id);
+      this.hurtHero(amount, e.type, e.id, ranged);
       if (this.s.over) return true;
       if (hold && hero.heldBy === null) {
         hero.heldBy = e.id;
@@ -950,14 +1196,63 @@
       if (this.gear.thorns && e.hp > 0) this.hurtEnemy(e, this.gear.thorns, 'thorns', 'hero');
     }
 
-    shoveHero(e, to) {
+    /* swap — при удаче не отталкивает, а меняется местами. */
+    shoveHero(e, to, swap = false) {
       const { hero } = this.s;
       this.fought = true;
       const ok = this.contest(e.id, 'hero', statsOf(e).str, strOf(hero) + bonusOf(hero.level));
+      const { flub } = this;
+      if (ok && swap) return this.swapped(e, flub);
       this.emit({ kind: 'push', who: e.id, target: 'hero', to: xy(to), success: ok });
+      if (flub === 'push') this.recoil(e, hero);
       if (!ok) return;
-      if (this.canShove(to)) this.throwHero(to, 'pushed');
-      else this.collide(hero, to, e);
+      const [dx, dy] = [to.x - hero.x, to.y - hero.y];
+      if (!this.canShove(to, hero)) return this.collide(hero, to, e);
+      this.throwHero(to, 'pushed');
+      if (flub !== 'resist' || this.s.over || this.moved || dist(hero, to) > 0) return;
+      this.emit({ kind: 'fumble', who: 'hero', cause: 'resist', effect: 'far' });
+      const next = { x: to.x + dx, y: to.y + dy };
+      if (this.canShove(next, hero)) this.throwHero(next, 'pushed');
+      else this.collide(hero, next, e);
+    }
+    /* Поменять двоих клетками, без событий и последствий. */
+    exchange(a, b) {
+      const [p, q] = [xy(a), xy(b)];
+      Object.assign(a, q);
+      Object.assign(b, p);
+      this.who[cell(a)] = a;
+      this.who[cell(b)] = b;
+      this.fov = null;
+    }
+    /* Враг меняется с героем местами: состязание силы, у увёртливых — ловкости. Можно ли — решает ai.js. */
+    swapHero(e) {
+      const { hero } = this.s;
+      this.fought = true;
+      const agile = AI.trait(e, 'nimble');
+      const ok = this.contest(e.id, 'hero', statsOf(e)[agile ? 'dex' : 'str'], (agile ? dexOf : strOf)(hero) + bonusOf(hero.level));
+      const { flub } = this;
+      if (ok) this.swapped(e, flub);
+      else {
+        this.emit({ kind: 'swap', who: e.id, target: 'hero', from: xy(e), to: xy(hero), success: false });
+        if (flub === 'push') this.recoil(e, hero);
+      }
+      return ok;
+    }
+    swapped(e, flub) {
+      const { hero } = this.s;
+      this.emit({ kind: 'swap', who: e.id, target: 'hero', from: xy(e), to: xy(hero), success: true });
+      this.exchange(e, hero);
+      if (e.facing !== undefined) e.facing = AI.dirTo(e, hero);
+      this.enterCell();
+      if (flub !== 'resist' || this.s.over) return;
+      this.emit({ kind: 'fumble', who: 'hero', cause: 'resist', effect: 'stagger' });
+      this.stagger(hero);
+    }
+    /* Свои меняются без состязания. */
+    swapFoes(e, a) {
+      this.emit({ kind: 'swap', who: e.id, target: a.id, from: xy(e), to: xy(a), success: true });
+      this.exchange(e, a);
+      if (a.facing !== undefined) a.facing = AI.dirTo(a, this.s.hero);
     }
     /* Героя сдвинули не по его воле. */
     throwHero(to, how) {
@@ -1011,16 +1306,24 @@
       o.opaque = OBJECTS[type].opaque;
     }
 
-    telegraph(e, attack, cells, delay) {
-      e.telegraph = { attack, cells, in: delay };
-      this.emit({ kind: 'telegraph', who: e.id, attack, cells: cells.map(xy), in: delay });
+    /* more — что ещё запомнить о приёме (from — откуда бросок, at — куда прыжок). */
+    telegraph(e, attack, cells, delay, more = {}) {
+      e.telegraph = { attack, cells, in: delay, ...more };
+      this.emit({ kind: 'telegraph', who: e.id, attack, cells: cells.map(xy), in: delay, ...(more.from ? { from: xy(more.from) } : {}) });
     }
     resolveTelegraph(e) {
+      this.area = { attack: e.telegraph.attack }; // весь урон герою отсюда — урон по области, см. Items.guard
+      this.landTelegraph(e);
+      this.area = null;
+    }
+    landTelegraph(e) {
       const { attack, cells } = e.telegraph;
+      const told = e.telegraph;
       e.telegraph = null;
       this.emit({ kind: 'strike', who: e.id, attack, cells: cells.map(xy) });
       if (attack === 'smash') this.smash(e, cells);
       else if (attack === 'lightning') this.lightning(e, cells);
+      else if (AI.STRIKES[attack]) AI.STRIKES[attack](this, e, cells, told);
       else this.chain(e, cells);
     }
     smash(e, cells) {
@@ -1036,9 +1339,33 @@
           const [n, sides, plus] = st.dmg;
           this.hurtHero(this.dice('damage', e.id, 'hero', [outcome === 'crit' ? n * 2 : n, sides, plus]), 'brute', e.id);
         }
+        if (!hit) this.flubEnemy(e);
         if (!this.s.over) this.prick(e);
       }
-      if (!hit) e.open = true;
+      for (const a of this.s.enemies.filter((q) => q !== e && !q.disguised && cells.some((p) => dist(p, q) === 0))) { // и своих
+        if (this.s.over) return;
+        if (this.tiles[cell(a)] === WALL) continue;
+        const outcome = this.attackRoll(e.id, a.id, st.atk, armorOf(a, e));
+        if (outcome === 'miss') continue;
+        const [n, sides, plus] = st.dmg;
+        this.hurtEnemy(a, this.dice('damage', e.id, a.id, [outcome === 'crit' ? n * 2 : n, sides, plus]), 'brute', e.id);
+      }
+      if (!hit && !this.s.over && !e.open) this.expose(e);
+      const [dx, dy] = DIRS8[AI.dirTo(e, cells[0])];
+      this.wreck(e, cells, dx, dy);
+    }
+    /* Открыт для удара: по нему бьют с преимуществом, ближайший ход он пропустит. */
+    expose(e) {
+      if (e.hp <= 0) return;
+      e.open = true;
+      this.emit({ kind: 'opening', who: e.id });
+    }
+    /* Удар по области, который задел героя: спасбросок вдвое снижает урон. */
+    areaHit(e, dice, dc, cause) {
+      const { hero } = this.s;
+      this.fought = true;
+      const total = this.dice('damage', e.id, 'area', dice);
+      this.hurtHero(this.check('hero', e.id, 'save', dexOf(hero), dc) ? Math.floor(total / 2) : total, cause, e.id);
     }
     lightning(e, cells) {
       const S = R.SHAMAN;
@@ -1058,11 +1385,17 @@
     }
     chain(e, cells) {
       const { hero } = this.s;
+      const block = cells.findIndex((p) => dist(p, hero) === 0 || (this.solid(cell(p)) && !this.isPit(cell(p))));
+      if (block >= 0 && dist(cells[block], hero) > 0) { // бочка или ящик на пути цепи
+        this.fought = true;
+        const [dx, dy] = DIRS8[AI.dirTo(e, cells[0])];
+        return this.wreck(e, [cells[block]], dx, dy);
+      }
       const at = cells.findIndex((p) => dist(p, hero) === 0);
       if (at < 0) return;
       this.fought = true;
       const outcome = this.attackRoll(e.id, 'hero', statsOf(e).atk, this.heroAc(true), this.edge(e));
-      if (outcome === 'miss') return;
+      if (outcome === 'miss') return this.flubEnemy(e, true);
       const [n, sides, plus] = R.BOSS.chain;
       this.hurtHero(this.dice('damage', e.id, 'hero', [outcome === 'crit' ? n * 2 : n, sides, plus]), 'chain', e.id);
       if (this.s.over) return;
@@ -1070,6 +1403,18 @@
       if (!to) return;
       this.emit({ kind: 'pull', who: e.id, target: 'hero', from: xy(hero), to: xy(to) });
       this.throwHero(to, 'pulled');
+    }
+
+    /* Напуганный черепом ужаса: шаг прочь от героя, а если некуда — жмётся на месте. */
+    panic(e) {
+      if (e.type === 'mimic') return;
+      const { hero } = this.s;
+      const pass = AI.terrain(this, e);
+      const free = (c) => pass(c) && !this.who[c];
+      const worth = (c) => dist(point(c), hero) * 10 + around(this, c).filter(free).length;
+      const best = around(this, cell(e)).filter((c) => free(c) && dist(point(c), hero) > dist(e, hero))
+        .sort((a, b) => worth(b) - worth(a) || a - b)[0];
+      if (best !== undefined) this.moveEnemy(e, point(best));
     }
 
     healEnemy(e, ally, dice) {
@@ -1081,7 +1426,7 @@
     }
     callRats(e, burrow) {
       const pass = (c) => this.tiles[c] === FLOOR && !this.solid(c) && !this.isTrap(c) && !this.fire[c] && !this.who[c];
-      const spot = STEP.map((s) => cell(burrow) + s).find(pass);
+      const spot = around(this, cell(burrow)).find(pass);
       if (spot === undefined) return false;
       this.spawn('rats', point(spot), 'burrow', { brood: e.id, xp: 0 });
       return true;
@@ -1104,6 +1449,7 @@
       const lit = [];
       for (const c of cells) {
         if (this.tiles[c] !== FLOOR || this.fire[c]) continue;
+        if (this.done && AI.seals(this, c)) continue; // последний выход из-под удара не загорается
         this.fire[c] = 1;
         this.s.fires.push({ ...point(c), left: turns });
         lit.push(point(c));
@@ -1113,6 +1459,13 @@
       this.emit({ kind: 'fire', cells: lit });
       for (const p of lit) this.igniteOil(cell(p));
       for (const body of this.s.corpses.filter((k) => this.fire[cell(k)])) this.dropCorpse(body, 'burned');
+    }
+    douse(c) {
+      if (!this.fire[c]) return;
+      this.fire[c] = 0;
+      this.s.fires = this.s.fires.filter((f) => cell(f) !== c);
+      this.anyFire = this.s.fires.length > 0;
+      this.emit({ kind: 'fire_out', cells: [point(c)] });
     }
     /* Поджечь клетку; если уже горит — не меньше чем на turns. */
     scorch(c, turns) {
@@ -1134,6 +1487,21 @@
       this.s.fires = this.s.fires.filter((f) => cell(f) !== c);
       this.ignite(cells, R.FIRE.turns);
     }
+    // ----- дым: в нём герой бьёт с помехой -----
+
+    smoky(p) { return this.s.smoke.some((q) => q.x === p.x && q.y === p.y); }
+    puff(cells, turns) {
+      this.s.smoke = [...this.s.smoke.filter((q) => !cells.some((p) => dist(p, q) === 0)), ...cells.map((p) => ({ ...xy(p), left: turns }))];
+      this.emit({ kind: 'smoke', cells: cells.map(xy) });
+    }
+    thinSmoke() {
+      const { s } = this;
+      if (!s.smoke.length) return;
+      for (const q of s.smoke) q.left--;
+      const out = s.smoke.filter((q) => q.left <= 0).map(xy);
+      s.smoke = s.smoke.filter((q) => q.left > 0);
+      if (out.length) this.emit({ kind: 'smoke_out', cells: out });
+    }
     infect(c) {
       if (this.tiles[c] !== FLOOR) return;
       const old = this.s.infection.find((f) => cell(f) === c);
@@ -1151,7 +1519,7 @@
       if (this.fought) this.fightNoise();
       for (const e of order) {
         if (s.over || this.moved) return;
-        if (e.hp > 0 && this.who[cell(e)] === e) AI.takeTurn(this, e);
+        if (e.hp > 0 && this.who[cell(e)] === e && !Items.beforeTurn(this, e)) AI.takeTurn(this, e);
       }
       if (s.over || this.moved) return;
       if (this.fought) this.fightNoise();
@@ -1160,7 +1528,9 @@
       if (s.over) return;
       this.sicken();
       if (s.over) return;
+      this.thinSmoke();
       for (const body of s.corpses.filter((k) => k.eaten >= R.RATS.eatTurns)) this.dropCorpse(body, 'eaten');
+      Items.afterTurn(this);
       s.turn++;
     }
     /* Шум боя один на ход, где бы сколько ни били. */
@@ -1252,6 +1622,7 @@
       s.hero.heldBy = null;
       s.hero.surge = false;
       if (has(s.hero, 'lucky')) s.hero.rerolls = R.FEATS.lucky.rerolls;
+      Items.newFloor(s.hero);
       setFloor(s, prepareMap(M.generate(s.seed, s.floor), s), this);
       this.index();
       this.moved = true;
@@ -1262,7 +1633,7 @@
       this.emit({ kind: 'rest', type: 'short' });
       while (hero.hitDice > 0 && hero.maxHp - hero.hp >= R.HERO.restMissing) {
         hero.hitDice--;
-        this.restore(hero, this.dice('heal', 'hero', 'hero', [1, R.HERO.hitDie, R.HERO.con], 0, { hitDie: true }), 'rest', 'hero');
+        this.restore(hero, Math.floor(this.dice('heal', 'hero', 'hero', [1, R.HERO.hitDie, R.HERO.con], 0, { hitDie: true }) * (this.gear.mend || 1)), 'rest', 'hero');
       }
       this.refresh();
     }
@@ -1303,6 +1674,8 @@
       telegraph: null, buff: 0, cd: 0, staggered: false,
     };
     if (src.pack !== undefined) e.pack = src.pack;
+    if (src.squad !== undefined) e.squad = src.squad;
+    if (src.traits && src.traits.length) Object.assign(e, { traits: src.traits, xp: Math.round(st.xp * R.TRAITS.reward) });
     if (src.type === 'rats') e.scents = [];
     if (src.type === 'mimic') Object.assign(e, { disguised: src.disguise || 'chest', disguise: src.disguise || 'chest', mode: 'sleep', base: 'sleep' });
     if (src.type === 'shieldbearer') e.facing = src.facing === undefined ? rng.int(0, 3) : src.facing;
@@ -1335,6 +1708,7 @@
     s.corpses = [];
     s.fires = [];
     s.infection = [];
+    s.smoke = [];
     s.dragonFire = null;
     s.dragonCd = 0;
     s.itemFound = false; // была ли вещь в сундуках этажа
@@ -1352,9 +1726,10 @@
         kind, x: 0, y: 0, hp: max, maxHp: max, level: 1, xp: 0, ac: 0, hitDice: 1,
         secondWind: 1, actionSurge: 0, surge: false, potions: R.HERO.potions, heldBy: null,
         gold: 0, gear: Items.startGear(kind), feats: [], rerolls: 0, staggered: false, freeStep: false,
+        charges: {}, mark: null, pact: false, spores: 0, unseen: 0, veilAt: 0, steps: 0,
       },
       choices: [], foes: 0, itemFound: false, exitOpen: false,
-      map: null, enemies: [], corpses: [], fires: [], infection: [], dragonFire: null, dragonCd: 0,
+      map: null, enemies: [], corpses: [], fires: [], infection: [], smoke: [], dragonFire: null, dragonCd: 0,
     };
     s.hero.ac = Items.stats(s.hero).ac;
     const rng = { // тот же генератор, что в мире, но до его появления
@@ -1376,6 +1751,7 @@
       corpses: s.corpses.map((k) => ({ ...k })),
       fires: s.fires.map((f) => ({ ...f })),
       infection: s.infection.map((f) => ({ ...f })),
+      smoke: (s.smoke || []).map((q) => ({ ...q })), // в старых сохранениях дыма нет
     };
   }
 
@@ -1388,7 +1764,10 @@
     w.emit(a && a.x !== undefined ? { kind: 'invalid', reason, x: a.x, y: a.y } : { kind: 'invalid', reason });
     return false;
   };
-  const adjacent = (w, a) => Number.isInteger(a.x) && Number.isInteger(a.y) && M.inside(a.x, a.y) && dist(a, w.s.hero) === 1;
+  const adjacent = (w, a) => Number.isInteger(a.x) && Number.isInteger(a.y) && M.inside(a.x, a.y) && near(w, a, w.s.hero);
+
+  /* Рядом, но угол закрыт — или просто далеко. */
+  const farOff = (w, a) => (Number.isInteger(a.x) && Number.isInteger(a.y) && dist(a, w.s.hero) === 1 ? 'corner' : 'not_adjacent');
 
   const atLever = (w, a) => !!w.s.map.secret && dist(w.s.map.secret.lever, a) === 0;
   function lever(w, a) {
@@ -1419,15 +1798,16 @@
 
   function armorOf(e, from) {
     const st = statsOf(e);
-    if (e.type === 'shieldbearer') return AI.dirTo(e, from, e.facing) === e.facing ? st.ac : st.sideAc;
-    return e.type === 'boss' && e.free ? st.freeAc : st.ac;
+    const plate = AI.trait(e, 'armored') && !e.bare ? R.TRAITS.armored.ac : 0;
+    if (e.type === 'shieldbearer') return plate + (!e.low && AI.turnGap(AI.dirTo(e, from), e.facing) <= 1 ? st.ac : st.sideAc);
+    return plate + (e.type === 'boss' && e.free ? st.freeAc : st.ac);
   }
 
   const ACTIONS = {
     move(w, a) {
       const { s } = w;
       const { hero } = s;
-      if (!adjacent(w, a)) return refuse(w, 'not_adjacent', a);
+      if (!adjacent(w, a)) return refuse(w, farOff(w, a), a);
       const c = cell(a);
       const being = w.who[c];
       const o = w.obj[c];
@@ -1447,8 +1827,11 @@
       if (w.tiles[c] === CHASM) return refuse(w, 'chasm', a);
       if (w.tiles[c] !== FLOOR) return refuse(w, 'wall', a);
       if (drop && !a.confirm) return refuse(w, 'pit', a);
+      if (Items.rooted(w) && w.canStand(c)) return refuse(w, 'cursed', a);
       if (hero.heldBy !== null) {
-        if (!w.check('hero', hero.heldBy, 'check', mainOf(hero) + bonusOf(hero.level), R.MIMIC.escapeDc, { check: 'escape' })) {
+        const adv = hero.clumsy ? -1 : 0;
+        hero.clumsy = false;
+        if (!w.check('hero', hero.heldBy, 'check', mainOf(hero) + bonusOf(hero.level), R.MIMIC.escapeDc, { check: 'escape', adv })) {
           w.emit({ kind: 'message', id: 'held' });
           return true;
         }
@@ -1467,10 +1850,11 @@
         return true;
       }
       if (w.solid(c) && !drop) return refuse(w, o.type, a);
+      if (Items.stumbles(w)) return true;
       // Постоял рядом с мимиком и уходит — тот хватает.
-      for (const step of STEP) {
-        const e = w.who[cell(hero) + step];
-        if (e && e.disguised && dist(e, a) > 1 && (bite(w, e) || s.over)) return true;
+      for (const q of around(w, cell(hero))) {
+        const e = w.who[q];
+        if (e && e.disguised && !near(w, e, a) && (bite(w, e) || s.over)) return true;
       }
       const from = xy(hero);
       w.place(hero, a);
@@ -1535,7 +1919,7 @@
     },
 
     push(w, a) {
-      if (!adjacent(w, a)) return refuse(w, 'not_adjacent', a);
+      if (!adjacent(w, a)) return refuse(w, farOff(w, a), a);
       const { hero } = w.s;
       const e = w.who[cell(a)];
       if (e && !e.id) return refuse(w, e.type === 'npc' ? 'npc' : 'dragon', a);
@@ -1544,13 +1928,22 @@
       if (!e) {
         const o = w.obj[cell(a)];
         const [dx, dy] = [a.x - hero.x, a.y - hero.y];
-        if (o && o.type === 'oil_barrel') ok = w.rollBarrel(o, dx, dy);
-        else if (o && o.type === 'crate') ok = w.shiftCrate(o, dx, dy);
-        else w.emit({ kind: 'message', id: 'no_target' });
-      } else if (e.disguised) bite(w, e);
-      else if (HEAVY.has(e.type)) w.emit({ kind: 'message', id: 'shove_blocked', who: e.id });
-      else ok = w.shove(e);
-      return ok ? STEP_LEFT : true;
+        if (o && o.type === 'oil_barrel') return w.rollBarrel(o, dx, dy) ? STEP_LEFT : true;
+        if (o && o.type === 'crate') return w.shiftCrate(o, dx, dy) ? STEP_LEFT : true;
+        if (o && o.type === 'brazier') w.tipBrazier(o, dx, dy);
+        else if (o && o.type === 'column') w.toppleColumn(o, dx, dy);
+        else {
+          w.emit({ kind: 'message', id: 'no_target' });
+          return true;
+        }
+        return STEP_LEFT;
+      }
+      if (e.disguised) { bite(w, e); return true; }
+      if (HEAVY.has(e.type)) {
+        w.emit({ kind: 'message', id: 'shove_blocked', who: e.id });
+        return true;
+      }
+      return w.shove(e) ? STEP_LEFT : true; // шаг — только если толчок удался
     },
 
     /* Ответ на выбор: хода не тратит. */
@@ -1575,8 +1968,15 @@
       const worn = hero.gear[slot];
       const item = a.mode === 'equip' ? option : { ...worn, plus: worn.plus + 1 };
       w.refit(() => { hero.gear = { ...hero.gear, [slot]: item }; });
+      Items.received(hero, slot, a.mode === 'equip' ? null : worn);
       w.emit({ kind: a.mode, slot, item });
       return FREE;
+    },
+
+    /* Свойство надетой вещи; сами приёмы — в items.js. */
+    use(w, a) {
+      const why = Items.refusal(w, a.slot, a);
+      return why ? refuse(w, why, a) : Items.use(w, a.slot, a);
     },
 
     wait: () => true,
@@ -1610,7 +2010,7 @@
     rest(w) {
       const { s } = w;
       const { hero } = s;
-      const fire = STEP.map((d) => w.obj[cell(hero) + d]).find((o) => o && o.type === 'campfire');
+      const fire = around(w, cell(hero)).map((c) => w.obj[c]).find((o) => o && o.type === 'campfire');
       if (!fire) return refuse(w, 'no_campfire');
       if (fire.used) return refuse(w, 'campfire_used');
       if (s.enemies.some((e) => HUNTING.has(e.mode) && e.type !== 'mimic')) return refuse(w, 'hunted');
@@ -1652,7 +2052,7 @@
     }
     const spent = run(w, action);
     if (!spent) return { state, events: w.events };
-    if (spent === STEP_LEFT && !w.s.over && hero.heldBy === null && STEP.some((d) => w.canStand(cell(hero) + d))) {
+    if (spent === STEP_LEFT && !w.s.over && hero.heldBy === null && !Items.rooted(w) && around(w, cell(hero)).some((c) => w.canStand(c))) {
       hero.freeStep = true;
       w.emit({ kind: 'free_step' });
       w.fightNoise(); // шум — от места толчка
@@ -1676,7 +2076,20 @@
     if (state.over || state.choices.length || !M.inside(x, y)) return false;
     const e = state.enemies.find((q) => q.x === x && q.y === y);
     if (!e || e.disguised) return false;
-    return dist(e, state.hero) === 1 || new World(state).outOfReach(e) === null;
+    const w = new World(state);
+    return near(w, e, state.hero) || w.outOfReach(e) === null;
+  }
+  const isNear = (state, a, b) => near(new World(state), a, b);
+  function canStep(state, from, to) {
+    const w = new World(state);
+    const c = cell(to);
+    return near(w, from, to) && w.canStand(c) && !w.isPit(c);
+  }
+
+  /* Примет ли действие use; x, y нужны только вещам с use: target. */
+  function canUse(state, slot, x, y) {
+    if (state.over || state.choices.length || state.hero.freeStep) return false;
+    return Items.refusal(new World(state), slot, { x, y }) === null;
   }
 
   function canProbe(state, x, y) {
@@ -1707,12 +2120,13 @@
     const { hero } = state;
     const g = Items.stats(hero);
     const main = mainOf(hero);
+    const rage = Items.rage(hero, g);
     return {
       str: strOf(hero), dex: dexOf(hero), con: R.HERO.con, proficiency: bonusOf(hero.level), ac: hero.ac,
-      hit: main + bonusOf(hero.level) + g.hit, damage: [...g.dice, main + g.dmg + g.might],
+      hit: main + bonusOf(hero.level) + g.hit + rage, damage: [...g.dice, main + g.dmg + g.might + rage],
       range: g.range || g.reach, attacks: R.HERO.attacks[hero.level],
     };
   }
 
-  return { createRun, act, visible, canAttack, canProbe, adopt, score, heroStats, armorOf, dist, DIRS };
+  return { createRun, act, visible, canAttack, canStep, isNear, canUse, canProbe, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

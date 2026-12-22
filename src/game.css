@@ -86,11 +86,17 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 /* Карточка врага, вопрос, реплика */
 #card { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); width: min(400px, calc(100% - 20px)); z-index: 6;
   display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 4px 12px; padding: 12px; background: rgba(23,19,26,.97);
+  max-height: calc(100% - 24px); overflow-y: auto; scrollbar-width: none;
   border: 2px solid var(--ember-deep); border-radius: 4px; box-shadow: 0 0 0 2px #000, 0 8px 24px rgba(0,0,0,.7); }
 #card img { width: 64px; height: 64px; image-rendering: pixelated; grid-row: 1 / 3; background: #241e27; border: 1px solid var(--line); }
 #card h2 { font-size: 17px; margin: 0; }
 #card h2 small { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 6px; }
 #card p { margin: 0; line-height: 1.35; }
+#card .warn { color: #ffd27a; margin: 2px 0; }
+#card .trait { grid-column: 1 / -1; font-size: 13px; line-height: 1.3; }
+#card .trait img { width: 16px; height: 16px; background: none; border: 0; vertical-align: -3px; margin-right: 5px; }
+#card .trait b { color: #ffe27a; font-weight: 600; }
+#card .trait span { color: #9fe07a; }
 #card .life { color: #ff9c88; font-weight: 600; }
 #card .buttons { grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 8px; }
 
@@ -111,6 +117,25 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #actions button.ready { background: var(--ember-deep); border-color: var(--ember); color: #fff1dc; }
 #actions button.ready svg { color: #ffd27a; }
 
+/* Вещи с действием: ряд над остальными кнопками, есть только при таких вещах */
+#uses { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(var(--n, 1), minmax(0, 1fr)); gap: 6px; }
+#actions #uses button { height: 48px; min-width: 0; grid-template-columns: auto minmax(0, max-content); justify-content: center; align-items: center;
+  gap: 8px; padding: 2px 6px 5px; border-color: #3f6660; }
+#uses .pic { position: relative; display: block; width: 32px; height: 32px; }
+#uses .pic img { width: 32px; height: 32px; image-rendering: pixelated; display: block; }
+#uses .pic b { position: absolute; right: -6px; bottom: -4px; padding: 0 3px; background: #0d0a0d; color: #8fe6d8; font-size: 13px; line-height: 15px; font-variant-numeric: tabular-nums; }
+#uses .name { text-align: left; font-size: 13px; line-height: 1.1; }
+#uses .name small { display: block; font-size: 12px; color: #8fe6d8; }
+#uses button.on { border-color: #8fe6d8; }
+#uses button.ready small { color: #ffd27a; }
+#uses button[aria-disabled="true"] img { opacity: .4; }
+#uses button[aria-disabled="true"] .pic b { color: #ab9d97; }
+#uses.many { gap: 4px; }
+#actions #uses.many button { height: 62px; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 2px; padding: 2px 1px 4px; }
+#uses.many .pic, #uses.many .pic img { width: 28px; height: 28px; }
+#uses.many .name { text-align: center; font-size: 11px; line-height: 1.05; }
+#uses.many .name small { font-size: 11px; }
+
 /* Вещи: ступень цветом и словом */
 .t0 { --tier: var(--tier0); } .t1 { --tier: var(--tier1); } .t2 { --tier: var(--tier2); } .t3 { --tier: var(--tier3); }
 .item { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 10px; align-items: start; text-align: left; }
@@ -119,6 +144,10 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 .item small { display: block; color: var(--muted); font-size: 13px; line-height: 1.3; }
 .item .lines { display: block; font-size: 14px; line-height: 1.3; margin-top: 2px; }
 .item .lines span { display: block; }
+.item.cursed img { border-color: #c04adf; box-shadow: 0 0 0 1px #000, 0 0 8px #a030c0; }
+.item .curse { display: block; margin-top: 4px; padding: 4px 8px 5px; background: #2b1231; border-left: 3px solid #c04adf; color: #f0d2f8; font-size: 13px; line-height: 1.3; }
+.item .curse b { color: #e08cff; }
+.item .curse span { display: block; }
 
 /* Выбор вещи или черты: закрывается только решением */
 #choice { position: fixed; inset: 0; z-index: 15; display: grid; align-items: end; justify-items: center; background: rgba(5,4,7,.78);
@@ -130,7 +159,7 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #choice header { padding: 10px 12px 8px; }
 #choice h2 { margin: 0; font-size: 18px; color: #ffd9b0; }
 #choice header p { margin: 0; color: var(--muted); font-size: 14px; }
-#choice .options { overflow-y: auto; padding: 2px 12px 8px; display: grid; gap: 8px; align-content: start; touch-action: pan-y; }
+#choice .options { overflow-y: auto; padding: 2px 12px 8px; display: grid; grid-auto-rows: max-content; gap: 8px; align-content: start; touch-action: pan-y; }
 #choice .options button { padding: 8px; font-weight: 400; min-height: 56px; line-height: 1.3; text-align: left; box-shadow: none; }
 #choice .options button.feat b { display: block; color: #ffd27a; }
 #choice .options button[aria-checked="true"] { border-color: var(--ember); outline: 1px solid var(--ember); background: #3a2a26; }
@@ -142,6 +171,9 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #choice .worn .lines span { display: inline; }
 #choice .worn .lines span + span::before { content: "; "; }
 #choice .worn p { margin: 0; color: var(--muted); font-size: 14px; }
+#choice .worn .why { margin-top: 6px; color: #e9b4fa; font-size: 13px; line-height: 1.3; }
+#choice .worn .curse { margin-top: 2px; padding: 2px 8px 3px; }
+#choice .worn .curse span:last-child { display: none; }
 #choice .buttons { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
 #choice .buttons button { padding: 4px; line-height: 1.15; font-size: 14px; }
 #choice .buttons small { display: block; font-weight: 400; font-size: 12px; color: var(--muted); }
