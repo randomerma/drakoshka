@@ -2094,7 +2094,7 @@
     const li = (pic, name, text) => el('li', {}, pic, el('span', { textContent: name }, el('small', { textContent: text })));
     body.append(el('h3', { textContent: 'Приёмы врагов' }), el('ul', { className: 'moves' }, ...Object.entries(Texts.MOVES).filter(([attack]) => attack !== 'tongue' || TONGUED).map(([attack, m]) =>
       li(el('img', { src: Fx.sample(attack), alt: '' }), m.name + ' (' + m.who + ')', m.answer))));
-    if (Object.keys(TRAITS).length) {
+    if (Object.keys(TRAITS).length && Content.TRAIT_ODDS && Content.TRAIT_ODDS.on !== false) { // выключенное справка не обещает
       body.append(el('h3', { textContent: 'Особые враги' }), el('p', { textContent: 'Значок слева у врага и приставка к имени. Такие враги опаснее, но дают больше опыта и золота.' }),
         el('ul', { className: 'moves' }, ...Object.entries(TRAITS).map(([id, t]) => li(el('img', { src: Fx.traitIcon(id, 84), alt: '' }), t.name, t.about + ' ' + t.answer))));
     }
