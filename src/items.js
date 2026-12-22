@@ -3,6 +3,7 @@
  *
  * Вещь: { id, tier: 0..3, plus: 0..3 }; у сработавшего феникса ещё spent: true.
  * ITEMS[id] = { slot, name, kind, drop }   drop: false — стартовая, из добычи не выпадает
+ *                                        condition: { id, text } — есть у вещей, чья полная сила требует трудного условия
  * describe(item, hero) → { name (уже с «+N»), tier, tierName, slotName, lines }
  * modes(hero, item)    → что можно сделать с предложенной вещью: equip, upgrade, gold
  * meltGold(item)       → сколько золота даст переплавка
@@ -46,6 +47,10 @@
     blood: item('ring', 'any', 'Кольцо крови'),
     might: item('ring', 'any', 'Кольцо мощи'),
   };
+  /* Трудное условие, без которого сила вещи обычная. Только с ним вещь вправе в пике обогнать следующую ступень. */
+  const conditional = (id, key, text) => { ITEMS[id].condition = { id: key, text }; };
+  conditional('splitbow', 'cluster', 'только если враги стоят вплотную друг к другу');
+  conditional('phoenix', 'once', 'спасает один раз, потом сила истрачена');
   const START = {
     sword: { weapon: 'sword', offhand: 'shield', armor: 'chainmail' },
     bow: { weapon: 'bow', offhand: null, armor: 'leather' },
@@ -121,7 +126,7 @@
     ['twoHanded', () => 'Двуручная: вторая рука не действует'],
     ['reach', (n) => `Достаёт на ${n.reach} клетки по прямой`],
     ['range', (n) => `Дальность ${n.range}`],
-    ['fire', (n) => `Ещё ${dice(n.fire)} огнём, клетка цели горит (ходов: ${n.burn})`],
+    ['fire', (n) => `Ещё ${dice(n.fire)} огнём${n.burn ? `, клетка цели горит (ходов: ${n.burn})` : ''}`],
     ['splash', (n) => `Ещё один враг рядом с целью получает ${pct(n.splash)} урона`],
     ['ac', (n, it, hero) => (ITEMS[it.id].slot === 'armor' ? `Защита ${n.ac + (n.dex && hero ? dexOf(hero) : 0)}${n.dex && !hero ? ' + ловкость' : ''}` : `+${n.ac} к защите`)],
     ['ranged', (n) => n.ranged && `Ещё +${n.ranged} к защите от дальних атак`],
@@ -141,10 +146,11 @@
   ];
   function describe(it, hero = null) {
     const n = numbers(it);
-    const { slot, name } = ITEMS[it.id];
+    const { slot, name, condition } = ITEMS[it.id];
     return {
       name: name + (it.plus ? ' +' + it.plus : ''), tier: it.tier, tierName: TIERS[it.tier], slotName: SLOTS[slot],
-      lines: LINES.filter(([key]) => n[key] !== undefined).map(([, line]) => line(n, it, hero)).filter(Boolean),
+      lines: LINES.filter(([key]) => n[key] !== undefined).map(([, line]) => line(n, it, hero)).filter(Boolean)
+        .concat(condition && !it.spent ? ['Условие: ' + condition.text] : []),
     };
   }
 

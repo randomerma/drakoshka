@@ -728,6 +728,10 @@
       }
       if (ev.id === 'lucky') { say(show.hero, 'переброс', '#ffe49a', 0.38); return log('Везучий: неудачный бросок переброшен', 'good'); }
       if (ev.id === 'pinned') return;
+      if (ev.id === 'arrow_wasted') {
+        say(ev, 'не мимик', '#c9bfc4', 0.36);
+        return log(OBJECTS[ev.what].name + ': ' + Texts.MESSAGES.arrow_wasted);
+      }
       if (ev.id === 'resisted') { say(show.hero, 'защита', '#9fe07a', 0.38); return log('Амулет снял весь урон', 'good'); }
       if (ev.id === 'shove_blocked' && ev.what) return log(OBJECTS[ev.what].name + ': дальше не сдвинуть');
       if (Texts.MESSAGES[ev.id]) log(Texts.MESSAGES[ev.id], ev.id === 'boss_dead' || ev.id === 'surge' ? 'good' : '');
@@ -977,7 +981,7 @@
 
   function strikeAt(c) {
     if (!run || run.over || busy) return;
-    if (dist(c, show.hero) !== 1 && !(foeAt(c) && Combat.canAttack(run, c.x, c.y))) return hint(same(c, show.hero) ? 'Себя бить незачем' : Texts.REASONS.not_adjacent);
+    if (dist(c, show.hero) !== 1 && !(foeAt(c) && Combat.canAttack(run, c.x, c.y)) && !Combat.canProbe(run, c.x, c.y)) return hint(same(c, show.hero) ? 'Себя бить незачем' : Texts.REASONS.not_adjacent);
     setAiming(false);
     return perform({ type: 'attack', x: c.x, y: c.y });
   }
@@ -1447,7 +1451,7 @@
       hold = null;
       const foe = foeAt(cell);
       if (foe) { Platform.buzz('tap'); view.dirty = true; return foeCard(foe); }
-      if (dist(cell, show.hero) === 1) { effect(Fx.flash([cell], '#ffd27a', 260), true); Platform.buzz('hit'); }
+      if (dist(cell, show.hero) === 1 || Combat.canProbe(run, cell.x, cell.y)) { effect(Fx.flash([cell], '#ffd27a', 260), true); Platform.buzz('hit'); }
       strikeAt(cell);
     }, HOLD_MS);
   });

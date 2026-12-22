@@ -3,7 +3,9 @@
  * Браузер: глобал Combat (подключать после content, mapgen, story, rules, items, ai). Node: require('./combat.js').
  *
  * Ещё наружу: visible(state) — видимые клетки; canAttack(state, x, y) — достанет ли удар или выстрел до врага
- * (замаскированный мимик врагом не считается); score(state) → { gold, floors, foes, ending, total };
+ * (замаскированный мимик врагом не считается); canProbe(state, x, y) — можно ли издали проверить ударом клетку, где стоит
+ * сундук, дверь или шкаф: для мимика и настоящего предмета ответ одинаков; adopt(state) — сохранение под нынешние числа вещей;
+ * score(state) → { gold, floors, foes, ending, total };
  * heroStats(state) → { str, dex, con, proficiency, ac, hit, damage: [n, граней, прибавка], range, attacks } для экрана героя.
  *
  * ДЕЙСТВИЯ { type, ... } — координаты клетки этажа, соседство по четырём сторонам:
@@ -11,8 +13,10 @@
  *                       в сдающегося Гаррика — принять сделку; в яму — только с confirm: true
  *   attack {x,y}        удар по любой соседней клетке (существо, труп — сжечь, нора — завалить, рычаг — потянуть,
  *                       дверь — выбить, колонна — обрушить, ящик, урна и бочка — разбить);
- *                       лук и копьё достают врага дальше, см. canAttack
- *   push {x,y}          толкнуть существо, ящик или бочку с маслом. Потом в том же ходу — один шаг (hero.freeStep):
+ *                       лук и копьё достают врага дальше, см. canAttack. Издали бьют и по сундуку, двери, шкафу (canProbe):
+ *                       мимик раскрывается с критом, обычный предмет цел, а ход потрачен (message arrow_wasted)
+ *   push {x,y}          толкнуть существо, ящик или бочку с маслом. Удалось (враг проиграл состязание, ящик или бочка
+ *                       сдвинулись или разбились) — в том же ходу один шаг (hero.freeStep):
  *                       принимаются только move на клетку, куда можно встать (яма — с confirm), и wait — остаться;
  *                       прочее — invalid, reason step_only. Враги ходят после шага. Шага нет, если некуда или держат
  *   choose {index, mode} ответ на state.choices[0]; для вещи mode: equip | upgrade | gold (см. Items.modes).
@@ -46,7 +50,7 @@
  *             path — пройденные клетки без начальной (пусто — разбилась на месте), to — последняя из них или from;
  *             hit: enemy|wall|object|fire|pit|none; target — номер врага, тип предмета или null.
  *             После hit pit и none события break нет: упала в яму или встала целой перед NPC
- *   free_step { }                                после толчка можно сделать шаг
+ *   free_step { }                                после удачного толчка можно сделать шаг
  *   shift     { what: crate, from, to, fell }    ящик сдвинут; fell — упал в яму и исчез
  *   collide   { who, into: wall|object|enemy, x, y, target }  толкнули в преграду x,y; target — номер врага, тип предмета
  *             или null. Дальше обычные damage, break, fire; в клетку разбитого ящика, урны, бочки — move how: pushed
@@ -83,6 +87,7 @@
  *   levelup   { level, hp, maxHp }                rest { type: short|long }
  *   item      { item: medicine }                  story { id: sick|secret_boss }
  *   message   { id, ... }                         прочее: surge, nothing_found { x, y, what }, attack_empty, immune,
+ *             arrow_wasted { x, y, what } — удар издали пришёлся в обычный сундук, дверь или шкаф,
  *             shove_blocked { who | what }, held, no_target, deal_expired, boss_dead, luck { tier } — удача выросла,
  *             lucky { left } — переброс, pinned { who } — шаг пропущен, resisted { cause } — амулет снял весь урон
  *   end       { result: win|lose, ending: left|sick|cured|null, cause, score } */
@@ -613,7 +618,14 @@
       return { ...this.main('shoot'), adv: crowded ? -1 : 0 };
     }
     /* Враг, которого можно задеть сверх цели. */
-    fair(e) { return e.hp > 0 && !e.disguised && e.mode !== 'deal' && this.tiles[cell(e)] !== WALL; }
+    fair(e) { return e.hp > 0 && !e.disguised && e.mode !== 'deal' && !this.walled(e); }
+    /* Скрыт в стене (призрак). Мимик-дверь тоже стоит в клетке стены, но он снаружи. */
+    walled(e) { return this.tiles[cell(e)] === WALL && e.type !== 'mimic'; }
+    /* Похоже на то, чем притворяется мимик: замаскированный мимик или настоящий предмет. */
+    suspect(c) {
+      const b = this.who[c];
+      return b ? !!b.disguised : !!this.obj[c] && Content.DISGUISES.includes(this.obj[c].type);
+    }
 
     /* Один удар или выстрел: бросок, урон, свойства оружия. true — попал. */
     swing(e, p) {
@@ -691,12 +703,12 @@
       const e = this.who[c];
       if (!e || e.disguised) return 'no_target'; // мимика ничем не выдаём
       if (!e.id) return e.type === 'npc' ? 'npc' : 'dragon';
-      return this.tiles[c] === WALL ? 'no_sight' : null;
+      return this.walled(e) ? 'no_sight' : null;
     }
 
     // ----- толчки -----
 
-    /* Герой толкает врага от себя: сдвиг, падение или столкновение. */
+    /* Герой толкает врага от себя: сдвиг, падение или столкновение. false — враг устоял. */
     shove(e) {
       const { hero } = this.s;
       const [dx, dy] = [Math.sign(e.x - hero.x), Math.sign(e.y - hero.y)];
@@ -704,9 +716,10 @@
       const ok = this.contest('hero', e.id, strOf(hero) + bonusOf(hero.level) + this.gear.push, statsOf(e).str);
       this.emit({ kind: 'push', who: 'hero', target: e.id, to: xy(to), success: ok });
       e.hurt = true;
-      if (!ok) return;
-      if (!this.canShove(to)) return this.collide(e, to, 'hero');
-      this.shoved(e, to);
+      if (!ok) return false;
+      if (this.canShove(to)) this.shoved(e, to);
+      else this.collide(e, to, 'hero');
+      return true;
     }
     /* Враг действительно сдвинулся. */
     shoved(e, to) {
@@ -790,7 +803,7 @@
       if (lit) this.scorch(c, R.FIRE.turns);
       for (const n of cells) if (lit || this.fire[n]) this.igniteOil(n);
     }
-    /* Бочка катится до первой преграды. */
+    /* Бочка катится до первой преграды. true — сдвинулась или разбилась. */
     rollBarrel(o, dx, dy) {
       const from = xy(o);
       const path = [];
@@ -822,7 +835,7 @@
       }
       this.emit({ kind: 'roll', what: 'oil_barrel', from, to: xy(at), path: path.map(xy), hit, target });
       for (const p of path) this.openDoor(cell(p), 'hero', 'open');
-      if (hit === 'pit') return;
+      if (hit === 'pit') return true;
       if (hit === 'none') { // встала целой; на вещи и ловушки не встаёт
         const spot = [from, ...path].reverse().find((p) => !this.obj[cell(p)] || OBJECTS[this.obj[cell(p)].type].decor) || from;
         this.clearDecor(cell(spot));
@@ -830,16 +843,17 @@
         o.y = spot.y;
         this.s.map.objects.push(o);
         this.obj[cell(o)] = o;
-        return;
+        return dist(o, from) > 0;
       }
       if (hit === 'enemy') {
         const under = this.tiles[cell(struck)] === FLOOR ? xy(struck) : at;
         this.hurtEnemy(struck, this.dice('damage', 'barrel', struck.id, R.PUSH.barrel), 'barrel', 'hero');
         if (!this.s.over) this.spill(o, under);
-        return;
+        return true;
       }
       if (struck) this.smashObject(struck);
       this.spill(o, at, hit === 'fire');
+      return true;
     }
     clearDecor(c) {
       const o = this.obj[c];
@@ -852,7 +866,10 @@
       const { exit } = this.s.map;
       const q = this.obj[c];
       const free = this.dropAt(c) || (this.tiles[c] === FLOOR && (!q || OBJECTS[q.type].decor) && !(exit && dist(exit, to) === 0));
-      if (this.who[c] || !free) return this.emit({ kind: 'message', id: 'shove_blocked', what: o.type });
+      if (this.who[c] || !free) {
+        this.emit({ kind: 'message', id: 'shove_blocked', what: o.type });
+        return false;
+      }
       const fell = this.dropAt(c);
       if (fell) this.removeObject(o);
       else {
@@ -864,6 +881,7 @@
       }
       this.fov = null;
       this.emit({ kind: 'shift', what: o.type, from, to, fell });
+      return true;
     }
 
     // ----- тайник -----
@@ -1379,6 +1397,20 @@
     return true;
   }
 
+  /* Удар издали по сундуку, двери или шкафу: мимик это или нет, станет видно только теперь. */
+  function probe(w, a) {
+    const c = cell(a);
+    if (w.who[c]) {
+      w.assault(w.who[c]);
+      return true;
+    }
+    const { hero } = w.s;
+    w.emit({ kind: 'attack', who: 'hero', target: null, style: hero.kind === 'bow' ? 'shoot' : 'melee', from: xy(hero), to: xy(a) });
+    w.emit({ kind: 'message', id: 'arrow_wasted', ...xy(a), what: w.obj[c].type });
+    w.fought = true; // шумит как бой
+    return true;
+  }
+
   function bite(w, e) {
     w.reveal(e, false);
     w.strike(e, { hold: true });
@@ -1452,6 +1484,7 @@
       if (!adjacent(w, a)) {
         const why = Number.isInteger(a.x) && Number.isInteger(a.y) && M.inside(a.x, a.y) && dist(a, w.s.hero) > 0
           ? w.outOfReach(a) : 'not_adjacent';
+        if (why === 'no_target' && w.suspect(cell(a))) return probe(w, a);
         if (why) return refuse(w, why, a);
         w.assault(w.who[cell(a)]);
         return true;
@@ -1507,24 +1540,17 @@
       const e = w.who[cell(a)];
       if (e && !e.id) return refuse(w, e.type === 'npc' ? 'npc' : 'dragon', a);
       w.fought = true;
+      let ok = false; // шаг даёт только удавшийся толчок
       if (!e) {
         const o = w.obj[cell(a)];
         const [dx, dy] = [a.x - hero.x, a.y - hero.y];
-        if (o && o.type === 'oil_barrel') w.rollBarrel(o, dx, dy);
-        else if (o && o.type === 'crate') w.shiftCrate(o, dx, dy);
-        else {
-          w.emit({ kind: 'message', id: 'no_target' });
-          return true;
-        }
-        return STEP_LEFT;
-      }
-      if (e.disguised) { bite(w, e); return STEP_LEFT; }
-      if (HEAVY.has(e.type)) {
-        w.emit({ kind: 'message', id: 'shove_blocked', who: e.id });
-        return STEP_LEFT;
-      }
-      w.shove(e);
-      return STEP_LEFT;
+        if (o && o.type === 'oil_barrel') ok = w.rollBarrel(o, dx, dy);
+        else if (o && o.type === 'crate') ok = w.shiftCrate(o, dx, dy);
+        else w.emit({ kind: 'message', id: 'no_target' });
+      } else if (e.disguised) bite(w, e);
+      else if (HEAVY.has(e.type)) w.emit({ kind: 'message', id: 'shove_blocked', who: e.id });
+      else ok = w.shove(e);
+      return ok ? STEP_LEFT : true;
     },
 
     /* Ответ на выбор: хода не тратит. */
@@ -1653,6 +1679,22 @@
     return dist(e, state.hero) === 1 || new World(state).outOfReach(e) === null;
   }
 
+  function canProbe(state, x, y) {
+    if (state.over || state.choices.length || state.hero.freeStep || !M.inside(x, y) || dist({ x, y }, state.hero) < 2) return false;
+    const w = new World(state);
+    return w.suspect(cell({ x, y })) && w.outOfReach({ x, y }) === 'no_target';
+  }
+
+  /* Сохранённый забег: числа вещей с тех пор могли измениться, поэтому защита и здоровье считаются заново. */
+  function adopt(state) {
+    const { hero } = state;
+    const g = Items.stats(hero);
+    const perLevel = R.HERO.hpPerLevel + R.HERO.con;
+    const maxHp = R.HERO.baseHp + R.HERO.con + (hero.level - 1) * perLevel + (has(hero, 'tough') ? hero.level * R.FEATS.tough.hp : 0) + g.hp;
+    const hp = Math.min(maxHp, hero.hp + Math.max(0, maxHp - hero.maxHp));
+    return { ...state, hero: { ...hero, ac: g.ac, maxHp, hp } };
+  }
+
   function score(state) {
     const { hero, floor, foes, over } = state;
     const S = R.SCORE;
@@ -1672,5 +1714,5 @@
     };
   }
 
-  return { createRun, act, visible, canAttack, score, heroStats, armorOf, dist, DIRS };
+  return { createRun, act, visible, canAttack, canProbe, adopt, score, heroStats, armorOf, dist, DIRS };
 });

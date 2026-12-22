@@ -52,6 +52,7 @@
       enemies.every((e) => root.Rules.ENEMIES[e.type] && Number.isFinite(e.hp)) &&
       map.objects.every((o) => root.Content.OBJECTS[o.type]) && Array.isArray(map.walls) && Array.isArray(map.rooms);
     if (!ok) return null;
+    data.state = root.Combat.adopt(state);
     root.Combat.visible(state);
     root.Combat.act(state, { type: 'wait' }); // пробный ход: состояние не меняется, но негодное упадёт здесь
     return data;
