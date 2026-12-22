@@ -1,0 +1,909 @@
+/* Отрисовка этажа на canvas. Глобал: MapRender.
+ * Текстуры берутся из assets/textures/<имя>.png; пока файла нет — пиксельная замена 16x16.
+ *
+ * Состояние вида: { map, hero, explored, visible, opened, reveal, opaque(x, y), target? } и необязательное для игры:
+ *   beings   существа вместо map.enemies/boss/npc/dragon; corpses — тела; lights — [{ x, y, radius, power }]
+ *   paintGround(g, box), paintOver(g, box) — свои рисунки под фигурами и поверх света; box = { s, ox, oy, px }
+ * У существа и героя могут быть поля анимации: dx, dy (сдвиг в клетках), alpha, grow, tilt, flash (цвет). */
+(function (root) {
+  'use strict';
+
+  const { W, H, WALL, FLOOR, CHASM, idx, inside, hashString, computeFov } = root.MapGen;
+  const { OBJECTS, WALLS, ENEMIES, MARKERS, LOOKS } = root.Content;
+  const PX = 16;         // сторона процедурного спрайта
+  const SUB = 4;         // ячеек карты света на клетку
+  const VIEW_RADIUS = 9;
+  const TEXTURES = ['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
+    ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
+    ...Object.keys(LOOKS), ...Object.keys(ENEMIES).filter((id) => id !== 'mimic')]; // у мимика облик по disguise
+  const BACKGROUND = '#08070a';
+
+  // ---------- процедурные спрайты ----------
+
+  /* Рисование прямоугольниками по сетке 16x16; тёмный контур добавляется сам. */
+  function makeSprite(draw, { outline = true, alpha = 1 } = {}) {
+    const grid = new Array(PX * PX).fill(null);
+    const r = (x, y, w, h, color) => {
+      for (let j = y; j < y + h; j++) {
+        for (let i = x; i < x + w; i++) {
+          if (i >= 0 && j >= 0 && i < PX && j < PX) grid[j * PX + i] = color;
+        }
+      }
+    };
+    draw(r);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = PX;
+    const g = canvas.getContext('2d');
+    for (let y = 0; y < PX; y++) {
+      for (let x = 0; x < PX; x++) {
+        let color = grid[y * PX + x];
+        g.globalAlpha = alpha;
+        if (!color && outline) {
+          const near = (i, j) => i >= 0 && j >= 0 && i < PX && j < PX && grid[j * PX + i];
+          if (near(x - 1, y) || near(x + 1, y) || near(x, y - 1) || near(x, y + 1)) {
+            color = '#0d0a0d';
+            g.globalAlpha = 0.9;
+          }
+        }
+        if (!color) continue;
+        g.fillStyle = color;
+        g.fillRect(x, y, 1, 1);
+      }
+    }
+    return canvas;
+  }
+
+  const noise = (x, y, k) => (hashString(x + ',' + y + ',' + k) % 1000) / 1000;
+
+  function floorTile(variant) {
+    return (r) => {
+      r(0, 0, 16, 16, '#4b474c');
+      const slabs = [
+        [[0, 0, 9, 7], [10, 0, 6, 7], [0, 8, 5, 8], [6, 8, 10, 8]],
+        [[0, 0, 5, 8], [6, 0, 10, 8], [0, 9, 10, 7], [11, 9, 5, 7]],
+        [[0, 0, 16, 7], [0, 8, 7, 8], [8, 8, 8, 8]],
+      ][variant];
+      r(0, 0, 16, 16, '#343138');
+      slabs.forEach(([x, y, w, h], i) => {
+        const base = ['#514d53', '#4b474e', '#555055', '#4e4a50'][(i + variant) % 4];
+        r(x, y, w, h, base);
+        r(x, y, w, 1, '#5f5a5f');
+        r(x, y + h - 1, w, 1, '#423e45');
+      });
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const n = noise(x, y, variant);
+          if (n < 0.035) r(x, y, 1, 1, '#3c3940');
+          else if (n > 0.975) r(x, y, 1, 1, '#66605f');
+        }
+      }
+      if (variant === 2) { // трещина
+        [[3, 2], [4, 3], [5, 3], [6, 4], [6, 5], [10, 10], [11, 11], [11, 12], [12, 13]]
+          .forEach(([x, y]) => r(x, y, 1, 1, '#2b282f'));
+      }
+    };
+  }
+
+  const bricks = (r) => {
+    r(0, 0, 16, 16, '#1f1a20');
+    for (let row = 0; row < 4; row++) {
+      const shift = row % 2 ? -4 : 0;
+      for (let k = 0; k < 3; k++) {
+        const x = k * 8 + shift;
+        const y = row * 4;
+        r(x, y, 7, 3, ['#6a5f5f', '#625757', '#706462'][(k * 2 + row) % 3]);
+        r(x, y, 7, 1, '#81736d');
+      }
+    }
+    r(0, 14, 16, 2, '#2b242a');
+    r(0, 0, 16, 1, '#8d7e76');
+  };
+
+  const wallTop = (r) => {
+    r(0, 0, 16, 16, '#29252d');
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const n = noise(x, y, 'top');
+        if (n < 0.07) r(x, y, 1, 1, '#221e26');
+        else if (n > 0.95) r(x, y, 1, 1, '#332e37');
+      }
+    }
+  };
+
+  const humanoid = (r, c) => { // общий силуэт: голова, торс, ноги
+    r(6, 2, 4, 4, c.head);
+    r(5, 6, 6, 5, c.body);
+    r(5, 11, 2, 3, c.legs);
+    r(9, 11, 2, 3, c.legs);
+  };
+
+  const dragon = (r, light, dark) => {
+    r(7, 2, 6, 5, light);
+    r(8, 0, 1, 2, '#ffe0b0');
+    r(11, 0, 1, 2, '#ffe0b0');
+    r(12, 5, 2, 2, light);
+    r(4, 7, 8, 6, light);
+    r(7, 8, 4, 5, '#ffe0d4');
+    r(2, 4, 4, 4, dark);
+    r(1, 11, 4, 2, light);
+    r(0, 9, 2, 3, dark);
+    r(5, 13, 2, 2, dark);
+    r(9, 13, 2, 2, dark);
+  };
+
+  const flame = (r, x, y, s) => {
+    r(x - s, y, s * 2 + 2, 3, '#e0561c');
+    r(x - s + 1, y - 2, s * 2, 4, '#f58a24');
+    r(x, y - 4, 2, 5, '#ffb53d');
+    r(x, y, 2, 3, '#fff0a8');
+  };
+
+  /* Клетка пропасти 64x64: каменный край, обрыв под дальним краем и темнота.
+   * open(dx, dy) — есть ли пропасть в соседней клетке; x, y задают рисунок камней. */
+  function chasmTile(open, x, y) {
+    const N = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = N;
+    const g = canvas.getContext('2d');
+    const image = g.createImageData(N, N);
+    const shade = (hex, k) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) * k);
+    const VOID = shade('#050407', 1);
+    const far = 999;
+    const top = !open(0, -1) ? 0 : !open(0, -2) ? N : far; // обрыв виден и на второй клетке вниз
+    // Камни кладки: длина 11-16, неровный внутренний край; along — координата вдоль края.
+    const stone = (along, side) => {
+      let n = Math.floor(along / 13);
+      const shift = Math.floor(noise(n, side, 'joint') * 5);
+      const start = n * 13 + shift;
+      if (along < start) n--;
+      return { n, joint: along === start, width: 7 + Math.floor(noise(n, side, 'width') * 4), tone: 0.82 + noise(n, side, 'tone') * 0.3 };
+    };
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const wx = x * N + i;
+        const wy = y * N + j;
+        const edges = [];
+        if (!open(0, -1)) edges.push([j, stone(wx, y * 4), 'top']);
+        if (!open(0, 1)) edges.push([N - 1 - j, stone(wx, y * 4 + 1), 'bottom']);
+        if (!open(-1, 0)) edges.push([i, stone(wy, x * 4 + 1002), 'left']);
+        if (!open(1, 0)) edges.push([N - 1 - i, stone(wy, x * 4 + 1003), 'right']);
+        for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { // внутренний угол
+          if (open(dx, dy) || !open(dx, 0) || !open(0, dy)) continue;
+          edges.push([Math.max(dx < 0 ? i : N - 1 - i, dy < 0 ? j : N - 1 - j), stone(wx, 7), dy < 0 ? 'top' : 'bottom']);
+        }
+        const grain = noise(wx >> 1, wy >> 1, 'rock');
+        const rim = edges.filter(([d, s]) => d < s.width).sort((a, b) => a[0] - b[0])[0];
+        let color = VOID;
+        if (rim) {
+          const [d, s, side] = rim;
+          if (s.joint || d === s.width - 1) color = shade('#1b171c', 1);
+          else color = shade(d < 2 ? '#a29387' : side === 'bottom' && d > s.width - 4 ? '#8d7f76' : '#766b66', s.tone * (0.88 + grain * 0.24));
+        } else {
+          let light = 0;
+          if (top !== far) { // слоистый обрыв, уходящий в темноту
+            const depth = top + j;
+            const crack = noise(wx >> 3, (depth + (wx >> 3) * 5) >> 4, 'crack');
+            const ledge = (depth + Math.floor(noise(wx >> 3, 0, 'ledge') * 9)) % 15 === 0;
+            light = Math.max(0, 1 - depth / 84) ** 1.7 * (0.7 + crack * 0.45) * (ledge ? 0.45 : 1);
+          }
+          for (const [d, , side] of edges) if (side === 'left' || side === 'right') light = Math.max(light, (1 - d / 26) * 0.5);
+          light = Math.round(light * (0.85 + grain * 0.3) * 9) / 9;
+          if (light > 0) color = shade('#6d5f5d', light).map((v, k) => Math.max(v, VOID[k]));
+        }
+        const q = (j * N + i) * 4;
+        for (let k = 0; k < 3; k++) image.data[q + k] = color[k];
+        image.data[q + 3] = 255;
+      }
+    }
+    g.putImageData(image, 0, 0);
+    return canvas;
+  }
+
+  const teeth = (r, x, y, w) => { // пасть мимика: тёмный провал, зубы сверху и снизу
+    r(x, y, w, 4, '#3a0d12');
+    for (let i = 0; i < w; i += 2) { r(x + i, y, 1, 1, '#f2ead2'); r(x + i, y + 3, 1, 1, '#f2ead2'); }
+    r(x + (w >> 1) - 1, y + 2, 3, 3, '#c8434f');
+  };
+  const eyes = (r, x, y, gap) => { for (const i of [x, x + gap]) { r(i, y, 2, 2, '#ffd23f'); r(i + 1, y, 1, 2, '#7a1010'); } };
+
+  const PROCEDURAL = {
+    mimic_chest: [(r) => { r(2, 2, 12, 5, '#9a5e2c'); r(3, 1, 10, 1, '#b5753a'); r(2, 10, 12, 4, '#7a4620'); r(3, 2, 1, 12, '#c79a45'); r(12, 2, 1, 12, '#c79a45'); teeth(r, 3, 7, 10); eyes(r, 5, 3, 4); }],
+    mimic_door: [(r) => { r(1, 1, 14, 14, '#4a3f3c'); r(3, 2, 10, 13, '#7b4a26'); r(3, 2, 3, 13, '#8c5730'); r(3, 13, 10, 1, '#8f8a86'); teeth(r, 3, 8, 10); eyes(r, 5, 4, 4); }],
+    mimic_bookshelf: [(r) => { r(2, 1, 12, 14, '#5c3a20'); r(3, 2, 10, 4, '#1c130f'); r(3, 12, 10, 2, '#1c130f'); ['#a5432f', '#4a7a5a', '#c79a45', '#4f6796', '#8c4a78'].forEach((c, i) => r(3 + i * 2, 12, 1, 2, c)); teeth(r, 3, 7, 10); eyes(r, 5, 3, 4); }],
+    corpse: [(r) => { r(2, 9, 12, 4, '#5a1418'); r(4, 12, 9, 2, '#45100f'); r(3, 8, 3, 3, '#c9b79c'); r(6, 8, 5, 3, '#6a5a4c'); r(11, 9, 3, 1, '#c9b79c'); r(11, 11, 3, 1, '#a99a82'); r(7, 11, 3, 1, '#c9b79c'); }],
+    floor_1: [floorTile(0), { outline: false }],
+    floor_2: [floorTile(1), { outline: false }],
+    floor_3: [floorTile(2), { outline: false }],
+    wall_front: [bricks, { outline: false }],
+    wall_top: [wallTop, { outline: false }],
+    wall_front_2: [(r) => { bricks(r); r(8, 8, 7, 3, '#241d23'); r(9, 10, 5, 1, '#3a3036'); }, { outline: false }],
+    wall_front_3: [(r) => { bricks(r); [[4, 2], [5, 3], [5, 4], [6, 5], [6, 6], [7, 7]].forEach(([x, y]) => r(x, y, 1, 1, '#1f1a20')); r(11, 9, 3, 2, '#4d5a3c'); }, { outline: false }],
+    wall_torch: [(r) => { r(7, 8, 2, 6, '#7a4a26'); r(6, 10, 4, 1, '#8f8a86'); r(6, 5, 4, 3, '#f58a24'); r(7, 2, 2, 5, '#ffcf5a'); }],
+    wall_chains: [(r) => { for (const x of [4, 10]) { for (let y = 1; y < 11; y += 2) r(x, y, 1, 1, '#a9a3a0'), r(x + 1, y + 1, 1, 1, '#85807e'); r(x - 1, 11, 4, 1, '#a9a3a0'); r(x - 1, 12, 1, 2, '#a9a3a0'); r(x + 2, 12, 1, 2, '#a9a3a0'); } }],
+    wall_banner: [(r) => { r(2, 1, 12, 1, '#8a8480'); r(4, 2, 8, 10, '#9a2f2c'); r(4, 12, 2, 2, '#9a2f2c'); r(10, 12, 2, 2, '#9a2f2c'); r(7, 4, 2, 5, '#d8a848'); }],
+    wall_grate: [(r) => { r(3, 3, 10, 10, '#08070a'); r(3, 3, 10, 1, '#8b7a6e'); r(3, 12, 10, 1, '#8b7a6e'); for (const x of [3, 6, 9, 12]) r(x, 3, 1, 10, '#8b7a6e'); }],
+    wall_roots: [(r) => { r(4, 1, 8, 2, '#6b5236'); [[4, 9], [6, 6], [8, 11], [10, 7], [11, 4]].forEach(([x, h]) => r(x, 2, 1, h, '#7d6242')); }],
+    altar: [(r) => { r(1, 6, 14, 3, '#9a918c'); r(2, 9, 12, 5, '#6d6562'); r(3, 3, 1, 3, '#efe3c0'); r(12, 3, 1, 3, '#efe3c0'); r(3, 2, 1, 1, '#ffb53d'); r(12, 2, 1, 1, '#ffb53d'); r(6, 5, 4, 1, '#a4502c'); }],
+    column: [(r) => { r(3, 1, 10, 3, '#9d9591'); r(5, 4, 6, 8, '#847c79'); r(6, 4, 1, 8, '#aaa29d'); r(3, 12, 10, 3, '#746c6a'); }],
+    column_broken: [(r) => { r(5, 5, 5, 7, '#847c79'); r(6, 4, 2, 2, '#aaa29d'); r(3, 12, 10, 2, '#746c6a'); r(11, 9, 4, 3, '#8d8581'); }],
+    bookshelf: [(r) => { r(2, 1, 12, 14, '#5c3a20'); for (const y of [2, 6, 10]) { r(3, y, 10, 3, '#1c130f'); ['#a5432f', '#4a7a5a', '#c79a45', '#4f6796', '#8c4a78'].forEach((c, i) => r(3 + i * 2, y, 1, 3, c)); } }],
+    cage: [(r) => { r(2, 2, 12, 1, '#8b7a6e'); r(2, 13, 12, 1, '#8b7a6e'); for (const x of [2, 5, 8, 11, 13]) r(x, 2, 1, 12, '#8b7a6e'); }],
+    chest_open: [(r) => { r(2, 2, 12, 4, '#7a4620'); r(3, 3, 10, 3, '#2a1a10'); r(2, 7, 12, 7, '#8a5227'); r(3, 7, 10, 2, '#1a100a'); r(7, 9, 2, 2, '#c79a45'); }],
+    door_open: [(r) => { r(1, 1, 14, 3, '#7d746f'); r(1, 1, 2, 14, '#7d746f'); r(13, 1, 2, 14, '#7d746f'); r(3, 4, 2, 11, '#7b4a26'); }],
+    oil_puddle: [(r) => { r(3, 6, 10, 5, '#14121a'); r(5, 5, 7, 7, '#14121a'); r(2, 8, 12, 2, '#14121a'); r(5, 7, 3, 1, '#4a4658'); }],
+    spike_trap: [(r) => { r(2, 2, 12, 12, '#4f4c52'); for (const x of [4, 7, 10]) for (const y of [4, 7, 10]) { r(x, y, 2, 2, '#1c1a1f'); r(x, y - 1, 1, 2, '#d5d2d0'); } }],
+    crate: [(r) => { r(2, 2, 12, 12, '#8a5a30'); r(3, 3, 10, 10, '#a06c3b'); r(2, 7, 12, 1, '#6a4322'); for (let i = 0; i < 9; i++) r(3 + i, 3 + i, 2, 1, '#6a4322'); }],
+    urn: [(r) => { r(6, 2, 4, 1, '#b5724d'); r(7, 3, 2, 2, '#8d5438'); r(4, 5, 8, 6, '#a4643f'); r(5, 11, 6, 3, '#8d5438'); r(5, 6, 1, 4, '#c98a62'); }],
+    table: [(r) => { r(1, 5, 14, 5, '#8a5a30'); r(1, 5, 14, 1, '#a9743f'); r(2, 10, 2, 4, '#5c3a20'); r(12, 10, 2, 4, '#5c3a20'); r(5, 4, 2, 2, '#d8ccb0'); }],
+    bones: [(r) => { r(4, 5, 5, 4, '#d8ccb0'); r(5, 7, 1, 1, '#17131a'); r(7, 7, 1, 1, '#17131a'); r(3, 11, 9, 1, '#c2b598'); r(9, 9, 5, 1, '#c2b598'); }],
+    rubble: [(r) => { r(4, 8, 4, 3, '#7d7572'); r(8, 9, 5, 3, '#6b6462'); r(6, 6, 3, 2, '#8d8581'); r(3, 11, 2, 2, '#6b6462'); }],
+    cobweb: [(r) => { for (let i = 0; i < 12; i++) { r(i, 0, 1, 1, '#b9b4b2'); r(0, i, 1, 1, '#b9b4b2'); if (i < 9) r(i, i, 1, 1, '#8f8a88'); if (i < 7) r(i, 6 - i, 1, 1, '#8f8a88'); if (i < 11) r(i, 10 - i, 1, 1, '#8f8a88'); } }, { outline: false, alpha: 0.7 }],
+    mushrooms: [(r) => { r(3, 7, 6, 3, '#7fb5ae'); r(5, 10, 2, 4, '#d8ccb0'); r(9, 9, 5, 2, '#5f958f'); r(11, 11, 1, 3, '#d8ccb0'); r(4, 7, 2, 1, '#b9e2da'); }],
+    medicine: [(r) => { r(6, 1, 4, 2, '#8a5a30'); r(7, 3, 2, 3, '#cfe3ea'); r(4, 6, 8, 8, '#cfe3ea'); r(5, 8, 6, 5, '#f0629a'); r(7, 8, 2, 5, '#fff'); r(5, 10, 6, 1, '#fff'); }],
+    dragon_sick: [(r) => { dragon(r, '#c58a9c', '#a26c80'); r(9, 4, 2, 1, '#2a1a22'); r(12, 1, 1, 2, '#8fc6e8'); }],
+    dragon: [(r) => { dragon(r, '#f58fb6', '#d9628f'); r(9, 3, 1, 2, '#2a1a22'); r(11, 3, 1, 2, '#2a1a22'); }],
+    microbe: [(r) => { r(4, 4, 8, 8, '#7fc23a'); r(3, 5, 10, 6, '#7fc23a'); for (const [x, y] of [[7, 1], [7, 13], [1, 7], [13, 7], [3, 3], [12, 3], [3, 12], [12, 12]]) r(x, y, 2, 2, '#4f8a22'); r(5, 6, 2, 2, '#fff'); r(9, 6, 2, 2, '#fff'); r(6, 7, 1, 1, '#a01c1c'); r(9, 7, 1, 1, '#a01c1c'); r(5, 10, 6, 1, '#274a10'); }],
+    pit: [(r) => {
+      r(0, 0, 16, 16, '#3a3439');
+      r(1, 1, 14, 14, '#231d25');
+      r(2, 2, 12, 3, '#54484a');
+      r(2, 5, 12, 2, '#2f272d');
+      r(2, 7, 12, 7, '#050407');
+      r(4, 5, 1, 3, '#54484a');
+      r(10, 5, 2, 2, '#54484a');
+    }, { outline: false }],
+    door: [(r) => {
+      r(1, 1, 14, 14, '#4a3f3c');
+      r(3, 2, 10, 13, '#7b4a26');
+      r(3, 2, 3, 13, '#8c5730');
+      r(9, 2, 1, 13, '#5c351b');
+      r(6, 2, 1, 13, '#5c351b');
+      r(3, 4, 10, 1, '#8f8a86');
+      r(3, 11, 10, 1, '#8f8a86');
+      r(10, 7, 2, 2, '#e0b04c');
+    }],
+    chest: [(r) => {
+      r(2, 4, 12, 5, '#9a5e2c');
+      r(3, 3, 10, 1, '#b5753a');
+      r(2, 9, 12, 5, '#7a4620');
+      r(2, 8, 12, 1, '#3a2314');
+      r(3, 4, 1, 10, '#c79a45');
+      r(12, 4, 1, 10, '#c79a45');
+      r(7, 7, 2, 4, '#f0cd6a');
+      r(7, 9, 2, 1, '#3a2314');
+    }],
+    oil_barrel: [(r) => {
+      r(4, 2, 8, 12, '#6d4122');
+      r(3, 4, 10, 8, '#7d4c28');
+      r(5, 3, 2, 11, '#93602f');
+      r(3, 5, 10, 1, '#8a8a90');
+      r(3, 10, 10, 1, '#8a8a90');
+      r(5, 2, 6, 2, '#171319');
+      r(9, 4, 2, 5, '#171319');
+      r(9, 9, 1, 2, '#171319');
+    }],
+    brazier: [(r) => {
+      r(3, 8, 10, 2, '#74706f');
+      r(4, 10, 8, 1, '#55504f');
+      r(7, 11, 2, 2, '#55504f');
+      r(4, 13, 2, 2, '#55504f');
+      r(10, 13, 2, 2, '#55504f');
+      r(6, 12, 4, 1, '#55504f');
+      flame(r, 7, 5, 2);
+    }],
+    campfire: [(r) => {
+      r(2, 12, 12, 2, '#6b6464');
+      r(1, 10, 2, 3, '#827a78');
+      r(13, 10, 2, 3, '#827a78');
+      r(3, 10, 10, 2, '#5b321a');
+      r(5, 9, 6, 2, '#7c4723');
+      flame(r, 7, 7, 3);
+    }],
+    stairs_down: [(r) => {
+      r(1, 1, 14, 14, '#857b76');
+      r(3, 3, 10, 11, '#070609');
+      r(3, 3, 10, 2, '#6f6763');
+      r(3, 6, 9, 2, '#544d4c');
+      r(3, 9, 7, 2, '#3a3436');
+      r(3, 12, 5, 1, '#262125');
+    }],
+    burrow: [(r) => {
+      r(2, 6, 12, 8, '#5a4433');
+      r(4, 4, 8, 3, '#6d5440');
+      r(5, 7, 6, 7, '#060405');
+      r(4, 9, 8, 5, '#060405');
+      r(2, 13, 3, 1, '#d8ccb0');
+      r(12, 12, 2, 1, '#d8ccb0');
+    }],
+    hero: [(r) => {
+      humanoid(r, { head: '#c5cdd6', body: '#3f6fa8', legs: '#5a3d28' });
+      r(7, 4, 3, 1, '#20242c');
+      r(7, 1, 2, 1, '#d94c3a');
+      r(5, 9, 6, 1, '#8a5a30');
+      r(2, 6, 3, 5, '#b9853c');
+      r(3, 7, 1, 3, '#f0cd6a');
+      r(12, 3, 1, 7, '#eef3f7');
+      r(11, 9, 3, 1, '#b9853c');
+    }],
+    rats: [(r) => {
+      r(4, 8, 8, 4, '#7d6a5e');
+      r(5, 7, 5, 1, '#8f7b6d');
+      r(11, 7, 3, 4, '#8f7b6d');
+      r(11, 5, 1, 2, '#c98a86');
+      r(13, 8, 1, 1, '#ff4a3a');
+      r(14, 10, 1, 1, '#c98a86');
+      r(1, 11, 3, 1, '#c98a86');
+      r(5, 12, 1, 2, '#5b4b42');
+      r(10, 12, 1, 2, '#5b4b42');
+    }],
+    skeleton_archer: [(r) => {
+      r(5, 1, 5, 4, '#e6dfc8');
+      r(6, 3, 1, 1, '#17131a');
+      r(8, 3, 1, 1, '#17131a');
+      r(7, 5, 1, 6, '#e6dfc8');
+      r(5, 6, 5, 1, '#cfc6ab');
+      r(5, 8, 5, 1, '#cfc6ab');
+      r(5, 11, 1, 4, '#cfc6ab');
+      r(9, 11, 1, 4, '#cfc6ab');
+      r(6, 10, 3, 1, '#e6dfc8');
+      r(12, 2, 1, 2, '#a9672f');
+      r(13, 4, 1, 6, '#a9672f');
+      r(12, 10, 1, 2, '#a9672f');
+      r(9, 7, 4, 1, '#e8e8e8');
+    }],
+    slime: [(r) => {
+      r(5, 5, 6, 2, '#7ac74a');
+      r(3, 7, 10, 3, '#62ab3a');
+      r(2, 10, 12, 4, '#4e8f30');
+      r(5, 6, 2, 1, '#c8f59a');
+      r(5, 9, 2, 2, '#10200c');
+      r(9, 9, 2, 2, '#10200c');
+      r(6, 12, 5, 1, '#376c22');
+    }],
+    shieldbearer: [(r) => {
+      humanoid(r, { head: '#8b8f98', body: '#6b3434', legs: '#3c3539' });
+      r(7, 4, 2, 1, '#ff7a4a');
+      r(2, 5, 7, 9, '#6f7a88');
+      r(3, 6, 5, 7, '#8b97a6');
+      r(5, 6, 1, 7, '#c3a350');
+      r(3, 9, 5, 1, '#c3a350');
+      r(13, 1, 1, 13, '#8a5a30');
+      r(13, 1, 1, 2, '#e4e8ec');
+    }],
+    shaman: [(r) => {
+      r(5, 2, 6, 5, '#6a3f86');
+      r(6, 4, 4, 2, '#140c1a');
+      r(6, 4, 1, 1, '#7dffce');
+      r(9, 4, 1, 1, '#7dffce');
+      r(4, 7, 8, 4, '#7d4d9c');
+      r(3, 11, 10, 3, '#5a3473');
+      r(7, 8, 2, 4, '#d8b45a');
+      r(13, 4, 1, 10, '#8a5a30');
+      r(12, 1, 3, 3, '#4fe3b0');
+    }],
+    brute: [(r) => {
+      r(6, 1, 5, 4, '#a5714e');
+      r(7, 3, 1, 1, '#ffdf5a');
+      r(9, 3, 1, 1, '#ffdf5a');
+      r(2, 5, 12, 5, '#a5714e');
+      r(3, 5, 10, 1, '#c08a62');
+      r(2, 10, 2, 2, '#8a5a3c');
+      r(4, 9, 8, 3, '#5a3a28');
+      r(4, 12, 3, 3, '#8a5a3c');
+      r(9, 12, 3, 3, '#8a5a3c');
+      r(13, 3, 2, 10, '#6c4524');
+      r(13, 2, 3, 4, '#8a5a30');
+    }],
+    ghost: [(r) => {
+      r(5, 2, 6, 3, '#dff2ff');
+      r(4, 4, 8, 7, '#bfe0f5');
+      r(3, 7, 10, 3, '#bfe0f5');
+      r(4, 11, 2, 3, '#93bfdc');
+      r(7, 11, 2, 2, '#93bfdc');
+      r(10, 11, 2, 3, '#93bfdc');
+      r(5, 5, 2, 2, '#12202e');
+      r(9, 5, 2, 2, '#12202e');
+      r(7, 8, 2, 2, '#12202e');
+    }, { alpha: 0.82 }],
+    rat_mother: [(r) => {
+      r(2, 6, 10, 7, '#6d5750');
+      r(3, 5, 8, 1, '#84695f');
+      r(9, 3, 6, 6, '#84695f');
+      r(9, 1, 2, 2, '#d1908a');
+      r(13, 1, 2, 2, '#d1908a');
+      r(12, 5, 2, 1, '#ff3626');
+      r(14, 7, 2, 1, '#d1908a');
+      r(13, 9, 1, 2, '#f0ead8');
+      r(0, 11, 2, 1, '#d1908a');
+      r(0, 9, 1, 2, '#d1908a');
+      r(3, 13, 2, 2, '#4b3b36');
+      r(9, 13, 2, 2, '#4b3b36');
+      r(4, 11, 6, 1, '#c98a86');
+    }],
+    garrick: [(r) => {
+      humanoid(r, { head: '#5b606c', body: '#4a4f5c', legs: '#2f323b' });
+      r(3, 5, 10, 2, '#737987');
+      r(7, 4, 3, 1, '#ff9a2e');
+      r(5, 1, 1, 2, '#d8cfb8');
+      r(10, 1, 1, 2, '#d8cfb8');
+      r(3, 7, 2, 7, '#962c2c');
+      r(11, 7, 1, 6, '#962c2c');
+      r(14, 1, 1, 10, '#dfe6ec');
+      r(13, 1, 1, 10, '#aeb8c2');
+      r(12, 11, 4, 1, '#c79a45');
+    }],
+    boss: [(r) => {
+      r(5, 2, 6, 5, '#3b2430');
+      r(3, 0, 2, 4, '#d8ccb0');
+      r(11, 0, 2, 4, '#d8ccb0');
+      r(6, 4, 1, 1, '#ff4a2a');
+      r(9, 4, 1, 1, '#ff4a2a');
+      r(2, 6, 12, 6, '#542c38');
+      r(1, 7, 2, 6, '#70394a');
+      r(13, 7, 2, 6, '#70394a');
+      r(6, 7, 4, 4, '#c43d2a');
+      r(7, 8, 2, 2, '#ffb03a');
+      r(4, 12, 3, 3, '#3b2430');
+      r(9, 12, 3, 3, '#3b2430');
+    }],
+    npc: [(r) => {
+      r(6, 2, 4, 5, '#c79a74');
+      r(5, 1, 6, 3, '#4f7a5c');
+      r(5, 4, 1, 3, '#4f7a5c');
+      r(10, 4, 1, 3, '#4f7a5c');
+      r(4, 7, 8, 7, '#416a4e');
+      r(7, 7, 2, 7, '#5f9470');
+      r(5, 10, 6, 1, '#b9853c');
+      r(12, 8, 2, 3, '#ffd46a');
+    }],
+  };
+
+  function createSprites(onLoad) {
+    const sprites = {};
+    const loaded = {};
+    for (const name of TEXTURES) {
+      sprites[name] = makeSprite(...PROCEDURAL[name]);
+      const img = new Image();
+      img.onload = () => {
+        sprites[name] = img;
+        loaded[name] = true;
+        if (name === 'campfire') { sprites.campfire_out = coldFire(img); loaded.campfire_out = true; }
+        onLoad(name);
+      };
+      img.onerror = () => {}; // файла нет — остаётся замена
+      img.src = 'assets/textures/' + name + '.png';
+    }
+    sprites.campfire_out = coldFire(sprites.campfire);
+    sprites.chasm = chasmTile(() => false, 0, 0); // только для легенды
+    return { sprites, loaded };
+  }
+
+  /* Погашенный костёр: тот же круг камней, вместо пламени зола. */
+  function coldFire(img) {
+    const canvas = document.createElement('canvas');
+    const n = canvas.width = canvas.height = 64;
+    const g = canvas.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.drawImage(img, 0, 0, n, n);
+    g.clearRect(0, 0, n, 23);
+    g.fillStyle = '#6a6262'; // дальний край круга, который закрывало пламя
+    g.fillRect(24, 23, 17, 4);
+    g.fillStyle = '#17131a';
+    g.fillRect(23, 27, 19, 10);
+    g.fillStyle = '#3c3638';
+    for (const [x, y, w] of [[25, 31, 14], [27, 28, 9], [22, 34, 19], [30, 27, 4]]) g.fillRect(x, y, w, 2);
+    g.fillStyle = '#5a5353';
+    for (const [x, y] of [[27, 32], [35, 30], [31, 35], [38, 34]]) g.fillRect(x, y, 2, 1);
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = 'rgba(24,22,34,.42)';
+    g.fillRect(0, 0, n, n);
+    return canvas;
+  }
+
+  // ---------- вид ----------
+
+  /* Поправка размера: у рисунков разные поля, а крупные враги должны читаться крупными. */
+  const SCALE = {
+    boss: 1.8, rat_mother: 1.45, garrick: 1.35, brute: 1.35, npc: 1.2, hero: 1.2, rats: 1.2, skeleton_archer: 1.2,
+    slime: 1.15, shieldbearer: 1.2, shaman: 1.25, ghost: 1.2, bookshelf: 1.3, column: 1.3, column_broken: 1.1,
+    brazier: 1.25, campfire: 1.4, campfire_out: 1.4, chest: 1.15, altar: 1.2, urn: 1.05, table: 1.2, cage: 1.15,
+    stairs_down: 1.15, medicine: 1.1, dragon_sick: 1.4, dragon: 1.5, microbe: 1.5, spike_trap: 1.25, cobweb: 1.15, bones: 1.05,
+    mimic_chest: 1.25, mimic_door: 1.22, mimic_bookshelf: 1.35, corpse: 1.1,
+  };
+  /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
+  const FOOT = { rats: 0.78, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86 };
+  const FOOT_DEFAULT = 0.9;
+  const MARK = { hero: '#7fb4e8', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
+    medicine: '#f08bb0', dragon_sick: '#f08bb0', dragon: '#f08bb0', microbe: '#9bdc4a' };
+
+  function createView(canvas) {
+    const g = canvas.getContext('2d', { alpha: false });
+    const { sprites, loaded } = createSprites(() => { view.dirty = true; if (view.onTexture) view.onTexture(); });
+    const lightCanvas = document.createElement('canvas');
+    lightCanvas.width = W * SUB;
+    lightCanvas.height = H * SUB;
+    const lightCtx = lightCanvas.getContext('2d');
+    const lightImage = lightCtx.createImageData(W * SUB, H * SUB);
+    let glowLayers = [];
+    const tint = document.createElement('canvas'); // фигура, залитая цветом вспышки
+    tint.width = tint.height = 64;
+    const tintCtx = tint.getContext('2d');
+    tintCtx.imageSmoothingEnabled = false;
+
+    const view = {
+      sprites, loaded, dirty: true, onTexture: null,
+      cell: 32, x: W / 2, y: H / 2, // cell — пиксели экрана на клетку, x/y — клетка в центре
+      setState, updateLights, resize, screenToCell, zoomAt, fitCell, draw, origin: () => origin(),
+    };
+    let state = null; // { map, hero, explored, visible, opened, reveal }
+
+    const facades = new Map();
+    const chasms = new Map(); // готовые рисунки клеток пропасти
+    const rock = new Uint8Array(W * H); // толща скалы: не рисуется и не освещается
+    const touchesFloor = (x, y) => {
+      for (let j = -1; j <= 1; j++) {
+        for (let i = -1; i <= 1; i++) {
+          if (inside(x + i, y + j) && state.map.tiles[idx(x + i, y + j)] !== WALL) return true;
+        }
+      }
+      return false;
+    };
+    function setState(next) {
+      state = next;
+      facades.clear();
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rock[idx(x, y)] = touchesFloor(x, y) ? 0 : 1;
+      for (const w of state.map.walls) facades.set(idx(w.x, w.y), w);
+      chasms.clear();
+      state.map.tiles.forEach((t, c) => {
+        if (t !== CHASM) return;
+        const x = c % W;
+        const y = (c - x) / W;
+        const open = (dx, dy) => inside(x + dx, y + dy) && state.map.tiles[idx(x + dx, y + dy)] === CHASM;
+        chasms.set(c, chasmTile(open, x, y));
+      });
+      updateLights();
+    }
+
+    /* Свет каждого огня считается с учётом стен и закрытых дверей. */
+    function updateLights() {
+      const opaque = (x, y) => state.opaque(x, y);
+      glowLayers = [0, 1, 2].map(() => new Float32Array(W * H * SUB * SUB));
+      const add = (x, y, cy, light, n) => {
+        const fov = computeFov(x, y, Math.ceil(light.radius), opaque);
+        spread(glowLayers[n % 3], fov, x + 0.5, cy, light.radius, light.power);
+      };
+      state.map.objects.forEach((o, n) => {
+        if (OBJECTS[o.type]?.light && !o.used) add(o.x, o.y, o.y + 0.5, OBJECTS[o.type].light, n);
+      });
+      state.map.walls.forEach((w, n) => { // факел висит на фасаде, светит в клетку под собой
+        const light = w.overlay && WALLS.overlays[w.overlay].light;
+        if (light) add(w.x, w.y + 1, w.y + 1, light, n);
+      });
+      (state.lights || []).forEach((l, n) => add(l.x, l.y, l.y + 0.5, l, n));
+      view.dirty = true;
+    }
+
+    function spread(layer, fov, cx, cy, radius, power) {
+      for (let c = 0; c < fov.length; c++) {
+        if (!fov[c]) continue;
+        const x = c % W;
+        const y = (c - x) / W;
+        for (let j = 0; j < SUB; j++) {
+          for (let i = 0; i < SUB; i++) {
+            const d = Math.hypot(x + (i + 0.5) / SUB - cx, y + (j + 0.5) / SUB - cy) / radius;
+            if (d < 1) layer[(y * SUB + j) * W * SUB + x * SUB + i] += power * (1 - d) * (1 - d * 0.4);
+          }
+        }
+      }
+    }
+
+    function resize() {
+      const dpr = root.devicePixelRatio || 1;
+      const box = canvas.getBoundingClientRect();
+      canvas.width = Math.max(1, Math.round(box.width * dpr));
+      canvas.height = Math.max(1, Math.round(box.height * dpr));
+      view.dirty = true;
+    }
+
+    const origin = () => ({
+      s: Math.max(4, Math.round(view.cell)),
+      get ox() { return Math.round(canvas.width / 2 - view.x * this.s); },
+      get oy() { return Math.round(canvas.height / 2 - view.y * this.s); },
+    });
+
+    function screenToCell(px, py) {
+      const o = origin();
+      return { x: Math.floor((px - o.ox) / o.s), y: Math.floor((py - o.oy) / o.s) };
+    }
+
+    function zoomAt(px, py, factor) {
+      const before = view.cell;
+      const dpr = root.devicePixelRatio || 1;
+      view.cell = Math.min(96 * dpr, Math.max(Math.min(fitCell(), 12 * dpr), before * factor));
+      const k = 1 / before - 1 / view.cell;
+      view.x += (px - canvas.width / 2) * k;
+      view.y += (py - canvas.height / 2) * k;
+      view.dirty = true;
+    }
+
+    function fitCell() {
+      return Math.max(4, Math.floor(Math.min(canvas.width / W, canvas.height / H)));
+    }
+
+    function paintLight(time) {
+      const { map, hero, explored, visible, reveal } = state;
+      const data = lightImage.data;
+      const flick = [0, 1, 2].map((k) =>
+        time ? 1 + 0.07 * Math.sin(time / 130 + k * 2.1) + 0.05 * Math.sin(time / 53 + k * 4.4) : 1);
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const c = idx(x, y);
+          const lit = visible[c];
+          const known = !rock[c] && (explored[c] || reveal);
+          for (let j = 0; j < SUB; j++) {
+            for (let i = 0; i < SUB; i++) {
+              const p = (y * SUB + j) * W * SUB + x * SUB + i;
+              let r = 1;
+              let gr = 1;
+              let b = 1;
+              if (known) {
+                const warm = glowLayers[0][p] * flick[0] + glowLayers[1][p] * flick[1] + glowLayers[2][p] * flick[2];
+                if (lit) {
+                  const d = Math.hypot(x + (i + 0.5) / SUB - hero.x - 0.5, y + (j + 0.5) / SUB - hero.y - 0.5);
+                  const torch = Math.max(0, 1 - d / 7.5);
+                  r = 0.72 + torch * 0.36 + warm * 0.9;
+                  gr = 0.7 + torch * 0.32 + warm * 0.6;
+                  b = 0.76 + torch * 0.18 + warm * 0.22;
+                } else if (reveal) {
+                  r = 0.66 + warm * 0.8;
+                  gr = 0.66 + warm * 0.52;
+                  b = 0.76 + warm * 0.16;
+                } else {
+                  r = 0.32 + warm * 0.1;
+                  gr = 0.33 + warm * 0.05;
+                  b = 0.45;
+                }
+              }
+              const peak = Math.max(1, r, gr, b); // пересвет не меняет оттенок
+              r /= peak;
+              gr /= peak;
+              b /= peak;
+              const q = p * 4;
+              data[q] = Math.round(r * 24) * 10.625;
+              data[q + 1] = Math.round(gr * 24) * 10.625;
+              data[q + 2] = Math.round(b * 24) * 10.625;
+              data[q + 3] = 255;
+            }
+          }
+        }
+      }
+      lightCtx.putImageData(lightImage, 0, 0);
+    }
+
+    function draw(time) {
+      if (!state) return;
+      view.dirty = false;
+      const { map, hero, explored, visible, opened, reveal } = state;
+      const o = origin();
+      const { s, ox, oy } = o;
+      g.imageSmoothingEnabled = false;
+      g.globalCompositeOperation = 'source-over';
+      g.globalAlpha = 1;
+      g.fillStyle = BACKGROUND;
+      g.fillRect(0, 0, canvas.width, canvas.height);
+
+      const known = (x, y) => inside(x, y) && (reveal || explored[idx(x, y)]);
+      const isFloor = (x, y) => inside(x, y) && map.tiles[idx(x, y)] === FLOOR;
+      const isWall = (x, y) => !inside(x, y) || map.tiles[idx(x, y)] === WALL;
+      const tile = (name, x, y) => g.drawImage(sprites[name], ox + x * s, oy + y * s, s, s);
+      const x0 = Math.max(0, Math.floor(-ox / s) - 1);
+      const y0 = Math.max(0, Math.floor(-oy / s) - 1);
+      const x1 = Math.min(W - 1, Math.ceil((canvas.width - ox) / s) + 1);
+      const y1 = Math.min(H - 1, Math.ceil((canvas.height - oy) / s) + 1);
+      const px = Math.max(1, Math.round(s / PX));
+
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          if (!known(x, y)) continue;
+          if (isFloor(x, y)) {
+            tile(floorName(map, x, y), x, y);
+            g.fillStyle = 'rgba(6,4,8,.42)'; // тень под стеной
+            if (isWall(x, y - 1)) g.fillRect(ox + x * s, oy + y * s, s, px * 3);
+            if (isWall(x - 1, y)) g.fillRect(ox + x * s, oy + y * s, px, s);
+            continue;
+          }
+          if (!isWall(x, y)) {
+            g.drawImage(chasms.get(idx(x, y)), ox + x * s, oy + y * s, s, s);
+            continue;
+          }
+          if (!isWall(x, y + 1)) {
+            const wall = facades.get(idx(x, y));
+            tile(wall.front, x, y);
+            if (wall.overlay) tile(wall.overlay, x, y);
+            continue;
+          }
+          if (rock[idx(x, y)]) continue;
+          tile('wall_top', x, y);
+          // светлая кромка со стороны пола или пропасти
+          g.fillStyle = 'rgba(150,132,122,.4)';
+          if (!isWall(x, y - 1)) g.fillRect(ox + x * s, oy + y * s, s, px);
+          if (!isWall(x - 1, y)) g.fillRect(ox + x * s, oy + y * s, px, s);
+          if (!isWall(x + 1, y)) g.fillRect(ox + (x + 1) * s - px, oy + y * s, px, s);
+        }
+      }
+
+      const { stairs } = map;
+      if (stairs && known(stairs.x, stairs.y)) scaled('stairs_down', stairs.x, stairs.y);
+
+      const actors = [];
+      for (const obj of map.objects) {
+        if (!known(obj.x, obj.y)) continue;
+        if (obj.type === 'door' || obj.type === 'door_open') drawDoor(obj);
+        else if (obj.type === 'pit') tile('pit', obj.x, obj.y);
+        else if (obj.type === 'cobweb') drawCobweb(obj);
+        else if (!obj.blocks && obj.type !== 'chest_open') scaled(obj.type, obj.x, obj.y);
+        else actors.push({ name: obj.used ? 'campfire_out' : obj.type, x: obj.x, y: obj.y });
+      }
+      for (const k of state.corpses || []) if (known(k.x, k.y)) scaled('corpse', k.x, k.y);
+      if (state.paintGround) state.paintGround(g, { s, ox, oy, px });
+      for (const e of state.beings || [...map.enemies, map.boss, map.npc, map.dragon, state.microbe]) {
+        if (!e) continue;
+        const c = idx(e.x, e.y);
+        if (isHiddenMimic(e)) { // неотличим от предмета, под который маскируется
+          if (!known(e.x, e.y)) continue;
+          if (e.disguise === 'door') {
+            tile(floorName(map, e.x, e.y), e.x, e.y); // под настоящей дверью пол
+            drawDoor({ x: e.x, y: e.y, horizontal: isWall(e.x, e.y - 1) && isWall(e.x, e.y + 1) });
+          } else actors.push({ name: e.disguise, x: e.x, y: e.y });
+        } else if (visible[c] || reveal || (e === map.dragon && explored[c])) {
+          actors.push({ ...e, name: e.type === 'mimic' ? 'mimic_' + e.disguise : e.type });
+        }
+      }
+      actors.push({ ...hero, name: 'hero' });
+      actors.sort((a, b) => a.y + (a.dy || 0) - b.y - (b.dy || 0));
+      for (const a of actors) drawActor(a);
+
+      paintLight(time);
+      g.globalCompositeOperation = 'multiply';
+      g.drawImage(lightCanvas, ox, oy, W * s, H * s);
+      // Фигуры чуть светлее пола, иначе тёмные рисунки теряются.
+      g.globalCompositeOperation = 'source-over';
+      for (const a of actors) if (visible[idx(a.x, a.y)] || reveal) drawActor(a, true);
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'lighter';
+      for (const a of actors) if (OBJECTS[a.name] && OBJECTS[a.name].light) drawGlow(a.x, a.y + 0.4, a.name === 'campfire' ? 1.7 : 1.25, visible[idx(a.x, a.y)] || reveal);
+      for (const w of map.walls) {
+        if (w.overlay && WALLS.overlays[w.overlay].light && known(w.x, w.y)) drawGlow(w.x, w.y + 0.3, 1.25, visible[idx(w.x, w.y)] || reveal);
+      }
+      g.globalCompositeOperation = 'source-over';
+      if (state.target) drawTarget(state.target);
+      if (state.paintOver) state.paintOver(g, { s, ox, oy, px });
+
+      function scaled(name, x, y) { // плоский предмет по центру клетки
+        const size = Math.round(s * (SCALE[name] || 1));
+        const shift = Math.round((s - size) / 2);
+        if (MARK[name]) drawBrackets(ox + x * s, oy + y * s, s, MARK[name]);
+        g.drawImage(sprites[name], ox + x * s + shift, oy + y * s + shift, size, size);
+      }
+
+      function drawActor(a, highlight) {
+        const { dx = 0, dy = 0, alpha = 1, grow = 1, tilt = 0, flash } = a;
+        if (alpha <= 0 || grow <= 0) return;
+        const size = Math.round(s * (SCALE[a.name] || 1) * grow);
+        const middleX = ox + Math.round((a.x + dx + 0.5) * s);
+        const foot = loaded[a.name] ? FOOT[a.name] || FOOT_DEFAULT : 0.94;
+        const ground = oy + Math.round((a.y + dy + 0.93) * s);
+        g.globalAlpha = alpha;
+        if (!highlight) {
+          g.fillStyle = 'rgba(0,0,0,.3)';
+          g.beginPath();
+          g.ellipse(middleX, ground - size * 0.03, size * 0.32, size * 0.08, 0, 0, 7);
+          g.fill();
+        }
+        if (highlight) g.globalAlpha = alpha * (a.hp === undefined ? 0.45 : 0.75); // живых видно лучше обстановки
+        if (MARK[a.name] && !dx && !dy) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
+        let img = sprites[a.name];
+        if (flash && highlight) {
+          tintCtx.globalCompositeOperation = 'copy';
+          tintCtx.drawImage(img, 0, 0, 64, 64);
+          tintCtx.globalCompositeOperation = 'source-atop';
+          tintCtx.fillStyle = flash;
+          tintCtx.fillRect(0, 0, 64, 64);
+          img = tint;
+          g.globalAlpha = alpha * 0.8;
+        }
+        if (tilt) {
+          g.save();
+          g.translate(middleX, ground - size * 0.35);
+          g.rotate(tilt);
+          g.drawImage(img, -size / 2, -size * (foot - 0.35), size, size);
+          g.restore();
+        } else g.drawImage(img, middleX - (size >> 1), ground - Math.round(size * foot), size, size);
+        if (highlight && a.hp !== undefined && !flash && !tilt) { // тёмные доспехи на тёмном полу
+          g.globalCompositeOperation = 'screen';
+          g.globalAlpha = alpha * 0.4;
+          g.drawImage(img, middleX - (size >> 1), ground - Math.round(size * foot), size, size);
+          g.globalCompositeOperation = 'source-over';
+        }
+        g.globalAlpha = 1;
+      }
+
+      /* Паутина нарисована для левого верхнего угла — отражаем под нужный. */
+      function drawCobweb(c) {
+        const right = isFloor(c.x - 1, c.y) && !isFloor(c.x + 1, c.y);
+        const bottom = isFloor(c.x, c.y - 1) && !isFloor(c.x, c.y + 1);
+        g.save();
+        g.translate(ox + (c.x + (right ? 1 : 0)) * s, oy + (c.y + (bottom ? 1 : 0)) * s);
+        g.scale(right ? -1 : 1, bottom ? -1 : 1);
+        g.drawImage(sprites.cobweb, -px, -px, s, s);
+        g.restore();
+      }
+
+      function drawBrackets(x, y, size, color) {
+        const len = px * 4;
+        g.fillStyle = color;
+        for (const [cx, cy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+          g.fillRect(cx ? x + size - len : x, cy ? y + size - px : y, len, px);
+          g.fillRect(cx ? x + size - px : x, cy ? y + size - len : y, px, len);
+        }
+      }
+
+      /* Рисунок двери — фасад с аркой. В горизонтальной стене он вписан в кладку.
+       * В боковом проёме закрытая дверь видна с торца, а открытая — повёрнута лицом
+       * и прислонена к стене над проёмом. */
+      function drawDoor(d) {
+        const x = ox + d.x * s;
+        const y = oy + d.y * s;
+        const isOpen = d.type === 'door_open' || opened.has(idx(d.x, d.y));
+        if (!d.horizontal) {
+          const side = Math.round(s * 0.2);
+          const size = Math.round(s * 1.22);
+          const w = sprites.wall_front;
+          const k = w.width;
+          g.drawImage(w, 0, 0, k * 0.2, k, x, y, side, s);
+          g.drawImage(w, k * 0.8, 0, k * 0.2, k, x + s - side, y, side, s);
+          g.drawImage(w, 0, 0, k, k * 0.2, x, y, s, side);
+          g.drawImage(sprites[isOpen ? 'door_open' : 'door'], x + ((s - size) >> 1), y + s - Math.round(size * 0.93), size, size);
+          return;
+        }
+        const img = sprites.door;
+        const k = img.width;
+        const leaf = (lx, ly, lw, lh) => {
+          g.fillStyle = '#120c0a';
+          g.fillRect(lx - px, ly - px, lw + px * 2, lh + px * 2);
+          g.drawImage(img, k * 0.36, k * 0.34, k * 0.28, k * 0.5, lx, ly, lw, lh);
+        };
+        if (isOpen) leaf(x + Math.round(s * 0.5), y - Math.round(s * 0.74), Math.round(s * 0.42), Math.round(s * 0.8));
+        else leaf(x + Math.round(s * 0.39), y + px, Math.round(s * 0.22), s - px * 2);
+      }
+
+      function drawGlow(cx, cy, reach, strong) {
+        const x = ox + (cx + 0.5) * s;
+        const y = oy + cy * s;
+        const pulse = time ? 1 + 0.06 * Math.sin(time / 110 + cx * 3) : 1;
+        const radius = s * reach * pulse;
+        const grad = g.createRadialGradient(x, y, 0, x, y, radius);
+        grad.addColorStop(0, strong ? 'rgba(255,140,40,.38)' : 'rgba(255,120,30,.1)');
+        grad.addColorStop(1, 'rgba(255,90,10,0)');
+        g.fillStyle = grad;
+        g.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+      }
+
+      function drawTarget(t) {
+        drawBrackets(ox + t.x * s, oy + t.y * s, s, '#f2c877');
+      }
+    }
+
+    return view;
+  }
+
+  /* Мимик скрыт, пока бой не снял маскировку: disguised === null или revealed. */
+  const isHiddenMimic = (e) => e.type === 'mimic' && !e.revealed && e.disguised !== null;
+
+  function floorName(map, x, y) {
+    const n = noise(x, y, map.seed + map.floor);
+    return n < 0.7 ? 'floor_1' : n < 0.88 ? 'floor_2' : 'floor_3';
+  }
+
+  root.MapRender = { createView, isHiddenMimic, VIEW_RADIUS, TEXTURES };
+})(typeof self !== 'undefined' ? self : this);

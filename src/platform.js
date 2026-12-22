@@ -1,0 +1,103 @@
+/* Окружение: сохранение, вибрация, Telegram. Глобал: Platform.
+ * Вне Telegram модуль ничего не загружает; любой сбой здесь игру не останавливает. */
+(function (root) {
+  'use strict';
+
+  const SAVE_KEY = 'dungeon.save';
+  const PREF_KEY = 'dungeon.speed';
+  const SAVE_VERSION = 1;
+  const SCRIPT = 'https://telegram.org/js/telegram-web-app.js';
+  const COLOR = { header: '#17131a', back: '#08070a' };
+
+  let app = null; // Telegram.WebApp после загрузки
+
+  const quiet = (fn, fallback) => { try { return fn(); } catch { return fallback; } };
+
+  // ---------- сохранение ----------
+
+  /* data: { state, explored, talked }. Возвращает false, если браузер не дал записать. */
+  const writeSave = (data) => quiet(() => {
+    root.localStorage.setItem(SAVE_KEY, JSON.stringify({ v: SAVE_VERSION, ...data }));
+    return true;
+  }, false);
+  const clearSave = () => quiet(() => root.localStorage.removeItem(SAVE_KEY));
+
+  /* Негодное сохранение удаляется и считается отсутствующим. */
+  function readSave() {
+    const text = quiet(() => root.localStorage.getItem(SAVE_KEY), null);
+    if (!text) return null;
+    const data = quiet(() => check(JSON.parse(text)), null);
+    if (!data) clearSave();
+    return data;
+  }
+
+  function check(data) {
+    const { W, H } = root.MapGen;
+    const { state, explored } = data;
+    const { hero, map, enemies } = state;
+    const cellOk = (p) => Number.isInteger(p.x) && Number.isInteger(p.y) && root.MapGen.inside(p.x, p.y);
+    const ok = data.v === SAVE_VERSION && !state.over && map.tiles.length === W * H &&
+      typeof explored === 'string' && explored.length === W * H &&
+      [hero.hp, hero.maxHp, hero.level, hero.xp, hero.potions, state.floor, state.rng].every(Number.isFinite) &&
+      hero.hp > 0 && [hero, ...enemies, ...map.objects].every(cellOk) &&
+      enemies.every((e) => root.Rules.ENEMIES[e.type] && Number.isFinite(e.hp)) &&
+      map.objects.every((o) => root.Content.OBJECTS[o.type]) && Array.isArray(map.walls) && Array.isArray(map.rooms);
+    if (!ok) return null;
+    root.Combat.visible(state);
+    root.Combat.act(state, { type: 'wait' }); // пробный ход: состояние не меняется, но негодное упадёт здесь
+    return data;
+  }
+
+  const readSpeed = () => quiet(() => root.localStorage.getItem(PREF_KEY), null);
+  const writeSpeed = (value) => quiet(() => root.localStorage.setItem(PREF_KEY, value));
+
+  // ---------- вибрация ----------
+
+  const BUZZ = {
+    tap: ['impactOccurred', 'light', 12], hit: ['impactOccurred', 'medium', 25], hurt: ['impactOccurred', 'heavy', 45],
+    good: ['notificationOccurred', 'success', [20, 40, 20]], bad: ['notificationOccurred', 'error', [60, 50, 90]],
+  };
+  function buzz(kind) {
+    const [method, style, pattern] = BUZZ[kind];
+    quiet(() => {
+      if (app && app.HapticFeedback) app.HapticFeedback[method](style);
+      else if (root.navigator.vibrate && root.navigator.userActivation && root.navigator.userActivation.hasBeenActive) root.navigator.vibrate(pattern);
+    });
+  }
+
+  // ---------- Telegram ----------
+
+  function initTelegram() {
+    if (!/tgWebApp(Data|Platform)=/.test(root.location.hash + root.location.search)) return;
+    const script = document.createElement('script');
+    script.src = SCRIPT;
+    script.async = true;
+    script.onload = () => quiet(connect);
+    script.onerror = () => {}; // без моста игра работает как обычная страница
+    document.head.append(script);
+  }
+
+  function connect() {
+    app = root.Telegram && root.Telegram.WebApp;
+    if (!app) return;
+    const call = (name, ...args) => quiet(() => { if (typeof app[name] === 'function') app[name](...args); });
+    call('ready');
+    call('expand');
+    call('disableVerticalSwipes'); // иначе перетаскивание карты сворачивает окно
+    call('setHeaderColor', COLOR.header);
+    call('setBackgroundColor', COLOR.back);
+    call('setBottomBarColor', COLOR.header);
+    const style = document.documentElement.style;
+    const insets = () => {
+      const a = app.safeAreaInset || {};
+      const b = app.contentSafeAreaInset || {};
+      for (const side of ['top', 'bottom', 'left', 'right']) {
+        style.setProperty('--tg-' + side, ((a[side] || 0) + (b[side] || 0)) + 'px');
+      }
+    };
+    insets();
+    for (const event of ['safeAreaChanged', 'contentSafeAreaChanged', 'fullscreenChanged']) call('onEvent', event, insets);
+  }
+
+  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
+})(window);

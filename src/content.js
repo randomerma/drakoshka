@@ -1,0 +1,210 @@
+/* Данные подземелья: предметы, стены, враги, тематические комнаты. Логики здесь нет.
+ * Браузер: глобал Content. Node: require('./content.js'). */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.Content = api;
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  /* Предметы на полу.
+   * blocks — нельзя пройти; opaque — закрывает обзор; floors — [с, по] этаж;
+   * weight — частота в обычных комнатах (0 — ставится только особыми правилами);
+   * place — wall (у стены) | corner (в углу) | center (не у стены) | any;
+   * reach — к предмету всегда должен быть подход; hazard — опасность, не для стартовой комнаты;
+   * light — источник света; group — раздел легенды. */
+  const OBJECTS = {
+    stairs_down:   { name: 'Лестница вниз', blocks: false, opaque: false, floors: [1, 4], weight: 0, place: 'any', reach: true, group: 'Путь', hint: 'Спуск на следующий этаж' },
+    door:          { name: 'Дверь', blocks: false, opaque: true, floors: [1, 5], weight: 0, place: 'any', group: 'Путь', hint: 'Закрывает обзор, пока не открыта' },
+    door_open:     { name: 'Открытая дверь', blocks: false, opaque: false, floors: [1, 5], weight: 0, place: 'any', group: 'Путь', hint: 'Проход свободен' },
+    campfire:      { name: 'Костёр', blocks: true, opaque: false, floors: [2, 5], weight: 0, place: 'center', reach: true, light: { radius: 6, power: 1.15 }, group: 'Путь', hint: 'Безопасная комната, этажи 2 и 5' },
+
+    medicine:      { name: 'Лекарство', blocks: false, opaque: false, floors: [3, 3], weight: 0, place: 'any', reach: true, group: 'Сюжет', hint: 'Этаж 3, в стороне от пути' },
+
+    chest:         { name: 'Сундук', blocks: true, opaque: false, floors: [1, 5], weight: 0, place: 'wall', reach: true, group: 'Предметы', hint: 'Добыча' },
+    chest_open:    { name: 'Пустой сундук', blocks: false, opaque: false, floors: [1, 5], weight: 1, place: 'wall', group: 'Предметы', hint: 'Уже обобран' },
+    altar:         { name: 'Алтарь', blocks: true, opaque: false, floors: [2, 5], weight: 1, place: 'wall', reach: true, group: 'Предметы', hint: 'Преграда, можно подойти' },
+    bookshelf:     { name: 'Книжный шкаф', blocks: true, opaque: true, floors: [1, 5], weight: 2, place: 'wall', group: 'Предметы', hint: 'Преграда, закрывает обзор' },
+    table:         { name: 'Стол', blocks: true, opaque: false, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда' },
+    crate:         { name: 'Ящик', blocks: true, opaque: false, floors: [1, 5], weight: 4, place: 'wall', group: 'Предметы', hint: 'Преграда' },
+    urn:           { name: 'Урна', blocks: true, opaque: false, floors: [1, 5], weight: 3, place: 'wall', group: 'Предметы', hint: 'Преграда' },
+    cage:          { name: 'Клетка', blocks: true, opaque: false, floors: [1, 5], weight: 1, place: 'wall', group: 'Предметы', hint: 'Преграда' },
+    column:        { name: 'Колонна', blocks: true, opaque: true, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, закрывает обзор' },
+    column_broken: { name: 'Обломок колонны', blocks: true, opaque: false, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, видно поверх' },
+
+    oil_barrel:    { name: 'Бочка с маслом', blocks: true, opaque: false, floors: [1, 5], weight: 5, place: 'wall', hazard: true, group: 'Опасности', hint: 'Преграда, горючее' },
+    oil_puddle:    { name: 'Лужа масла', blocks: false, opaque: false, floors: [1, 5], weight: 2, place: 'any', hazard: true, group: 'Опасности', hint: 'Можно пройти, горючее' },
+    brazier:       { name: 'Жаровня', blocks: true, opaque: false, floors: [1, 5], weight: 6, place: 'wall', light: { radius: 4.6, power: 0.95 }, group: 'Опасности', hint: 'Преграда, источник света' },
+    pit:           { name: 'Яма', blocks: true, opaque: false, floors: [1, 4], weight: 4, place: 'any', hazard: true, group: 'Опасности', hint: 'Пройти нельзя' },
+    spike_trap:    { name: 'Шипы', blocks: false, opaque: false, floors: [2, 5], weight: 3, place: 'any', hazard: true, trap: true, group: 'Опасности', hint: 'Путь по тапу их обходит' },
+    burrow:        { name: 'Крысиная нора', blocks: true, opaque: false, floors: [2, 4], weight: 0, place: 'wall', reach: true, group: 'Опасности', hint: 'Только в логове крысиной матери' },
+
+    bones:         { name: 'Кости', blocks: false, opaque: false, floors: [1, 5], weight: 3, place: 'any', decor: true, group: 'Декор', hint: 'Не мешают' },
+    rubble:        { name: 'Щебень', blocks: false, opaque: false, floors: [1, 5], weight: 3, place: 'any', decor: true, group: 'Декор', hint: 'Не мешает' },
+    cobweb:        { name: 'Паутина', blocks: false, opaque: false, floors: [1, 5], weight: 3, place: 'corner', decor: true, group: 'Декор', hint: 'Не мешает' },
+    mushrooms:     { name: 'Грибы', blocks: false, opaque: false, floors: [1, 5], weight: 2, place: 'wall', decor: true, group: 'Декор', hint: 'Не мешают' },
+  };
+
+  /* Фасады стен и накладки поверх них. chance — доля фасадов с накладкой. */
+  const WALLS = {
+    fronts: [
+      { id: 'wall_front', weight: 8 },
+      { id: 'wall_front_2', weight: 1 },
+      { id: 'wall_front_3', weight: 1 },
+    ],
+    chance: 0.24,
+    overlays: {
+      wall_torch:  { name: 'Факел', weight: 5, hint: 'Освещает как жаровня', light: { radius: 4.6, power: 0.95 } },
+      wall_chains: { name: 'Цепи', weight: 2, hint: 'Украшение стены' },
+      wall_banner: { name: 'Знамя', weight: 2, hint: 'Украшение стены' },
+      wall_grate:  { name: 'Решётка', weight: 2, hint: 'Украшение стены' },
+      wall_roots:  { name: 'Корни', weight: 2, hint: 'Украшение стены' },
+    },
+  };
+
+  /* cost — цена в бюджете опасности (у крыс — за всю стаю), max — групп на этаж, maxOn — предел для отдельных этажей. */
+  const ENEMIES = {
+    rats:            { name: 'Крысы', floors: [1, 2], cost: 3, max: 2, hint: 'Стая из 3-4' },
+    skeleton_archer: { name: 'Скелет-лучник', floors: [1, 3], cost: 2, max: 3, maxOn: { 1: 1 }, hint: 'Этажи 1-3' },
+    slime:           { name: 'Слизень', floors: [2, 3], cost: 2, max: 3, hint: 'Этажи 2-3' },
+    mimic:           { name: 'Мимик', floors: [2, 4], cost: 2, max: 1, hint: 'Сундук, дверь или шкаф не на своём месте' },
+    shieldbearer:    { name: 'Щитоносец', floors: [2, 4], cost: 3, max: 3, hint: 'Этажи 2-4' },
+    shaman:          { name: 'Шаман', floors: [3, 5], cost: 3, max: 2, hint: 'Этажи 3-5' },
+    brute:           { name: 'Громила', floors: [3, 5], cost: 4, max: 3, hint: 'Этажи 3-5' },
+    ghost:           { name: 'Призрак', floors: [4, 5], cost: 3, max: 3, hint: 'Этажи 4-5' },
+  };
+  /* Кто селится на дальнем берегу комнаты-разлома: те, кому пропасть не помеха. */
+  const RIFT_ENEMIES = ['skeleton_archer', 'shaman', 'ghost'];
+  /* Под что маскируется мимик. */
+  const DISGUISES = ['chest', 'door', 'bookshelf'];
+  const DANGER_BUDGET = [0, 6, 9, 12, 15, 18]; // индекс — номер этажа
+
+  const MARKERS = {
+    hero:       { name: 'Герой', hint: 'Это вы' },
+    npc:        { name: 'Встречный', hint: 'Маркер, 2-3 за забег' },
+    rat_mother: { name: 'Крысиная мать', hint: 'Элита, живёт в логове' },
+    garrick:    { name: 'Гаррик', hint: 'Элита' },
+    boss:       { name: 'Босс', hint: 'Боя пока нет, проход не запирает' },
+    dragon_sick: { name: 'Больной дракошка', hint: 'Этаж 5, за ареной босса' },
+    dragon:      { name: 'Дракошка', hint: 'Если принести лекарство' },
+    microbe:     { name: 'Микроб', hint: 'Тайный босс', secret: true }, // в легенде только после открытия
+  };
+
+  /* Клетки карты, которые не пол и не стена. */
+  const TERRAIN = {
+    chasm: { name: 'Пропасть', hint: 'Не пройти, но видно и стрелять можно' },
+  };
+
+  /* Облики без собственных правил: раскрытый мимик и останки. */
+  const LOOKS = {
+    mimic_chest:     { name: 'Мимик', hint: 'Притворялся сундуком' },
+    mimic_door:      { name: 'Мимик', hint: 'Притворялся дверью' },
+    mimic_bookshelf: { name: 'Мимик', hint: 'Притворялся шкафом' },
+    corpse:          { name: 'Труп', hint: 'Останки врага' },
+  };
+
+  /* Символы для схем расстановки; точка — свободная клетка пола. */
+  const KEYS = {
+    x: 'crate', o: 'oil_barrel', u: 'urn', B: 'bookshelf', t: 'table', A: 'altar', I: 'column',
+    i: 'column_broken', g: 'cage', b: 'brazier', '~': 'oil_puddle', '^': 'spike_trap', r: 'rubble', n: 'bones',
+  };
+
+  /* Тематические комнаты.
+   * size — [мин, макс] короткой и длинной стороны.
+   * stamps — схемы, которые поворачиваются и отражаются:
+   *   at: wall (верхняя строка схемы прижата к стене) | corner (левый верхний символ в углу) | center;
+   *   times — сколько раз ставить; из нескольких variants берётся один.
+   *   Первая схема обязательна, без неё тема в комнату не ставится.
+   * items — россыпь: [предмет, минимум, максимум], место по правилу предмета.
+   * enemies — кто может жить в комнате. */
+  const THEMES = {
+    storage: {
+      name: 'Склад', floors: [1, 4], weight: 3, size: { short: [3, 6], long: [4, 8] },
+      stamps: [
+        { at: 'corner', times: 1, variants: [['xx', 'x.'], ['xxo', 'x..'], ['xo', 'x.']] },
+        { at: 'wall', times: 1, variants: [['xox'], ['xx'], ['ox']] },
+      ],
+      items: [['chest', 0, 1], ['urn', 0, 1], ['cobweb', 0, 1]],
+      enemies: ['rats', 'slime', 'mimic', 'skeleton_archer', 'shieldbearer'],
+    },
+    library: {
+      name: 'Библиотека', floors: [1, 5], weight: 3, size: { short: [4, 7], long: [5, 8] },
+      stamps: [
+        { at: 'wall', times: 2, variants: [['BBB'], ['BB.BB'], ['BB']] },
+        { at: 'center', times: 1, variants: [['t'], ['tt']] },
+      ],
+      items: [['bookshelf', 0, 1], ['cobweb', 0, 2]],
+      enemies: ['skeleton_archer', 'mimic', 'shaman', 'ghost'],
+    },
+    chapel: {
+      name: 'Часовня', floors: [2, 5], weight: 3, size: { short: [4, 7], long: [5, 8] },
+      stamps: [
+        { at: 'wall', times: 1, variants: [['b.A.b'], ['bAb'], ['uAu', '...', 'I.I']] },
+        { at: 'center', times: 1, variants: [['I.I'], ['i.I']] },
+      ],
+      items: [['urn', 0, 2]],
+      enemies: ['skeleton_archer', 'shieldbearer', 'shaman', 'ghost'],
+    },
+    prison: {
+      name: 'Тюрьма', floors: [1, 4], weight: 3, size: { short: [3, 6], long: [5, 8] },
+      stamps: [
+        { at: 'wall', times: 2, variants: [['g.g'], ['gg'], ['g.g.g']] },
+      ],
+      items: [['bones', 1, 3], ['urn', 0, 1]],
+      enemies: ['skeleton_archer', 'shieldbearer', 'brute'],
+    },
+    rat_den: {
+      name: 'Крысиное логово', floors: [1, 4], weight: 2, size: { short: [4, 7], long: [5, 8] },
+      stamps: [
+        { at: 'corner', times: 1, variants: [['rn', 'n.'], ['nr', 'r.']] },
+      ],
+      items: [['bones', 1, 3], ['mushrooms', 1, 2], ['rubble', 0, 2], ['cobweb', 0, 1]],
+      enemies: ['rats', 'slime', 'mimic'],
+    },
+    guard_mess: {
+      name: 'Столовая стражи', floors: [1, 4], weight: 3, size: { short: [4, 7], long: [5, 8] },
+      stamps: [
+        { at: 'center', times: 1, variants: [['tt'], ['t.t'], ['ttt']] },
+        { at: 'wall', times: 1, variants: [['ox'], ['bx'], ['xo']] },
+      ],
+      items: [['brazier', 0, 1], ['crate', 0, 1], ['bones', 0, 1]],
+      enemies: ['skeleton_archer', 'shieldbearer', 'brute'],
+    },
+    crypt: {
+      name: 'Склеп', floors: [2, 5], weight: 3, size: { short: [3, 6], long: [5, 8] },
+      stamps: [
+        { at: 'wall', times: 1, variants: [['u.u.u'], ['u.A.u'], ['uAu']] },
+        { at: 'wall', times: 1, variants: [['u.u'], ['uu']] },
+      ],
+      items: [['bones', 1, 3], ['cobweb', 1, 2], ['column_broken', 0, 1]],
+      enemies: ['skeleton_archer', 'mimic', 'shaman', 'ghost'],
+    },
+    column_hall: {
+      name: 'Колонный зал', floors: [1, 5], weight: 4, size: { short: [5, 7], long: [6, 8] },
+      stamps: [
+        { at: 'center', times: 1, variants: [['I..I', '....', 'I..I'], ['I..I', '....', 'I..i'], ['I.I', '...', 'I.I'], ['I..I', '....', '....', 'I..I']] },
+      ],
+      items: [['rubble', 0, 2], ['brazier', 0, 1]],
+      enemies: ['skeleton_archer', 'shieldbearer', 'shaman', 'brute', 'ghost'],
+    },
+    collapse: {
+      name: 'Обвал', floors: [1, 4], weight: 3, size: { short: [4, 7], long: [4, 8] },
+      stamps: [
+        { at: 'corner', times: 1, variants: [['ir', 'r.'], ['rr', 'ri'], ['irr', 'r..']] },
+      ],
+      items: [['pit', 1, 2], ['rubble', 1, 3], ['column_broken', 0, 1], ['mushrooms', 0, 1]],
+      enemies: ['rats', 'skeleton_archer', 'slime', 'brute', 'ghost'],
+    },
+    oil_trap: {
+      name: 'Масляная ловушка', floors: [2, 5], weight: 3, size: { short: [4, 7], long: [5, 8] },
+      stamps: [
+        { at: 'center', times: 1, variants: [['~~.', '~^~'], ['~^~'], ['~~', '^~', '.~']] },
+        { at: 'wall', times: 1, variants: [['oo'], ['o.o']] },
+      ],
+      items: [['brazier', 1, 1], ['oil_barrel', 0, 1], ['oil_puddle', 0, 1]],
+      enemies: ['skeleton_archer', 'slime', 'shaman', 'brute', 'ghost'],
+    },
+  };
+
+  return { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, MARKERS, TERRAIN, LOOKS, KEYS, THEMES };
+});
