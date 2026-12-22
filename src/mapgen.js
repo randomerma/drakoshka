@@ -26,7 +26,7 @@
   const DIRS8 = [...DIRS, [1, -1], [1, 1], [-1, 1], [-1, -1]];
   const STEPS = [-W, 1, W, -1]; // те же направления в номерах клеток
 
-  const { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SQUADS, TRAITS, TRAIT_ODDS, KEYS, THEMES } = Content;
+  const { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SWARM_BUDGET, SWARMS, SQUADS, TRAITS, TRAIT_ODDS, KEYS, THEMES } = Content;
 
   const idx = (x, y) => y * W + x;
   const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
@@ -561,7 +561,7 @@
     return { w: turn % 2 ? h : w, h: turn % 2 ? w : h, cells };
   }
 
-  function populate(rng, floor, plan, layout) {
+  function populate(rng, floor, plan, layout, swarmRng) {
     const { tiles, rooms, openings, reserved, corridor, loops, rift } = layout;
     const isFloor = (x, y) => inside(x, y) && tiles[idx(x, y)] === FLOOR;
     const isWall = (x, y) => !inside(x, y) || tiles[idx(x, y)] === WALL;
@@ -959,7 +959,7 @@
     let squads = 0;
     const used = {};
     const limit = (type) => ENEMIES[type].maxOn?.[floor] ?? ENEMIES[type].max;
-    let options = Object.keys(ENEMIES);
+    let options = Object.keys(ENEMIES).filter((t) => !SWARMS[t] || (SWARMS[t].core && between(SWARMS[t].core, floor)));
     const firing = rift ? firingCells().filter(far) : [];
     let snipers = 0;
     const spend = (type) => {
@@ -1055,7 +1055,10 @@
         if (p) enemies.push({ type, x: p.x, y: p.y });
         return !!p;
       }
-      const size = rng.int(3, 4);
+      return placePack(rng, type, cells, rng.int(...SWARMS.rats.size[floor]), SWARMS.rats.size[floor][0]);
+    }
+    /* Стая из size особей на соседних клетках, не меньше least. */
+    function placePack(rng, type, cells, size, least, more = {}) {
       for (const first of rng.shuffle(cells)) {
         const pack = [first];
         while (pack.length < size) {
@@ -1064,12 +1067,41 @@
           if (!next.length) break;
           pack.push(rng.pick(next));
         }
-        if (pack.length < 3 || !occupy(pack.map((p) => ({ x: p.x, y: p.y, solid: true, reach: true })))) continue;
+        if (pack.length < least) continue;
+        if (more.swarm) for (const p of pack) taken[idx(p.x, p.y)] = 1; // затор из мелочи пробивается: обход не нужен
+        else if (!occupy(pack.map((p) => ({ x: p.x, y: p.y, solid: true, reach: true })))) continue;
         packs++;
-        for (const p of pack) enemies.push({ type, x: p.x, y: p.y, pack: packs });
+        for (const p of pack) enemies.push({ type, x: p.x, y: p.y, pack: packs, ...more });
         return true;
       }
       return false;
+    }
+
+    /* Стаи сверх основного запаса. Идут последними и со своими случайными числами: план этажа от них не зависит.
+     * Стоящая стая может перекрыть проход: мелочь убивают с одного-двух ударов. */
+    function placeSwarms() {
+      const rng = swarmRng;
+      const groupsOf = (t) => new Set(enemies.filter((e) => e.type === t).map((e) => e.pack)).size;
+      const total = () => enemies.length + [boss, npc, dragon].filter(Boolean).length;
+      let left = SWARM_BUDGET[floor];
+      let kinds = ['rats', 'larva'];
+      const strays = Object.keys(TRAITS).filter((id) => TRAITS[id].only === 'larva');
+      for (let turn = 0; ; turn++) {
+        kinds = kinds.filter((t) => ENEMIES[t].cost <= left && groupsOf(t) < SWARMS[t].max[floor] &&
+          SWARMS[t].size[floor][0] <= SWARMS.limit - total());
+        if (!kinds.length) break;
+        const type = turn < kinds.length ? kinds[turn] : rng.pick(kinds); // сперва по одной каждого вида
+        const [lo, hi] = SWARMS[type].size[floor];
+        const size = Math.min(rng.int(lo, hi), SWARMS.limit - total());
+        const more = { swarm: true, ...(type === 'larva' ? { traits: [rng.pick(strays)] } : {}) };
+        const crowd = (r) => enemies.filter((e) => e.swarm && contains(r, e)).length;
+        const plugged = (r) => type === 'larva' && enemies.some((e) => e.type === 'larva' && contains(r, e)); // две кучки в одной комнате — уже стена
+        const room = rng.shuffle(hostile).filter((r) => !plugged(r)).sort((a, b) => crowd(a) - crowd(b))
+          .find((r) => placePack(rng, type, cellsOf(r).filter(far), size, lo, more));
+        if (room) left -= ENEMIES[type].cost;
+        else kinds = kinds.filter((t) => t !== type);
+      }
+      return SWARM_BUDGET[floor] - left;
     }
 
     // ----- обстановка обычных комнат и коридоров -----
@@ -1131,6 +1163,7 @@
       objects.push({ type: 'door', x: o.x, y: o.y, blocks: false, opaque: true, horizontal: o.horizontal });
     }
 
+    const swarm = placeSwarms();
     return {
       w: W, h: H, floor, tiles, start, goal, objects,
       stairs: lair ? null : goal, exit: lair ? { x: goal.x, y: goal.y } : null, dragon,
@@ -1147,7 +1180,7 @@
       } : null,
       walls: decorateWalls(),
       openings: passages.map((o) => ({ x: o.x, y: o.y, horizontal: o.horizontal })),
-      danger: { budget, spent: budget - left },
+      danger: { budget, spent: budget - left, swarm },
       goalDistance,
     };
 
@@ -1185,9 +1218,14 @@
   function giveTraits(map, seed, floor) {
     if (!TRAIT_ODDS.on) return;
     const rng = createRng(seed + '|' + floor + '|traits');
+    const marked = new Set(); // стаи, где особая крыса уже есть: больше одной на стаю не бывает
     for (const e of map.enemies) {
-      if (!ENEMIES[e.type] || e.type === 'mimic' || !rng.chance(TRAIT_ODDS.chance[floor])) continue;
-      const fit = rng.shuffle(Object.keys(TRAITS).filter((id) => !(TRAIT_ODDS.never[e.type] || []).includes(id)));
+      if (!ENEMIES[e.type] || e.type === 'mimic' || e.type === 'larva' || !rng.chance(TRAIT_ODDS.chance[floor])) continue;
+      if (e.type === 'rats' && e.pack !== undefined) {
+        if (marked.has(e.pack)) continue;
+        marked.add(e.pack);
+      }
+      const fit = rng.shuffle(Object.keys(TRAITS).filter((id) => !TRAITS[id].only && !(TRAIT_ODDS.never[e.type] || []).includes(id)));
       e.traits = fit.slice(0, floor >= TRAIT_ODDS.twiceFrom && rng.chance(TRAIT_ODDS.twice) ? 2 : 1);
     }
   }
@@ -1200,7 +1238,7 @@
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       const rng = createRng(s + '|' + f + '|' + attempt);
       const layout = createLayout(rng, f, plan.riftFloors.includes(f));
-      const map = layout && populate(rng, f, plan, layout);
+      const map = layout && populate(rng, f, plan, layout, createRng(s + '|' + f + '|swarm'));
       if (map) {
         giveTraits(map, s, f);
         return Object.assign(map, { seed: s, attempt });

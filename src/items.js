@@ -147,7 +147,7 @@
   function stats(hero) {
     const out = {
       ac: 0, ranged: 0, hp: 0, hit: 0, dmg: 0, might: 0, push: 0, soak: 0, thorns: 0, killHeal: 0,
-      weapon: hero.gear.weapon.id, dice: null, range: 0, reach: 1, twoHanded: false, fire: null, burn: 0, splash: 0,
+      weapon: hero.gear.weapon.id, dice: null, range: 0, clear: 0, reach: 1, twoHanded: false, fire: null, burn: 0, splash: 0,
       mirror: null, lightning: 1, extra: null, extraDmg: 0, second: 0, notice: null, resist: 0, revive: 0,
     };
     for (const slot of Object.keys(SLOTS)) {
@@ -176,7 +176,7 @@
     ['hit', (n) => n.hit && `+${n.hit} к попаданию`],
     ['twoHanded', () => 'Двуручная: вторая рука не действует'],
     ['reach', (n) => `Достаёт на ${n.reach} клетки по прямой`],
-    ['range', (n) => `Дальность ${n.range}`],
+    ['range', (n) => `Дальность ${n.range}, дальше ${n.clear} — с помехой`],
     ['fire', (n) => `Ещё ${dice(n.fire)} огнём${n.burn ? `, клетка цели горит (ходов: ${n.burn})` : ''}`],
     ['splash', (n) => `Ещё один враг рядом с целью получает ${pct(n.splash)} урона`],
     ['ac', (n, it, hero) => (ITEMS[it.id].slot === 'armor' ? `Защита ${n.ac + (n.dex && hero ? dexOf(hero) : 0)}${n.dex && !hero ? ' + ловкость' : ''}` : `+${n.ac} к защите`)],
@@ -353,7 +353,7 @@
     }
     const marked = !!gear.mark && hero.mark === e.id;
     const plus = rage(hero, gear);
-    return { ...p, hit: p.hit + plus, dmg: p.dmg + plus + (marked ? gear.mark : 0), adv: (p.adv || 0) + (marked ? 1 : 0) };
+    return { ...p, hit: p.hit + plus, dmg: p.dmg + plus + (marked ? gear.mark : 0), marked };
   }
   /* Критический удар своим оружием: сколько урона он нанесёт. */
   function crit(w, e, amount) {
@@ -463,7 +463,7 @@
     return true;
   }
 
-  const scared = (w) => w.s.enemies.filter((e) => !e.disguised && !isBoss(e) && e.mode !== 'deal' && e.mode !== 'sleep' &&
+  const scared = (w) => w.s.enemies.filter((e) => !e.disguised && !isBoss(e) && e.type !== 'cocoon' && e.mode !== 'deal' && e.mode !== 'sleep' &&
     !inWall(w, e) && w.heroSees(cellOf(w, e)));
 
   /* Почему вещь слота не применить; null — можно. */

@@ -17,6 +17,17 @@
   const TEXTURES = [...new Set(['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
     ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
     ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'larva', 'cocoon', 'beetle'])]; // у мимика облик по disguise
+  /* Кадры героя: сколько рисунков есть у каждого действия (assets/textures/<облик>_<действие>_<номер>.png).
+   * 0 — рисунков нет, стоит обычная картинка. Номер вписываем, когда файлы готовы: запрос отсутствующего файла — ошибка в консоли. */
+  const FRAMES = {
+    hero: { idle: 4, walk: 4, attack: 3, hurt: 2 },
+    hero_bow: { idle: 4, walk: 4, attack: 3, hurt: 2 },
+  };
+  /* pose = [действие, доля 0..1] → имя рисунка или '', если кадров нет. */
+  function frameOf(name, pose) {
+    const count = pose && FRAMES[name] ? FRAMES[name][pose[0]] : 0;
+    return count ? name + '_' + pose[0] + '_' + (1 + Math.min(count - 1, Math.floor(pose[1] * count))) : '';
+  }
   const BACKGROUND = '#08070a';
 
   // ---------- процедурные спрайты ----------
@@ -490,6 +501,17 @@
       img.onerror = () => {}; // файла нет — остаётся замена
       img.src = 'assets/textures/' + name + '.png';
     }
+    for (const [hero, acts] of Object.entries(FRAMES)) {
+      for (const [act, count] of Object.entries(acts)) {
+        for (let i = 1; i <= count; i++) {
+          const name = hero + '_' + act + '_' + i;
+          const img = new Image();
+          img.onload = () => { sprites[name] = img; onLoad(name); };
+          img.onerror = () => {};
+          img.src = 'assets/textures/' + name + '.png';
+        }
+      }
+    }
     sprites.campfire_out = coldFire(sprites.campfire);
     sprites.chasm = chasmTile(() => false, 0, 0); // только для легенды
     return { sprites, loaded };
@@ -849,7 +871,13 @@
         }
         if (highlight) g.globalAlpha = alpha * (a.hp === undefined ? 0.45 : 0.75); // живых видно лучше обстановки
         if (MARK[a.name] && !dx && !dy && !lift) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
-        let img = a.searched ? dim(sprites[a.name]) : sprites[a.name];
+        let img = a.searched ? dim(sprites[a.name]) : sprites[frameOf(a.name, a.pose)] || sprites[a.name];
+        const mirrored = a.flip && !tilt;
+        if (mirrored) { // зеркально вокруг середины фигуры
+          g.save();
+          g.translate(middleX * 2, 0);
+          g.scale(-1, 1);
+        }
         if (flash && highlight) {
           tintCtx.globalCompositeOperation = 'copy';
           tintCtx.drawImage(img, 0, 0, 64, 64);
@@ -872,6 +900,7 @@
           g.drawImage(img, middleX - (size >> 1), ground - Math.round(size * foot), size, size);
           g.globalCompositeOperation = 'source-over';
         }
+        if (mirrored) g.restore();
         g.globalAlpha = 1;
       }
 

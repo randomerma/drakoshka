@@ -97,6 +97,8 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #card .trait img { width: 16px; height: 16px; background: none; border: 0; vertical-align: -3px; margin-right: 5px; }
 #card .trait b { color: #ffe27a; font-weight: 600; }
 #card .trait span { color: #9fe07a; }
+#card .chance { color: #ffd27a; }
+#card .chance.hard { color: #ff9c88; }
 #card .life { color: #ff9c88; font-weight: 600; }
 #card .buttons { grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 8px; }
 

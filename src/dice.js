@@ -15,6 +15,8 @@
 
   const PURPOSES = { attack: 'атака', damage: 'урон', save: 'спасбросок', saving_throw: 'спасбросок',
     check: 'проверка', initiative: 'инициатива', heal: 'лечение', healing: 'лечение', dodge: 'увёртка' };
+  const MINUS = { far: 'далеко', close: 'враг вплотную', smoke: 'дым', scared: 'страх', spores: 'споры', staggered: 'сбит с толку' };
+  const PLUS = { marked: 'цель помечена', open: 'враг открыт' };
   const OUTCOMES = { crit: 'критический удар!', hit: 'попал', miss: 'промах', success: 'успех', fail: 'провал' };
 
   /* Силуэты в координатах -1..1: points — вершины, faces — [номера вершин, яркость], at — место числа. */
@@ -76,7 +78,7 @@
   border-color:#a8672c;color:#f1e3cd}
 .rdc-foe{top:var(--rdc-top,44px);width:min(300px,calc(100% - 40px));padding:4px 8px 6px;background:rgba(22,9,14,.93);
   border-color:#8c2f3c;color:#f0d2d2;font-size:12px}
-.rdc-head{color:#b9a595;font-size:12px;letter-spacing:.03em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rdc-head{color:#b9a595;font-size:12px;letter-spacing:.03em;line-height:1.35;overflow:hidden;white-space:pre;text-overflow:ellipsis}
 .rdc-foe .rdc-head{color:#d59a9e}
 .rdc-dice{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:0 2px}
 .rdc-dice canvas{position:static;inset:auto;flex:none;touch-action:auto;cursor:default;display:block;image-rendering:pixelated;filter:drop-shadow(0 4px 0 rgba(0,0,0,.45))}
@@ -220,10 +222,16 @@
     if (botch) word = 'натуральная 1' + (word ? ' — ' + word : '');
 
     const purpose = PURPOSES[ev.purpose] || ev.purpose || '';
-    const head = [ev.who, ev.target].filter(Boolean).join(' → ') + (purpose ? ' · ' + purpose : '');
+    const head = [ev.who, ev.target === ev.who ? '' : ev.target].filter(Boolean).join(' → ') + (purpose ? ' · ' + purpose : '');
+    /* Почему кубиков два: причины помехи и преимущества прямо в шапке. */
+    const say = (codes, words) => (codes || []).map((c) => words[c]).filter(Boolean).join(', ');
+    const minus = say(ev.minus, MINUS);
+    const plus = say(ev.plus, PLUS);
+    const lean = (ev.plus || []).length - (ev.minus || []).length;
+    const why = minus && lean < 0 ? 'помеха: ' + minus : plus && lean > 0 ? 'преимущество: ' + plus : minus && plus ? minus + ', но ' + plus : '';
     const tone = ev.outcome === 'hit' || ev.outcome === 'success' ? 'rdc-good'
       : ev.outcome === 'miss' || ev.outcome === 'fail' ? 'rdc-bad' : '';
-    return { die, rolls, kept, crit, botch, sum, word, head, tone };
+    return { die, rolls, kept, crit, botch, sum, word, head: head + (why ? '\n' + why : ''), tone };
   }
 
   function create(container, options = {}) {
@@ -408,5 +416,5 @@
     };
   }
 
-  root.Dice = { create };
+  root.Dice = { create, MINUS, PLUS };
 })(window);

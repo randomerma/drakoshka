@@ -14,6 +14,7 @@
     brazier_throw: ['255,125,20', '#ffb04a', 'flames', 'flame'], dragon_fire: ['255,130,190', '#ff9cc8', 'flames', 'flame'],
     leap: ['110,205,255', '#a8e2ff', 'rings', 'leap'], charge: ['255,205,50', '#ffe066', 'chevrons', 'charge'],
     spit: ['120,220,50', '#b4f060', 'bubbles', 'plague'], tongue: ['225,75,130', '#ff9ab8', 'chevrons', 'tongue'],
+    summon: ['60,40,70', '#d0a8e8', 'hole', 'paw'], sack: ['60,40,70', '#d0a8e8', 'hole', 'paw'],
   };
   const lookOf = (attack) => TELEGRAPH[attack] || TELEGRAPH.smash;
   const GLYPHS = {
@@ -25,6 +26,7 @@
     leap: ['...#...', '...#...', '...#...', '#######', '.#####.', '..###..', '...#...'],
     charge: ['#..#...', '##.##..', '.##.##.', '..##.##', '.##.##.', '##.##..', '#..#...'],
     tongue: ['.#####.', '#.....#', '#######', '..###..', '..###..', '..###..', '...#...'],
+    paw: ['.#...#.', '.#.#.#.', '...#...', '#.###.#', '..###..', '.#####.', '..#.#..'],
     plague: ['.#...#.', '#######', '.##.##.', '.#####.', '.##.##.', '#######', '.#...#.'],
   };
   /* Щит: какая сторона клетки закрыта (как в Combat.DIRS8: 0 вверх, 1 вправо, 2 вниз, 3 влево, дальше углы от правого верхнего). */
@@ -78,6 +80,17 @@
         g.lineTo(x - s * 0.18, s * 0.3);
       }
       g.stroke();
+    },
+    hole(g, s, px, rgb, time, c) { // отсюда вылезут: тёмная дыра и глаза в ней
+      const k = time ? 1 + 0.08 * Math.sin(time / 200 + c.x + c.y) : 1;
+      g.fillStyle = 'rgba(10,6,14,.85)';
+      g.beginPath();
+      g.ellipse(s / 2, s * 0.62, s * 0.36 * k, s * 0.24 * k, 0, 0, TAU);
+      g.fill();
+      if (time && (time / 600 + c.x) % 4 < 0.3) return; // моргнули
+      g.fillStyle = '#ffb04a';
+      g.fillRect(s * 0.38, s * 0.58, px * 1.5, px * 1.5);
+      g.fillRect(s * 0.56, s * 0.58, px * 1.5, px * 1.5);
     },
     rings() {}, // круг приземления один на всю область, см. telegraph
   };
@@ -201,6 +214,49 @@
     }
   }
 
+  /* Вязкая лужа: тягучие нити по всей клетке. */
+  function goo(g, { s, ox, oy }, c, time) {
+    const x = ox + c.x * s;
+    const y = oy + c.y * s;
+    const u = s / 16;
+    g.fillStyle = 'rgba(190,150,60,.45)';
+    g.fillRect(x, y, s, s);
+    g.fillStyle = '#d8b860';
+    for (let i = 0; i < 5; i++) {
+      const sway = time ? Math.round(Math.sin(time / 400 + i * 1.7) * 1) : 0;
+      g.fillRect(x + (1 + i * 3) * u, y + (2 + (i * 5) % 7) * u, 2 * u, (6 + (i * 3) % 4 + sway) * u);
+      g.fillRect(x + (i * 3) * u, y + (4 + (i * 5) % 9) * u, 4 * u, 2 * u);
+    }
+    g.fillStyle = '#fff0b8';
+    g.fillRect(x + 5 * u, y + 5 * u, 2 * u, u);
+    g.fillRect(x + 11 * u, y + 9 * u, 2 * u, u);
+  }
+  /* Светящаяся личинка: круг, в котором героя видно стрелкам. */
+  function glow(g, { s, ox, oy, px }, e, reach, time) {
+    const x = ox + (e.x + (e.dx || 0) + 0.5) * s;
+    const y = oy + (e.y + (e.dy || 0) + 0.7) * s;
+    const r = s * (0.75 + (time ? 0.06 * Math.sin(time / 260 + e.x) : 0));
+    const light = g.createRadialGradient(x, y, 0, x, y, r);
+    light.addColorStop(0, 'rgba(130,240,220,.5)');
+    light.addColorStop(1, 'rgba(130,240,220,0)');
+    g.fillStyle = light;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+    if (!reach) return;
+    g.strokeStyle = 'rgba(143,240,224,.55)';
+    g.lineWidth = px;
+    g.setLineDash([px * 4, px * 3]);
+    g.strokeRect(ox + (e.x - reach) * s, oy + (e.y - reach) * s, (reach * 2 + 1) * s, (reach * 2 + 1) * s);
+    g.setLineDash([]);
+  }
+  /* Кокон: сколько ходов до жука. Чем ближе, тем краснее, под конец дрожит рамка. */
+  function ripening(g, { s, ox, oy, px }, e, left, time) {
+    const soon = left <= 2;
+    const color = soon ? '#ff6a4c' : left <= 4 ? '#ffb04a' : '#ffe27a';
+    const shake = soon && time ? Math.sin(time / 45) * px : 0;
+    frame(g, ox + e.x * s + px + shake, oy + e.y * s + px, s - px * 2, px * 1.5, color);
+    label(g, String(left), ox + (e.x + 0.86) * s, oy + (e.y + 0.08) * s, s * 0.46, color);
+  }
+
   function shield(g, { s, ox, oy, px }, e) {
     const [dx, dy] = SIDE[e.facing];
     const x = ox + (e.x + (e.dx || 0)) * s;
@@ -296,6 +352,9 @@
     swapper: [['.....#.', '#######', '.....#.', '.......', '.#.....', '#######', '.#.....'], '#8fd0ff'],
     steady: [['...#...', '..###..', '...#...', '#..#..#', '##.#.##', '.#####.', '...#...'], '#e0b04c'],
     fierce: [['#.....#', '##...##', '###.###', '.#####.', '.##.##.', '..###..', '...#...'], '#ff7a5c'],
+    sticky: [['...#...', '..###..', '..###..', '.#####.', '#######', '#######', '.#####.'], '#d8b860'],
+    acid: [['.#...#.', '...#...', '#.###.#', '..###..', '#.###.#', '...#...', '.#...#.'], '#b4f060'],
+    glowing: [['...#...', '.#.#.#.', '..###..', '#######', '..###..', '.#.#.#.', '...#...'], '#8ff0e0'],
     warden: [['..###..', '.#...#.', '#..#..#', '#.###.#', '#..#..#', '.#...#.', '..###..'], '#ffe27a'],
   };
   const lowered = (e) => e.type === 'shieldbearer' && [2, 5, 6].includes(e.facing); // щит снизу: полоска здоровья выше
@@ -365,11 +424,11 @@
   }
 
   /* Враг, до которого достаёт выстрел или копьё: уголки прицела. */
-  function aim(g, { s, ox, oy, px }, e) {
+  function aim(g, { s, ox, oy, px }, e, hard) { // hard — выстрел с помехой: рамка красная и стрелка вниз
     const x = Math.round(ox + (e.x + (e.dx || 0)) * s);
     const y = Math.round(oy + (e.y + (e.dy || 0)) * s);
     const len = Math.round(s * 0.22);
-    for (const [w, color] of [[px * 2, '#0d0a0d'], [px, '#ffd27a']]) {
+    for (const [w, color] of [[px * 2, '#0d0a0d'], [px, hard ? '#ff7a5c' : '#ffd27a']]) {
       g.fillStyle = color;
       for (const [cx, cy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
         g.fillRect(cx ? x + s - len : x, cy ? y + s - w : y, len, w);
@@ -377,6 +436,9 @@
       }
     }
   }
+
+  const HARD = ['..###..', '..###..', '..###..', '#######', '.#####.', '..###..', '...#...'];
+  const hinder = (g, { s, ox, oy }, e) => glyph(g, HARD, ox + (e.x + (e.dx || 0) + 0.7) * s, oy + (e.y + (e.dy || 0) + 0.5) * s, s * 0.26, '#ff7a5c');
 
   /* Враг виден герою, но не помещается на экран: стрелка у края. */
   function pointerAt({ s, ox, oy }, e, width, height) {
@@ -659,7 +721,7 @@
   });
 
   root.Fx = {
-    telegraph, countdown, sample, fire, infection, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, hold, choice, aim, pointer, pointerAt,
+    telegraph, countdown, sample, fire, infection, goo, glow, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, hold, choice, aim, hinder, pointer, pointerAt,
     text, ring, burst, slash, coins, arrow, bolt, chain, tongue, lob, knives, whirl, pillar, trail, flash,
   };
 })(window);
