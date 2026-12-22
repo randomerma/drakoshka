@@ -661,9 +661,9 @@
     Object.assign(e, { meal: at.id, fed: 0, mode: 'eat' });
     return true;
   }
-  /* Ползёт к ничьему трупу поблизости. */
+  /* Ползёт к ближайшему по пути ничьему трупу. */
   function crawl(w, e) {
-    const bodies = w.s.corpses.filter((k) => !k.owner && dist(k, e) <= R.LARVA.smell);
+    const bodies = w.s.corpses.filter((k) => !k.owner);
     if (!bodies.length) return false;
     const land = terrain(w, e);
     const f = field([cell(e)], land, w);
