@@ -10,7 +10,7 @@
  * Прежние удары (smash, lightning, chain) исполняет combat.js, новые — таблица STRIKES отсюда.
  * Память приёмов на существе: last — прошлый особый приём, пока после него не сделано ничего другого;
  * swapCd, passed — обмены местами (раздел «обмен местами»); bare, steadied — отработавшие особенности;
- * plain — простых ударов подряд; lag — сколько ходов ждёт удобного мига; поля на Cd — перезарядки. */
+ * plain — простых ударов подряд (у Цепного Палача простых нет: ход вплотную не первый); lag — сколько ходов ждёт удобного мига; поля на Cd — перезарядки. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./rules.js'));
@@ -90,7 +90,7 @@
 
   const MITES = new Set(['larva', 'cocoon']); // свои их не лечат, не зовут и не ждут
   /* Свободна ли клетка для e: личинки своих пропускают, меняясь местами, призванные — того, кто призвал. */
-  const vacant = (w, e, c) => !w.who[c] || ((w.who[c].type === 'larva' || (w.who[c].brood === e.id && w.who[c].type !== 'cocoon')) && !MITES.has(e.type) && w.tiles[cell(e)] === FLOOR);
+  const vacant = (w, e, c) => !w.who[c] || ((w.who[c].type === 'larva' || (w.who[c].brood === e.id && w.who[c].type !== 'cocoon')) && !MITES.has(e.type) && w.tiles[cell(e)] === FLOOR && !w.solid(cell(e))); // призрак в мебели местами не меняется
   /* Светящаяся личинка выдаёт героя. */
   const lit = (w) => w.s.enemies.some((e) => e.type === 'larva' && trait(e, 'glowing') && dist(e, w.s.hero) <= R.LARVA.glow);
 
@@ -134,6 +134,10 @@
       (germ || !w.infected[c]) && !(rat && w.anyFire && nearFire(w, c));
   }
 
+  const CARELESS = new Set(['rats', 'larva', 'cocoon']); // раздутых телец не замечают
+  /* Клетка, которую заденет раздутое тельце: своей волей туда не идут. */
+  const blast = (w, e, c) => w.s.swollen.length > 0 && !CARELESS.has(e.type) && w.tiles[c] !== WALL && w.s.swollen.some((b) => b.cells.some((p) => cell(p) === c));
+
   /* Шаг к ближайшей из целей. Другие существа — преграда; если из-за них прохода нет,
    * встаёт за ними. Возвращает true, если сдвинулся. */
   function moveToward(w, e, goals, extra, how) {
@@ -141,11 +145,13 @@
     const base = extra ? (c) => land(c) && extra(c) : land;
     const here = cell(e);
     const own = (c) => vacant(w, e, c);
-    for (const pass of [(c) => base(c) && (own(c) || c === here), (c) => base(c) || c === here]) {
+    const ways = [(c) => base(c) && (own(c) || c === here), (c) => base(c) || c === here];
+    if (w.s.swollen.length && !CARELESS.has(e.type)) ways.unshift((c) => c === here || (base(c) && own(c) && !blast(w, e, c))); // сперва в обход телец
+    for (const pass of ways) {
       const f = field(goals, pass, w);
       let best = -1;
       for (const n of around(w, here)) {
-        if (f[n] < 0 || !base(n) || !own(n) || seals(w, n)) continue;
+        if (f[n] < 0 || !base(n) || !own(n) || blast(w, e, n) || seals(w, n)) continue;
         if (best < 0 || f[n] < f[best]) best = n;
       }
       if (f[here] < 0) continue;
@@ -158,7 +164,7 @@
   function openSteps(w, e) {
     const pass = terrain(w, e);
     const here = cell(e);
-    return around(w, here).filter((n) => pass(n) && !w.who[n] && !seals(w, n));
+    return around(w, here).filter((n) => pass(n) && !w.who[n] && !blast(w, e, n) && !seals(w, n));
   }
 
   function stepAway(w, e) {
@@ -227,18 +233,19 @@
 
   const ROOTED = new Set(['smash', 'charge']); // сдвинули с места — удар сорван
 
-  /* Объявленные удары: клетки и сколько действий героя до каждого. Те, что сработают ещё в эту вражескую фазу, не в счёт. */
+  /* Объявленные удары и раздутые тельца: клетки и сколько действий героя до каждого. Те, что сработают ещё в эту вражескую фазу, не в счёт. */
   function areas(w) {
     return w.s.enemies.filter((e) => e.telegraph).map((e) => ({
       cells: new Set(e.telegraph.cells.map(cell)), in: e.telegraph.in - (w.done && w.done.has(e.id) ? 0 : 1),
-    })).filter((a) => a.in > 0);
+    })).concat(w.s.swollen.map((b) => ({ cells: new Set(b.cells.map(cell)), in: b.at === w.s.turn ? 1 : 0, body: true })))
+      .filter((a) => a.in > 0);
   }
   /* Успеет ли герой уйти и от этой области, и от уже объявленных: идёт по безопасному полу, шаг за ход. */
   function escapable(w, cells, delay) {
     const { hero } = w.s;
     if (hero.heldBy !== null) return false;
     const all = areas(w);
-    if (all.length >= R.AI.maxAreas) return false;
+    if (all.filter((a) => !a.body).length >= R.AI.maxAreas) return false;
     return leaves(w, [...all, { cells: new Set(cells.map(cell)), in: delay }]);
   }
   function leaves(w, all, shut = -1) {
@@ -288,13 +295,13 @@
     return out;
   }
   /* Честный квадрат 3×3 на героя: из возможных тот, что закрывает больше путей прочь от e. */
-  function square(w, e, fits = () => true) {
+  function square(w, e, fits = () => true, delay = 1) {
     const { hero } = w.s;
     let best = null;
     for (const at of block(w, hero, 1)) {
       if (w.tiles[cell(at)] !== FLOOR || !fits(cell(at))) continue;
       const cells = block(w, at, 1);
-      if (!escapable(w, cells, 1)) continue;
+      if (!escapable(w, cells, delay)) continue;
       const score = cells.filter((p) => w.canStand(cell(p)) && dist(p, e) > dist(hero, e)).length;
       if (!best || score > best.score) best = { at, cells, score };
     }
@@ -357,7 +364,7 @@
     let best = null;
     for (let c = 0; c < N; c++) {
       const p = point(c);
-      if (f[c] < 1 || f[c] > range || dist(p, hero) <= dist(e, hero) || !w.heroSees(c)) continue;
+      if (f[c] < 1 || f[c] > range || dist(p, hero) <= dist(e, hero) || !w.heroSees(c) || blast(w, e, c)) continue;
       const score = dist(p, hero) * 2 + (aligned(p, hero) ? 1 : 0);
       if (!best || score > best.score) best = { p, score };
     }
@@ -369,7 +376,7 @@
     e.shoves = 0;
     const land = terrain(w, e);
     const f = field([cell(e)], (c) => land(c) && !w.who[c], w);
-    const spot = around(w, cell(hero)).filter((c) => f[c] > 0 && f[c] <= R.AI.lunge).sort((a, b) => f[a] - f[b])[0];
+    const spot = around(w, cell(hero)).filter((c) => f[c] > 0 && f[c] <= R.AI.lunge && !blast(w, e, c)).sort((a, b) => f[a] - f[b])[0];
     if (spot === undefined || w.meleeCount(e) >= R.AI.maxMelee) return false;
     w.moveEnemy(e, point(spot), 'dash');
     if (w.s.over || e.hp <= 0 || e.mode !== 'chase' || !near(w, e, hero)) return true;
@@ -387,7 +394,8 @@
   /* Кто связал героя ближним боем. */
   const grips = (w, e) => allies(w, e).filter((a) => near(w, a, w.s.hero));
   const nearest = (list, p) => list.slice().sort((a, b) => dist(a, p) - dist(b, p) || a.id - b.id)[0];
-  const areaAt = (w, c, self) => w.s.enemies.some((a) => a !== self && a.telegraph && a.telegraph.cells.some((p) => cell(p) === c));
+  const areaAt = (w, c, self) => w.s.enemies.some((a) => a !== self && a.telegraph && a.telegraph.cells.some((p) => cell(p) === c)) ||
+    w.s.swollen.some((b) => b.cells.some((p) => cell(p) === c));
 
   /* Обстреливают, а подойти нельзя: прочь с глаз. */
   function takeCover(w, e) {
@@ -1147,11 +1155,12 @@
   const landing = (w, e) => (c) => w.tiles[c] === FLOOR && (!w.who[c] || w.who[c] === e) &&
     (!w.solid(c) || SMASHED.has(w.obj[c].type));
 
-  function leap(w, e) {
+  /* delay 2 — по загнанному в угол: за один ход ему не уйти. */
+  function leap(w, e, delay = 1) {
     if (!ready(e, 'leapCd') || e.last === 'leap' || dist(e, w.s.hero) > R.BOSS.leapRange) return false;
     const fits = landing(w, e);
-    const sq = square(w, e, (c) => fits(c) || c === cell(w.s.hero));
-    if (!sq || !announce(w, e, 'leap', sq.cells, 1, { at: sq.at })) return false;
+    const sq = square(w, e, (c) => fits(c) || c === cell(w.s.hero), delay);
+    if (!sq || !announce(w, e, 'leap', sq.cells, delay, { at: sq.at })) return false;
     e.leapCd = (e.free ? R.BOSS.freeLeapCooldown : R.BOSS.leapCooldown) + 1;
     e.hid = false;
     return true;
@@ -1197,50 +1206,55 @@
       return w.solid(c) && SMASHED.has(w.obj[c].type) && dist(point(c), e) < dist(hero, e);
     });
   }
-  /* Смена места: от мечника отскакивает, лучнику простора не даёт — заходит с другого бока. */
+  /* Смена места: без цепей от мечника отскакивает, а на цепях и лучнику простора не даёт — заходит с другого бока. */
   function shift(w, e) {
     const { hero } = w.s;
-    if (hero.kind === 'bow') {
+    if (hero.kind === 'bow' || !e.free) {
       const land = terrain(w, e);
       const f = field([cell(e)], (c) => land(c) && !w.who[c], w);
-      const side = around(w, cell(hero)).filter((c) => f[c] > 0 && f[c] <= R.BOSS.bounce).sort((a, b) => f[a] - f[b] || a - b);
+      const side = around(w, cell(hero)).filter((c) => f[c] > 0 && f[c] <= R.BOSS.bounce && !blast(w, e, c)).sort((a, b) => f[a] - f[b] || a - b);
       if (side.length) return w.moveEnemy(e, point(w.pick(side)), 'dash');
     }
     return bounce(w, e, R.BOSS.bounce);
   }
-  /* Перехват: меняется с героем местами, ставя его к жаровне, к стене или под свой прыжок, и сразу замахивается. */
-  function intercept(w, e) {
+  /* Перехват: меняется с героем местами, ставя его к жаровне, к стене или под свой прыжок, и сразу замахивается.
+   * forced — герой в углу, где его ничем честно не достать: вытаскивает, не выбирая места. */
+  function intercept(w, e, forced = false) {
     if (!ready(e, 'swapCd') || e.last === 'swap' || !canSwap(w, e)) return false;
     const c = cell(e);
     const back = c * 2 - cell(w.s.hero);
     const brazier = around(w, c).some((n) => w.obj[n] && w.obj[n].type === 'brazier');
-    if (!brazier && w.tiles[back] !== WALL && !w.solid(back) && !(ready(e, 'leapCd') && e.last !== 'leap')) return false;
-    if (!w.chance(R.BOSS.swapChance)) return false;
+    if (!forced && !brazier && w.tiles[back] !== WALL && !w.solid(back) && !(ready(e, 'leapCd') && e.last !== 'leap')) return false;
+    if (!forced && !w.chance(R.BOSS.swapChance)) return false;
     e.swapCd = R.BOSS.swapCooldown;
     e.last = 'swap';
     if (w.swapHero(e) && !w.s.over && e.hp > 0) leap(w, e) || throwBrazier(w, e);
     return true;
   }
+  /* Простых ударов у него нет: любой урон объявлен за ход. Ход без приёма — смена места или шаг. */
   function boss(w, e) {
     const { hero } = w.s;
     const B = R.BOSS;
     tick(e, 'cd', 'brazierCd', 'leapCd');
     if (ring(w, e)) return;
     if (near(w, e, hero)) {
-      const plain = e.plain || 0;
-      if (plain && intercept(w, e)) { e.plain = 0; return; }
-      if (plain && w.chance(e.free ? B.freeSpinChance : B.spinChance) && spin(w, e)) { e.plain = 0; return; }
-      if (plain < (e.free ? 1 : 2)) { e.plain = plain + 1; return w.strike(e); }
-      e.plain = 0; // двух простых ударов хватит: приём или смена места
-      return e.free ? shift(w, e) || spin(w, e) : spin(w, e) || shift(w, e);
+      const settled = e.plain > 0;
+      e.plain = 1;
+      if (settled && intercept(w, e)) return;
+      if (w.chance(e.free ? B.freeSpinChance : B.spinChance) && spin(w, e)) return;
+      if (e.free ? leap(w, e) : chainPull(w, e)) return;
+      if (throwBrazier(w, e) || spin(w, e)) return;
+      if (e.tangled || e.last === 'spin') { shift(w, e); return; } // между двумя кругами — другой ход
+      // Герою некуда уйти, замах был бы нечестным: отступить и прыгнуть с разбега либо вытащить его из угла.
+      if (bounce(w, e, B.bounce)) e.hid = true;
+      else intercept(w, e, true);
+      return;
     }
-    if ((e.free || e.hid || sheltered(w, e)) && leap(w, e)) { e.plain = 0; return; }
-    if ((!e.free && chainPull(w, e)) || throwBrazier(w, e)) { e.plain = 0; return; }
-    approach(w, e);
     e.plain = 0;
-    if (!e.free || e.hp <= 0) return;
-    if (near(w, e, hero)) { e.plain = 1; return w.strike(e); } // без цепей: два шага либо шаг и удар
+    if ((e.free || e.hid || sheltered(w, e)) && (leap(w, e) || (e.hid && leap(w, e, 2)))) return;
+    if ((!e.free && chainPull(w, e)) || throwBrazier(w, e)) return;
     approach(w, e);
+    if (e.free && e.hp > 0 && !near(w, e, hero)) approach(w, e); // без цепей — два шага
   }
 
   // ---------- Микроб ----------

@@ -44,7 +44,7 @@
     ghost:           { hp: 44, ac: 12, atk: 10, dmg: [3, 6, 3], str: 0, dex: 1, xp: 3, corpse: false },
     rat_mother:      { hp: 26, ac: 12, atk: 3, dmg: [1, 8, 2], str: 3, dex: 0, xp: 5 },
     garrick:         { hp: 28, ac: 14, atk: 6, dmg: [1, 6, 2], str: 1, dex: 3, xp: 4 },
-    boss:            { hp: 270, ac: 16, freeAc: 13, atk: 13, dmg: [2, 8, 11], str: 5, dex: 0, xp: 10 },
+    boss:            { hp: 240, ac: 16, freeAc: 13, atk: 13, dmg: [2, 8, 11], str: 5, dex: 0, xp: 10 },
     larva:           { hp: 3, ac: 8, atk: 1, dmg: [0, 0, 1], str: -3, dex: -2, xp: 0, corpse: false },
     cocoon:          { hp: 8, ac: 8, atk: 0, dmg: [0, 0, 0], str: 0, dex: -5, xp: 0, corpse: false },
     beetle:          { hp: 16, ac: 14, atk: 5, dmg: [1, 8, 0], str: 2, dex: 0, xp: 1 },
@@ -79,7 +79,7 @@
     feedTurns: 4,          // столько ходов нетронутая ест труп, потом кокон
     hatchTurns: 6,         // столько ходов из кокона выходит жук
     goo: 3,                // сколько ходов держится клейкая лужа
-    acid: [1, 4, 0],
+    acid: [2, 4, 0],       // тельце едкой лопается через ход после смерти
     glow: 2,               // на каком расстоянии от героя светящаяся его выдаёт
   };
   const SLIME = { splitDamage: 9, minHp: 4, plugRange: 4 }; // урон одного удара, от которого делится; далеко ли проём за спиной героя
@@ -118,12 +118,13 @@
     offerBelow: 0.5, offerTurns: 3, stumbleEvery: 3,
     knives: [2, 4, 2], knivesRange: 6, knivesCooldown: 3, smokeTurns: 3, smokeCooldown: 5, bounce: 3,
   };
+  /* Простых ударов у Палача нет: от каждого объявленного можно уйти, зато пропущенный отнимает около трети здоровья. */
   const BOSS = {
-    chainRange: 4, chain: [2, 6, 4], chainCooldown: 4, freeBelow: 0.5,
+    chainRange: 4, chain: [4, 8, 8], chainCooldown: 4, freeBelow: 0.5,
     areaDc: 15,            // спасбросок вдвое снижает урон от удара по области
-    spin: [2, 8, 5], spinChance: 0.6, freeSpinChance: 0.35,
-    brazier: [2, 8, 2], brazierRange: 5, brazierCooldown: 5, brazierFire: 3,
-    leap: [3, 8, 4], leapRange: 7, leapCooldown: 6, freeLeapCooldown: 2, bounce: 3,
+    spin: [4, 8, 12], spinChance: 0.6, freeSpinChance: 0.35,
+    brazier: [4, 8, 8], brazierRange: 5, brazierCooldown: 5, brazierFire: 3,
+    leap: [4, 10, 12], leapRange: 7, leapCooldown: 6, freeLeapCooldown: 2, bounce: 3,
     swapCooldown: 5, swapChance: 0.5, // перехват: обмен местами с героем
   };
   const MICROBE = {
@@ -229,7 +230,7 @@
     dodger:       { charges: [3, 3, 4, 4, 5, 5, 6], hp: [2, 7, 7, 12, 15, 18, 21], evade: true, ac: [0, 0, 1, 1, 1, 2, 2] },
     smokering:    { smoke: [4, 4, 6, 6, 6, 7, 7], hp: [1, 6, 10, 16, 19, 22, 25], charges: 1 },
     madaxe:       { dice: [1, 12], dmg: [4, 5, 7, 7, 8, 9, 10], hit: [0, 0, 0, 1, 1, 1, 2], hp: [2, 2, 2, 7, 10, 13, 16], rooted: true },
-    turtleshell:  { ac: [17, 18, 19, 20, 21, 21, 22], hp: [5, 5, 5, 5, 5, 8, 8], lag: 3 }, // каждый lag-й шаг пропадает
+    turtleshell:  { ac: [17, 18, 19, 20, 21, 21, 22], hp: [2, 2, 2, 2, 2, 5, 5], lag: 5 }, // в бою каждый lag-й шаг пропадает
   };
 
   /* Правила второй волны: радиус спор; с какой ступени вещь снимает проклятую; какие объявленные приёмы — броски (их ловят перчатки). */

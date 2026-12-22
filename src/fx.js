@@ -14,6 +14,7 @@
     brazier_throw: ['255,125,20', '#ffb04a', 'flames', 'flame'], dragon_fire: ['255,130,190', '#ff9cc8', 'flames', 'flame'],
     leap: ['110,205,255', '#a8e2ff', 'rings', 'leap'], charge: ['255,205,50', '#ffe066', 'chevrons', 'charge'],
     spit: ['120,220,50', '#b4f060', 'bubbles', 'plague'], tongue: ['225,75,130', '#ff9ab8', 'chevrons', 'tongue'],
+    swell: ['190,215,20', '#eaff5a', 'bubbles', 'pop'],
     summon: ['60,40,70', '#d0a8e8', 'hole', 'paw'], sack: ['60,40,70', '#d0a8e8', 'hole', 'paw'],
   };
   const lookOf = (attack) => TELEGRAPH[attack] || TELEGRAPH.smash;
@@ -27,6 +28,7 @@
     charge: ['#..#...', '##.##..', '.##.##.', '..##.##', '.##.##.', '##.##..', '#..#...'],
     tongue: ['.#####.', '#.....#', '#######', '..###..', '..###..', '..###..', '...#...'],
     paw: ['.#...#.', '.#.#.#.', '...#...', '#.###.#', '..###..', '.#####.', '..#.#..'],
+    pop: ['#..#..#', '.#...#.', '..###..', '#.###.#', '..###..', '.#...#.', '#..#..#'],
     plague: ['.#...#.', '#######', '.##.##.', '.#####.', '.##.##.', '#######', '.#...#.'],
   };
   /* Щит: какая сторона клетки закрыта (как в Combat.DIRS8: 0 вверх, 1 вправо, 2 вниз, 3 влево, дальше углы от правого верхнего). */
@@ -231,6 +233,27 @@
     g.fillRect(x + 5 * u, y + 5 * u, 2 * u, u);
     g.fillRect(x + 11 * u, y + 9 * u, 2 * u, u);
   }
+  /* Раздутое тельце едкой личинки: img — уже окрашенный рисунок, b.puff — насколько надулось (0..1). */
+  function swollen(g, { s, ox, oy, px }, b, img, time) {
+    const x = ox + (b.x + (b.dx || 0) + 0.5) * s;
+    const y = oy + (b.y + (b.dy || 0) + 0.62) * s;
+    const puff = b.puff === undefined ? 1 : b.puff;
+    const beat = time ? Math.sin(time / 110) : 0;
+    const w = s * (0.72 + puff * 0.4 + beat * 0.05);
+    const h = s * (0.72 + puff * 0.8 + beat * 0.08);
+    g.save();
+    const light = g.createRadialGradient(x, y, 0, x, y, s * 0.62);
+    light.addColorStop(0, 'rgba(210,255,70,.75)');
+    light.addColorStop(1, 'rgba(210,255,70,0)');
+    g.fillStyle = light;
+    g.fillRect(x - s * 0.62, y - s * 0.62, s * 1.24, s * 1.24);
+    g.imageSmoothingEnabled = false;
+    g.drawImage(img, Math.round(x - w / 2), Math.round(y - h * 0.66), Math.round(w), Math.round(h));
+    g.fillStyle = '#f6ffc0'; // пузыри под кожей
+    for (const [i, j] of [[-0.18, -0.02], [0.02, -0.12], [0.16, 0.02]]) g.fillRect(Math.round(x + i * w - px), Math.round(y + j * h - px + beat * px), px * 2, px * 2);
+    g.restore();
+  }
+
   /* Светящаяся личинка: круг, в котором героя видно стрелкам. */
   function glow(g, { s, ox, oy, px }, e, reach, time) {
     const x = ox + (e.x + (e.dx || 0) + 0.5) * s;
@@ -363,7 +386,7 @@
     const bottom = oy + (e.y + (e.dy || 0) + (lowered(e) ? 0.8 : 1)) * s - Math.max(3, px * 2) - px * 3;
     list.forEach((id, i) => {
       const [rows, color] = TRAITS[id] || TRAITS.warden;
-      glyph(g, rows, ox + (e.x + (e.dx || 0)) * s + px, bottom - (i + 1) * (size + px * 2), size, color);
+      glyph(g, rows, ox + (e.x + (e.dx || 0)) * s + px, bottom - (i + 1) * (size + px * 2) + (e.type === 'larva' ? px * 2 : 0), size, color); // у личинки ниже: над ней бывает знак удара
     });
   }
   function traitIcon(id, size = 42) {
@@ -721,7 +744,7 @@
   });
 
   root.Fx = {
-    telegraph, countdown, sample, fire, infection, goo, glow, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, hold, choice, aim, hinder, pointer, pointerAt,
+    telegraph, countdown, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, hold, choice, aim, hinder, pointer, pointerAt,
     text, ring, burst, slash, coins, arrow, bolt, chain, tongue, lob, knives, whirl, pillar, trail, flash,
   };
 })(window);

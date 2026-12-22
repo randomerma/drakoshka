@@ -41,7 +41,7 @@
  *         freeStep — ждём шаг после толчка (если есть и choices, сперва выбор)
  *         charges { слот: остаток } — нет записи, значит полные; mark — номер помеченного врага (vendetta) или null;
  *         pact — следующее попадание усилено (bloodpact); spores, unseen — сколько ходов ещё держатся споры и дым кольца;
- *         veilAt — с какого хода снова действует wavercloak; steps — счёт шагов turtleshell (2 — следующий пропадёт)
+ *         veilAt — с какого хода снова действует wavercloak; steps — счёт шагов turtleshell в бою (lag − 1 — следующий пропадёт)
  *   враг: staggered — следующая атака с помехой; pinned — пропустит следующий шаг; open — открыт: по нему бьют
  *         с преимуществом, ближайший ход он пропустит; low — щит опущен (защита как сбоку) до своего хода; rally — { left } или null: ранен и бежит за подмогой
  *         traits: [id] — случайные особенности (Content.TRAITS: name, one, many, about, answer), нет поля — нет и их; врождённые
@@ -52,6 +52,7 @@
  *         shut — захлопнулся: защита от дальних атак +4; swallowed — { item, effect } у сундука: вещь и готовая строка, что она ему даёт
  *         (до раскрытия не показывать!); spores — сколько ходов на нём споры: удары по нему с помехой
  *   hero.wound, woundLeft — рана от мимика; hero.scared — сколько ходов атаки героя с помехой
+ *   swollen — раздутые тельца едких личинок [{ id, x, y, at, cells }]: at — ход, когда раздулось, cells — кого заденет; клетку не занимают
  *   lurkers — исчезнувшие мимики-двери; экрану про них знать не положено
  *         brood — номер призвавшего (награды нет); fresh — только вышел, первый ход пропустит
  *   goo: [ { x, y, left } ] — вязкие лужи клейких личинок: первая попытка выйти тратит ход (message stuck), вторая удаётся;
@@ -91,7 +92,10 @@
  *   swap      { who, target, from, to, success } обмен местами: who встал с from на to, target ('hero' или номер врага) — с to на from.
  *             success: false — герой устоял, все на местах. Событий move при обмене нет. Перед swap — два roll contest,
  *             у шамана со своим бойцом и у врага с личинкой (она пропускает своих) бросков нет. После обмена у героя всегда есть ход до удара по области
- *   burst     { who, x, y }                      едкая личинка лопнула, дальше damage cause acid всем вплотную
+ *   swell     { x, y, cells, in: 1, from? }      тельце убитой едкой личинки раздулось: лопнет сразу после следующего хода героя и ранит всех
+ *             на cells. Приходит снова, если отсрочка продлена (шаг героя пропал) или тельце сдвинули: from — где лежало
+ *   swell_gone { x, y }                          тельце столкнули в яму или пропасть, взрыва не будет
+ *   burst     { who, x, y }                      тельце лопнуло, дальше damage cause acid всем вплотную
  *   goo { cells }  goo_out { cells }             вязкая лужа появилась, высохла
  *   cocoon    { who, x, y }                      личинка окуклилась (type теперь cocoon, cd — ходов до жука)
  *   hatch     { who, x, y }                      из кокона вышел жук (type теперь beetle, номер прежний)
@@ -609,13 +613,47 @@
         this.emit({ kind: 'goo', cells: [xy(e)] });
       }
       if (!AI.trait(e, 'acid') || s.over) return;
-      this.emit({ kind: 'burst', who: e.id, ...xy(e) });
-      const total = this.dice('damage', 'acid', 'area', R.LARVA.acid);
-      if (near(this, e, s.hero)) this.hurtHero(total, 'acid', 'acid');
-      for (const a of s.enemies.filter((q) => !q.disguised && near(this, q, e))) {
+      s.swollen = [...s.swollen, this.swell({ id: e.id, ...xy(e) })];
+    }
+    /* Тельце раздулось: лопнет не раньше, чем герой сделает полный ход. */
+    swell({ id, x, y }, from) {
+      const cells = [{ x, y }, ...around(this, cell({ x, y })).filter((c) => this.tiles[c] !== WALL).map(point)];
+      this.emit({ kind: 'swell', x, y, cells: cells.map(xy), in: 1, ...(from ? { from: xy(from) } : {}) });
+      return { id, x, y, at: this.s.turn, cells };
+    }
+    /* Тельца, пережившие ход героя, лопаются — раньше, чем сдвинется кто-либо ещё. Убитая взрывом едкая раздувается сама. */
+    popSwollen() {
+      const { s } = this;
+      const ripe = s.swollen.filter((b) => b.at < s.turn);
+      if (!ripe.length) return;
+      s.swollen = s.swollen.filter((b) => b.at >= s.turn);
+      for (const b of ripe) {
+        const inside = new Set(b.cells.map(cell));
+        this.emit({ kind: 'burst', who: b.id, ...xy(b) });
+        const total = this.dice('damage', 'acid', 'area', R.LARVA.acid);
+        if (inside.has(cell(s.hero))) this.hurtHero(total, 'acid', 'acid');
+        for (const a of s.enemies.filter((q) => !q.disguised && !this.walled(q) && inside.has(cell(q)))) {
+          if (s.over) return;
+          if (a.hp > 0) this.hurtEnemy(a, total, 'acid', 'acid');
+        }
         if (s.over) return;
-        this.hurtEnemy(a, total, 'acid', 'acid');
       }
+    }
+    /* Герой шагнул, но шаг пропал: рядом с тельцем ему дают ещё ход. */
+    holdSwollen() {
+      const { s } = this;
+      s.swollen = s.swollen.map((b) => (b.at < s.turn && b.cells.some((p) => dist(p, s.hero) === 0) ? this.swell(b) : b));
+    }
+    /* Герой толкнул тельце на клетку дальше; яма и пропасть его глотают. false — некуда. */
+    shoveSwollen(b, dx, dy) {
+      const { s } = this;
+      const to = { x: b.x + dx, y: b.y + dy };
+      const c = cell(to);
+      if (AI.corner(this, cell(b), c) >= 0 || this.tiles[c] === WALL || (this.solid(c) && !this.isPit(c))) return false;
+      s.swollen = s.swollen.filter((q) => q !== b);
+      if (this.dropAt(c)) this.emit({ kind: 'swell_gone', x: b.x, y: b.y });
+      else s.swollen.push({ ...this.swell({ ...b, ...to }, b), at: b.at });
+      return true;
     }
     /* Личинка доела труп и окуклилась; через hatchTurns ходов — жук. */
     turnInto(e, type, more) {
@@ -1747,6 +1785,8 @@
 
     endTurn() {
       const { s } = this;
+      this.popSwollen();
+      if (s.over) return;
       const order = s.enemies.slice().sort((a, b) => dist(a, s.hero) - dist(b, s.hero) || (a.type === 'larva') - (b.type === 'larva') || a.id - b.id); // личинки последними: ударят только трое
       if (this.fought) this.fightNoise();
       for (const e of order) {
@@ -1964,6 +2004,7 @@
     s.infection = [];
     s.smoke = [];
     s.goo = [];
+    s.swollen = [];
     s.lurkers = [];
     s.hero.scared = 0;
     s.dragonFire = null;
@@ -1986,7 +2027,7 @@
         charges: {}, mark: null, pact: false, spores: 0, unseen: 0, veilAt: 0, steps: 0, wound: 0, woundLeft: 0, scared: 0,
       },
       choices: [], foes: 0, itemFound: false, exitOpen: false,
-      map: null, enemies: [], corpses: [], fires: [], infection: [], smoke: [], goo: [], lurkers: [], dragonFire: null, dragonCd: 0,
+      map: null, enemies: [], corpses: [], fires: [], infection: [], smoke: [], goo: [], swollen: [], lurkers: [], dragonFire: null, dragonCd: 0,
     };
     s.hero.ac = Items.stats(s.hero).ac;
     const rng = { // тот же генератор, что в мире, но до его появления
@@ -2009,6 +2050,7 @@
       fires: s.fires.map((f) => ({ ...f })),
       infection: s.infection.map((f) => ({ ...f })),
       goo: (s.goo || []).map((q) => ({ ...q })),
+      swollen: (s.swollen || []).slice(), // тельца на месте не правят, только заменяют
       smoke: (s.smoke || []).map((q) => ({ ...q })), // в старых сохранениях дыма нет
       lurkers: (s.lurkers || []).map((e) => ({ ...e })),
     };
@@ -2124,9 +2166,10 @@
       if (w.goo[cell(hero)] && !hero.mired) {
         hero.mired = true;
         w.emit({ kind: 'message', id: 'stuck', who: 'hero' });
+        w.holdSwollen();
         return true;
       }
-      if (Items.stumbles(w)) return true;
+      if (Items.stumbles(w)) { w.holdSwollen(); return true; }
       // Постоял рядом с мимиком и уходит — тот хватает.
       for (const q of around(w, cell(hero))) {
         const e = w.who[q];
@@ -2210,7 +2253,8 @@
         if (o && o.type === 'brazier') w.tipBrazier(o, dx, dy);
         else if (o && o.type === 'column') w.toppleColumn(o, dx, dy);
         else {
-          w.emit({ kind: 'message', id: 'no_target' });
+          const body = w.s.swollen.find((b) => dist(b, a) === 0);
+          if (!body || !w.shoveSwollen(body, dx, dy)) w.emit({ kind: 'message', id: 'no_target' });
           return true;
         }
         return STEP_LEFT;

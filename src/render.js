@@ -534,6 +534,27 @@
     return dimmed.get(img);
   }
 
+  /* Личинка с особенностью: тело окрашено, чтобы её было видно и в кучке. */
+  const TINTS = { acid: 'rgba(120,235,30,.62)', sticky: 'rgba(255,165,20,.6)', glowing: 'rgba(60,225,255,.62)' };
+  const tints = new Map();
+  function tinted(img, id) {
+    if (!TINTS[id]) return img;
+    if (!tints.has(img)) tints.set(img, {});
+    const made = tints.get(img);
+    if (!made[id]) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const g = canvas.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(img, 0, 0, 64, 64);
+      g.globalCompositeOperation = 'source-atop';
+      g.fillStyle = TINTS[id];
+      g.fillRect(0, 0, 64, 64);
+      made[id] = canvas;
+    }
+    return made[id];
+  }
+
   /* Запасной значок для рисунка на странице, если файла нет. */
   const spare = (name) => (PROCEDURAL[name] ? makeSprite(...PROCEDURAL[name]).toDataURL() : '');
 
@@ -872,6 +893,7 @@
         if (highlight) g.globalAlpha = alpha * (a.hp === undefined ? 0.45 : 0.75); // живых видно лучше обстановки
         if (MARK[a.name] && !dx && !dy && !lift) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
         let img = a.searched ? dim(sprites[a.name]) : sprites[frameOf(a.name, a.pose)] || sprites[a.name];
+        if (a.tint) img = tinted(img, a.tint);
         const mirrored = a.flip && !tilt;
         if (mirrored) { // зеркально вокруг середины фигуры
           g.save();
@@ -981,5 +1003,5 @@
     return n < 0.7 ? 'floor_1' : n < 0.88 ? 'floor_2' : 'floor_3';
   }
 
-  root.MapRender = { createView, spare, isHiddenMimic, VIEW_RADIUS, TEXTURES };
+  root.MapRender = { createView, spare, tinted, isHiddenMimic, VIEW_RADIUS, TEXTURES };
 })(typeof self !== 'undefined' ? self : this);

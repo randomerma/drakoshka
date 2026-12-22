@@ -219,7 +219,7 @@
     ['smoke', (n) => `Дым: враги теряют вас из виду (ходов: ${n.smoke}). Ваша атака его развеет`],
     ['charges', (n) => `Зарядов на этаж: ${n.charges}`],
     ['rooted', () => 'Проклятие: рядом с врагом нельзя отойти'],
-    ['lag', (n) => `Проклятие: каждый ${n.lag}-й шаг пропадает, ход потрачен`],
+    ['lag', (n) => `Проклятие: в бою каждый ${n.lag}-й шаг пропадает, ход потрачен`],
   ];
   function describe(it, hero = null) {
     const n = numbers(it);
@@ -453,10 +453,12 @@
 
   /* «Топор безумца» не отпускает от врага. */
   const rooted = (w) => !!w.gear.rooted && w.s.enemies.some((e) => w.near(e, w.s.hero) && w.fair(e));
-  /* «Панцирь черепахи»: этот шаг пропадает. */
+  /* Бой: герой видит раскрытого врага, который о нём знает. */
+  const inFight = (w) => w.s.enemies.some((e) => (e.mode === 'chase' || e.mode === 'flee') && w.fair(e) && w.heroSees(cellOf(w, e)));
+  /* «Панцирь черепахи»: этот шаг пропадает. Вне боя шаги не считаются. */
   function stumbles(w) {
     const { hero } = w.s;
-    if (!w.gear.lag) return false;
+    if (!w.gear.lag || !inFight(w)) return false;
     hero.steps = ((hero.steps || 0) + 1) % w.gear.lag;
     if (hero.steps) return false;
     say(w, 'stumble');
