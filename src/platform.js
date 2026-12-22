@@ -5,7 +5,8 @@
 
   const SAVE_KEY = 'dungeon.save';
   const PREF_KEY = 'dungeon.speed';
-  const SAVE_VERSION = 1;
+  const BEST_KEY = 'dungeon.best';
+  const SAVE_VERSION = 2;
   const SCRIPT = 'https://telegram.org/js/telegram-web-app.js';
   const COLOR = { header: '#17131a', back: '#08070a' };
 
@@ -31,6 +32,13 @@
     return data;
   }
 
+  const itemOk = (item) => !!root.Items.ITEMS[item.id] && Number.isInteger(item.tier) && Number.isInteger(item.plus);
+  const gearOk = (hero) => ['sword', 'bow'].includes(hero.kind) && Number.isFinite(hero.gold) &&
+    Object.keys(root.Items.SLOTS).every((slot) => hero.gear[slot] === null || itemOk(hero.gear[slot])) &&
+    Array.isArray(hero.feats) && hero.feats.every((id) => root.Items.FEATS[id]);
+  const choiceOk = (c) => c.options.length > 0 &&
+    (c.kind === 'item' ? c.options.every(itemOk) : c.kind === 'feat' && c.options.every((id) => root.Items.FEATS[id]));
+
   function check(data) {
     const { W, H } = root.MapGen;
     const { state, explored } = data;
@@ -40,6 +48,7 @@
       typeof explored === 'string' && explored.length === W * H &&
       [hero.hp, hero.maxHp, hero.level, hero.xp, hero.potions, state.floor, state.rng].every(Number.isFinite) &&
       hero.hp > 0 && [hero, ...enemies, ...map.objects].every(cellOk) &&
+      gearOk(hero) && Array.isArray(state.choices) && state.choices.every(choiceOk) &&
       enemies.every((e) => root.Rules.ENEMIES[e.type] && Number.isFinite(e.hp)) &&
       map.objects.every((o) => root.Content.OBJECTS[o.type]) && Array.isArray(map.walls) && Array.isArray(map.rooms);
     if (!ok) return null;
@@ -50,6 +59,10 @@
 
   const readSpeed = () => quiet(() => root.localStorage.getItem(PREF_KEY), null);
   const writeSpeed = (value) => quiet(() => root.localStorage.setItem(PREF_KEY, value));
+
+  /* Лучший результат на этом устройстве: число очков. */
+  const readBest = () => { const n = Number(quiet(() => root.localStorage.getItem(BEST_KEY), 0)); return Number.isFinite(n) ? n : 0; };
+  const writeBest = (value) => quiet(() => root.localStorage.setItem(BEST_KEY, String(value)));
 
   // ---------- вибрация ----------
 
@@ -99,5 +112,5 @@
     for (const event of ['safeAreaChanged', 'contentSafeAreaChanged', 'fullscreenChanged']) call('onEvent', event, insets);
   }
 
-  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
+  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readBest, writeBest, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
 })(window);

@@ -19,6 +19,8 @@
   const CAMP_FLOORS = [2, 5];
   const MIN_CHASM_DETOUR = 3;    // во сколько раз обход длиннее прямой через пропасть
   const MIN_COVERS = 2;
+  const MIN_EXIT_FROM_BOSS = 3;
+  const KEPT_DEAD_ENDS = 2;
   const MAX_ATTEMPTS = 2000;
   const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
   const STEPS = [-W, 1, W, -1]; // те же направления в номерах клеток
@@ -452,11 +454,22 @@
       joined.push(best.b);
     }
 
+    /* Этаж 3: пара тупиковых комнат со входом сверху или снизу остаётся без петель —
+     * одна станет тайником. Сперва те, вход в которые виден снаружи. */
+    const deadEnds = floor !== MEDICINE_FLOOR ? [] : linkable
+      .filter((r) => r.role === 'room')
+      .map((room) => ({ room, ways: openings.filter((o) => o.rooms[0] === room.id) }))
+      .filter(({ ways }) => ways.length === 1 && !ways[0].horizontal)
+      .sort((a, b) => (b.ways[0].side === 2) - (a.ways[0].side === 2))
+      .slice(0, KEPT_DEAD_ENDS).map((e) => e.room);
+    if (floor === MEDICINE_FLOOR && !deadEnds.length) return null;
+
     // Дополнительные связи дают 1-2 петли. Разлом одну из них разрывает, поэтому с ним их две.
     const wanted = rift ? 2 : rng.int(1, 2);
     const extra = [];
-    for (const a of linkable) {
-      for (const b of linkable) {
+    const loopable = linkable.filter((r) => !deadEnds.includes(r));
+    for (const a of loopable) {
+      for (const b of loopable) {
         if (a.id < b.id && !linked.has(key(a, b)) && !sameRift(a, b)) extra.push({ a, b, g: gap(a, b) });
       }
     }
@@ -573,34 +586,88 @@
     const lanes = []; // клетки коридоров
     corridor.forEach((c, i) => { if (c) lanes.push({ x: i % W, y: Math.floor(i / W) }); });
 
-    // ----- старт и цель: самая далёкая пара комнат (цель 1-4 — лестница, 5 — дракошка) -----
+    // ----- старт и цель: самая далёкая пара комнат (цель 1-4 — лестница, 5 — выход в арене) -----
     if (rooms.some((r) => !cellsOf(r).length)) return null;
     const centers = rooms.map(middle);
     const lair = rooms.find((r) => r.role === 'lair');
+    const arena = rooms.find((r) => r.role === 'arena');
     if (lair) centers[lair.id] = { x: lair.x + (lair.w >> 1), y: lair.back };
-    let best = null;
-    for (const a of rooms) {
-      if (a.role !== 'room' || a.rift) continue;
-      const dist = distances(centers[a.id].x, centers[a.id].y, isFloor);
-      for (const b of rooms) {
-        if (floor === MAX_FLOOR ? b !== lair : b.id <= a.id || b.rift) continue;
-        const d = dist[idx(centers[b.id].x, centers[b.id].y)];
-        if (d < 0) return null;
-        if (!best || d > best.d) best = { a, b, d };
+    const fields = rooms.map((r) => (r.role === 'room' && !r.rift ? distances(centers[r.id].x, centers[r.id].y, isFloor) : null));
+    const farthest = (skip) => {
+      let top = null;
+      for (const a of rooms) {
+        if (!fields[a.id] || a === skip) continue;
+        for (const b of rooms) {
+          if (floor === MAX_FLOOR ? b !== lair : b.id <= a.id || b.rift || b === skip) continue;
+          const d = fields[a.id][idx(centers[b.id].x, centers[b.id].y)];
+          if (!top || d > top.d) top = { a, b, d };
+        }
       }
+      return top;
+    };
+    const hideout = floor === MEDICINE_FLOOR ? pickHideout() : null;
+    if (floor === MEDICINE_FLOOR && !hideout) return null;
+    const best = hideout ? hideout.pair : farthest(null);
+    if (best.d < 0) return null;
+
+    /* Этаж 3: тайник — тупиковая комната в стороне от кратчайшего пути. Старт и лестницу выбираем
+     * среди остальных. Вход только сверху или снизу: тогда, открывшись, он не рождает новых фасадов.
+     * Комнаты, у которых трещину видно снаружи, предпочтительнее. */
+    function pickHideout() {
+      const options = [];
+      for (const room of rooms) {
+        const ways = openings.filter((o) => o.rooms.includes(room.id));
+        if (!fields[room.id] || ways.length !== 1 || ways[0].horizontal) continue;
+        const pair = farthest(room);
+        if (pair.d < MIN_GOAL_DISTANCE) continue;
+        const from = fields[pair.a.id];
+        const to = fields[pair.b.id];
+        const detour = Math.min(...cellsOf(room).map((p) => from[idx(p.x, p.y)] + to[idx(p.x, p.y)] - pair.d));
+        if (detour >= MIN_MEDICINE_DETOUR) options.push({ room, way: ways[0], pair, detour, cracked: ways[0].side === 2 });
+      }
+      options.sort((a, b) => b.cracked - a.cracked || b.detour - a.detour || a.room.id - b.room.id);
+      return options[0];
     }
+
     let startRoom = best.a;
     let goalRoom = best.b;
     if (floor !== MAX_FLOOR && rng.chance(0.5)) [startRoom, goalRoom] = [goalRoom, startRoom];
     const start = centers[startRoom.id];
-    const goal = centers[goalRoom.id];
     reserved[idx(start.x, start.y)] = 1;
 
     const fromStart = distances(start.x, start.y, isFloor);
-    const totalFloor = tiles.reduce((n, t) => n + (t === FLOOR ? 1 : 0), 0);
+    let totalFloor = tiles.reduce((n, t) => n + (t === FLOOR ? 1 : 0), 0);
     if (fromStart.reduce((n, d) => n + (d >= 0 ? 1 : 0), 0) !== totalFloor) return null;
+    const dragon = lair ? { type: 'dragon_sick', ...centers[lair.id] } : null;
+    const goal = arena ? pickExit() : centers[goalRoom.id];
+    if (!goal) return null;
     const goalDistance = fromStart[idx(goal.x, goal.y)];
     if (goalDistance < MIN_GOAL_DISTANCE) return null;
+
+    /* Выход из подземелья: в арене, поодаль от босса. */
+    function pickExit() {
+      const p = centers[arena.id];
+      const cells = cellsOf(arena).filter((q) => fromStart[idx(q.x, q.y)] >= MIN_GOAL_DISTANCE &&
+        Math.abs(p.x - q.x) + Math.abs(p.y - q.y) >= MIN_EXIT_FROM_BOSS);
+      return cells.length ? rng.pick(cells) : null;
+    }
+
+    // ----- тайник: дальше всё строится при закрытом входе -----
+    let secret = null;
+    let medicine = null;
+    if (lair) sealRoom(lair, openings.find((o) => o.rooms.includes(lair.id)));
+    if (hideout) {
+      sealRoom(hideout.room, hideout.way);
+      medicine = { type: 'medicine', ...rng.pick(cellsOf(hideout.room)) };
+    }
+
+    function sealRoom(room, way) {
+      secret = { room, entry: { x: way.x, y: way.y }, cracked: !contains(room, { x: way.x, y: way.y + 1 }) };
+      tiles[idx(way.x, way.y)] = WALL;
+      if (way.outer) reserved[idx(way.outer.x, way.outer.y)] = 1; // перед входом ничего не ставим
+      const shut = distances(start.x, start.y, isFloor);
+      totalFloor = shut.reduce((n, d) => n + (d >= 0 ? 1 : 0), 0);
+    }
     const banks = rift && splitBanks();
     if (rift && !banks) return null;
 
@@ -692,32 +759,21 @@
       return null;
     }
 
-    // Цель считается преградой, чтобы лестницу всегда можно было обойти.
+    // Цель считается преградой, чтобы лестницу и выход всегда можно было обойти.
     if (!occupy([{ x: goal.x, y: goal.y, solid: true, reach: true }])) return null;
 
-    const ordinary = rooms.filter((r) => r.role === 'room' && r !== startRoom && !r.rift);
+    const ordinary = rooms.filter((r) => r.role === 'room' && r !== startRoom && !r.rift && r !== secret?.room);
     const inner = ordinary.filter((r) => r !== goalRoom);
 
-    // ----- этаж 3: лекарство в комнате, дальше всех отстоящей от кратчайшего пути -----
-    let medicine = null;
-    let medicineRoom = null;
-    if (floor === MEDICINE_FLOOR) {
-      const toGoal = distances(goal.x, goal.y, isFloor);
-      const detour = (p) => fromStart[idx(p.x, p.y)] + toGoal[idx(p.x, p.y)] - goalDistance;
-      const roomDetour = (r) => Math.min(...cellsOf(r).map(detour));
-      medicineRoom = inner.reduce((a, b) => (roomDetour(b) > roomDetour(a) ? b : a));
-      if (roomDetour(medicineRoom) < MIN_MEDICINE_DETOUR) return null;
-      medicine = rng.shuffle(cellsOf(medicineRoom)).find((p) =>
-        occupy([{ x: p.x, y: p.y, solid: true, reach: true }]));
-      if (!medicine) return null;
-      record({ type: 'medicine', x: medicine.x, y: medicine.y });
+    if (medicine) {
+      occupy([{ x: medicine.x, y: medicine.y }]);
+      record(medicine);
     }
 
     // Безопасная комната с костром, без врагов. На этаже 5 до неё можно дойти, минуя арену.
     let campRoom = null;
     if (CAMP_FLOORS.includes(floor)) {
-      const hall = rooms.find((r) => r.role === 'arena');
-      const early = distances(start.x, start.y, (x, y) => isFloor(x, y) && !(hall && contains(hall, { x, y })));
+      const early = distances(start.x, start.y, (x, y) => isFloor(x, y) && !(arena && contains(arena, { x, y })));
       const places = inner.filter((r) => cellsOf(r).some((p) => early[idx(p.x, p.y)] >= 0));
       if (!places.length) return null;
       campRoom = rng.pick(places);
@@ -764,7 +820,6 @@
     }
 
     let boss = null;
-    const arena = rooms.find((r) => r.role === 'arena');
     if (arena) {
       const p = middle(arena);
       if (!occupy([{ x: p.x, y: p.y, solid: true, reach: true }])) return null;
@@ -931,7 +986,8 @@
 
     /* Мимик стоит там, где настоящему предмету не место. Обойти его можно всегда. */
     function placeMimic() {
-      const odd = (disguise) => (p) => isSuspicious({ tiles, rooms, openings }, disguise, p.x, p.y);
+      const nearSecret = (p) => secret && Math.abs(p.x - secret.entry.x) <= 1 && Math.abs(p.y - secret.entry.y) <= 1;
+      const odd = (disguise) => (p) => !nearSecret(p) && isSuspicious({ tiles, rooms, openings }, disguise, p.x, p.y);
       const homes = hostile.filter((r) => !r.theme || THEMES[r.theme].enemies.includes('mimic'));
       const spots = {
         chest: () => putActor(lanes.filter((p) => available(p.x, p.y) && far(p) && odd('chest')(p) &&
@@ -978,7 +1034,7 @@
 
     // ----- обстановка обычных комнат и коридоров -----
     const common = Object.keys(OBJECTS).filter((t) => OBJECTS[t].weight > 0 && between(OBJECTS[t].floors, floor));
-    const plain = rooms.filter((r) => r.role === 'room' && !r.theme && !r.rift);
+    const plain = rooms.filter((r) => r.role === 'room' && !r.theme && !r.rift && r !== secret?.room);
     for (const room of plain) {
       const types = room === startRoom ? common.filter((t) => !OBJECTS[t].hazard) : common;
       const amount = Math.max(2, Math.round((room.w * room.h) / 9)) + rng.int(0, 1);
@@ -993,9 +1049,14 @@
       if (available(p.x, p.y) && occupy([item])) record(item);
     }
 
+    if (medicine) { // в тайнике только мелочь под ногами
+      for (let n = rng.int(1, 3); n > 0; n--) putObject(rng.pick(decor), secret.room);
+    }
+
     if (medicine) { // преграды могли сдвинуть кратчайший путь — перепроверяем по готовой карте
       const solid = new Set(objects.filter((o) => o.blocks).map((o) => idx(o.x, o.y)));
-      const walkable = (x, y) => isFloor(x, y) && !solid.has(idx(x, y));
+      const entry = idx(secret.entry.x, secret.entry.y);
+      const walkable = (x, y) => (isFloor(x, y) && !solid.has(idx(x, y))) || idx(x, y) === entry;
       const a = distances(start.x, start.y, walkable);
       const b = distances(goal.x, goal.y, walkable);
       const m = idx(medicine.x, medicine.y);
@@ -1008,7 +1069,23 @@
       if (!DIRS.some(([dx, dy]) => early[idx(fire.x + dx, fire.y + dy)] >= 0)) return null;
     }
 
-    const doors = openings.filter((o) => o.rooms.length > 1 || rng.chance(0.75));
+    const lever = secret && placeLever();
+    if (secret && !lever) return null;
+
+    /* Рычаг — на фасаде в другой комнате, под ним остаётся свободная клетка. */
+    function placeLever() {
+      const { entry } = secret;
+      const spots = rooms.filter((r) => r !== startRoom && r !== secret.room).map((r) => cellsOf(r).filter((p) =>
+        isWall(p.x, p.y - 1) && free(p.x, p.y) && Math.max(Math.abs(p.x - entry.x), Math.abs(p.y - 1 - entry.y)) > 1))
+        .filter((cells) => cells.length);
+      if (!spots.length) return null;
+      const p = rng.pick(rng.pick(spots));
+      reserved[idx(p.x, p.y)] = 1;
+      return { x: p.x, y: p.y - 1 };
+    }
+
+    const passages = secret ? openings.filter((o) => o.x !== secret.entry.x || o.y !== secret.entry.y) : openings;
+    const doors = passages.filter(() => rng.chance(0.75));
     if (!doors.length) return null;
     for (const o of doors) {
       objects.push({ type: 'door', x: o.x, y: o.y, blocks: false, opaque: true, horizontal: o.horizontal });
@@ -1016,18 +1093,20 @@
 
     return {
       w: W, h: H, floor, tiles, start, goal, objects,
-      stairs: lair ? null : goal, dragon: lair ? { type: 'dragon_sick', x: goal.x, y: goal.y } : null,
+      stairs: lair ? null : goal, exit: lair ? { x: goal.x, y: goal.y } : null, dragon,
+      secret: secret && { lever, entry: secret.entry, room: secret.room.id, open: false },
       enemies, boss, npc, loops,
       rooms: rooms.map((r) => ({
         id: r.id, x: r.x, y: r.y, w: r.w, h: r.h, role: r.role, theme: r.theme || null,
-        start: r === startRoom, camp: r === campRoom, medicine: r === medicineRoom, rift: !!r.rift,
+        start: r === startRoom, camp: r === campRoom, medicine: !!medicine && r === secret.room, rift: !!r.rift,
+        secret: r === secret?.room,
       })),
       rift: rift ? {
         room: rift.room.id, chasm: rift.chasm, covers,
         near: banks.near.map(({ x, y }) => ({ x, y })), far: banks.far.map(({ x, y }) => ({ x, y })),
       } : null,
       walls: decorateWalls(),
-      openings: openings.map((o) => ({ x: o.x, y: o.y, horizontal: o.horizontal })),
+      openings: passages.map((o) => ({ x: o.x, y: o.y, horizontal: o.horizontal })),
       danger: { budget, spent: budget - left },
       goalDistance,
     };
@@ -1035,15 +1114,20 @@
     /* Фасады — стены, под которыми пол или пропасть. Накладки не стоят рядом и над проёмами, факелы — не гуще 4 клеток. */
     function decorateWalls() {
       const list = [];
-      const overlays = Object.keys(WALLS.overlays);
+      const overlays = Object.keys(WALLS.overlays).filter((o) => WALLS.overlays[o].weight > 0);
+      const marks = secret ? [ // рычаг и вход в тайник; рядом с ними других накладок нет
+        { ...lever, overlay: 'wall_lever' }, { ...secret.entry, overlay: secret.cracked ? 'wall_crack' : null }] : [];
       for (let y = 0; y < H - 1; y++) {
         for (let x = 0; x < W; x++) {
           if (!isWall(x, y) || isWall(x, y + 1)) continue;
           const wall = { x, y, front: weighted(WALLS.fronts, (f) => f.weight).id, overlay: null };
           const close = (w, d) => w.overlay && Math.max(Math.abs(w.x - x), Math.abs(w.y - y)) <= d;
+          const mark = marks.find((m) => m.x === x && m.y === y);
+          if (mark) wall.overlay = mark.overlay;
+          const nearMark = marks.some((m) => Math.max(Math.abs(m.x - x), Math.abs(m.y - y)) <= 1);
           const overOpening = openings.some((o) => o.x === x && o.y === y + 1);
           const fakeDoor = enemies.some((e) => e.disguise === 'door' && e.x === x && e.y === y);
-          if (!overOpening && !fakeDoor && rng.chance(WALLS.chance) && !list.some((w) => close(w, 1))) {
+          if (!nearMark && !overOpening && !fakeDoor && rng.chance(WALLS.chance) && !list.some((w) => close(w, 1))) {
             const allowed = overlays.filter((o) => !WALLS.overlays[o].light ||
               !list.some((w) => WALLS.overlays[w.overlay]?.light && close(w, 4)));
             wall.overlay = weighted(allowed, (o) => WALLS.overlays[o].weight);

@@ -123,6 +123,23 @@
   const badge = (g, { s, ox, oy }, e, text, color) =>
     label(g, text, ox + (e.x + (e.dx || 0) + 0.86) * s, oy + (e.y + (e.dy || 0) + 0.06) * s, s * 0.4, color);
 
+  /* Сбит с толку: звёздочки кружат над головой. */
+  function stars(g, { s, ox, oy, px }, e, time) {
+    const x = ox + (e.x + (e.dx || 0) + 0.5) * s;
+    const y = oy + (e.y + (e.dy || 0) + 0.02) * s;
+    const u = px * 1.1;
+    for (let i = 0; i < 3; i++) {
+      const a = time / 260 + i * TAU / 3;
+      const cx = Math.round(x + Math.cos(a) * s * 0.3);
+      const cy = Math.round(y + Math.sin(a) * s * 0.1);
+      for (const [r, color] of [[u + px, '#0d0a0d'], [u, '#ffe27a']]) {
+        g.fillStyle = color;
+        g.fillRect(cx - r * 1.5, cy - r * 0.5, r * 3, r);
+        g.fillRect(cx - r * 0.5, cy - r * 1.5, r, r * 3);
+      }
+    }
+  }
+
   function label(g, text, x, y, size, color) {
     g.font = '700 ' + Math.round(size) + 'px Consolas, "Courier New", monospace';
     g.textAlign = 'center';
@@ -155,14 +172,32 @@
     frame(g, x + px, y + px, s - px * 2, px * 1.5, '#f0a04b');
   }
 
+  /* Враг, до которого достаёт выстрел или копьё: уголки прицела. */
+  function aim(g, { s, ox, oy, px }, e) {
+    const x = Math.round(ox + (e.x + (e.dx || 0)) * s);
+    const y = Math.round(oy + (e.y + (e.dy || 0)) * s);
+    const len = Math.round(s * 0.22);
+    for (const [w, color] of [[px * 2, '#0d0a0d'], [px, '#ffd27a']]) {
+      g.fillStyle = color;
+      for (const [cx, cy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        g.fillRect(cx ? x + s - len : x, cy ? y + s - w : y, len, w);
+        g.fillRect(cx ? x + s - w : x, cy ? y + s - len : y, w, len);
+      }
+    }
+  }
+
   /* Враг виден герою, но не помещается на экран: стрелка у края. */
-  function pointer(g, { s, ox, oy }, e, width, height, pad) {
+  function pointerAt({ s, ox, oy }, e, width, height) {
     const x = ox + (e.x + 0.5) * s;
     const y = oy + (e.y + 0.5) * s;
-    if (x > 0 && y > 0 && x < width && y < height) return;
+    if (x > 0 && y > 0 && x < width && y < height) return null;
     const r = s * 0.24;
-    const px = Math.min(width - r * 1.6, Math.max(r * 1.6, x));
-    const py = Math.min(height - r * 1.6 - pad, Math.max(r * 1.6, y));
+    return { x, y, r, px: Math.min(width - r * 1.6, Math.max(r * 1.6, x)), py: Math.min(height - r * 1.6, Math.max(r * 1.6, y)) };
+  }
+  function pointer(g, box, e, width, height, color = '#ff5a3c') {
+    const at = pointerAt(box, e, width, height);
+    if (!at) return;
+    const { x, y, r, px, py } = at;
     g.save();
     g.translate(px, py);
     g.rotate(Math.atan2(y - py, x - px));
@@ -174,7 +209,7 @@
     g.lineWidth = r * 0.45;
     g.strokeStyle = '#0d0a0d';
     g.stroke();
-    g.fillStyle = '#ff5a3c';
+    g.fillStyle = color;
     g.fill();
     g.restore();
   }
@@ -234,6 +269,26 @@
       g.beginPath();
       g.arc(x - Math.cos(a) * box.s * 0.5, y - Math.sin(a) * box.s * 0.5, box.s * 0.62, a - 1.1 + t * 0.9, a - 0.3 + t * 1.4);
       g.stroke();
+    },
+  });
+  /* Монеты взлетают с места находки к герою. */
+  const coins = (from, to, count, life = 520) => ({
+    life,
+    draw(g, box, t) {
+      const [x0, y0] = center(box, from);
+      const [x1, y1] = center(box, to);
+      const n = Math.min(8, 2 + Math.floor(count / 4));
+      for (let i = 0; i < n; i++) {
+        const k = Math.min(1, Math.max(0, t * 1.5 - i / n * 0.5));
+        if (k >= 1) continue;
+        const size = box.px * 2.6;
+        const x = x0 + (x1 - x0) * k * k + Math.sin(i * 2.4) * box.s * 0.3 * (1 - k);
+        const y = y0 + (y1 - y0) * k * k - Math.sin(k * Math.PI) * box.s * 0.55;
+        g.fillStyle = '#5c3a10';
+        g.fillRect(x - size / 2 - 1, y - size / 2 - 1, size + 2, size + 2);
+        g.fillStyle = i % 2 ? '#f0cd6a' : '#ffe49a';
+        g.fillRect(x - size / 2, y - size / 2, size, size);
+      }
     },
   });
   const arrow = (from, to, life) => ({
@@ -297,7 +352,7 @@
   });
 
   root.Fx = {
-    telegraph, countdown, fire, infection, shield, health, badge, hold, choice, pointer,
-    text, ring, burst, slash, arrow, bolt, chain, flash,
+    telegraph, countdown, fire, infection, shield, health, badge, stars, hold, choice, aim, pointer, pointerAt,
+    text, ring, burst, slash, coins, arrow, bolt, chain, flash,
   };
 })(window);

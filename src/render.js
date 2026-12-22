@@ -3,6 +3,7 @@
  *
  * Состояние вида: { map, hero, explored, visible, opened, reveal, opaque(x, y), target? } и необязательное для игры:
  *   beings   существа вместо map.enemies/boss/npc/dragon; corpses — тела; lights — [{ x, y, radius, power }]
+ *   exit     клетка открытого выхода или null
  *   paintGround(g, box), paintOver(g, box) — свои рисунки под фигурами и поверх света; box = { s, ox, oy, px }
  * У существа и героя могут быть поля анимации: dx, dy (сдвиг в клетках), alpha, grow, tilt, flash (цвет). */
 (function (root) {
@@ -15,7 +16,7 @@
   const VIEW_RADIUS = 9;
   const TEXTURES = ['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
     ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
-    ...Object.keys(LOOKS), ...Object.keys(ENEMIES).filter((id) => id !== 'mimic')]; // у мимика облик по disguise
+    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic')]; // у мимика облик по disguise
   const BACKGROUND = '#08070a';
 
   // ---------- процедурные спрайты ----------
@@ -222,6 +223,18 @@
     wall_chains: [(r) => { for (const x of [4, 10]) { for (let y = 1; y < 11; y += 2) r(x, y, 1, 1, '#a9a3a0'), r(x + 1, y + 1, 1, 1, '#85807e'); r(x - 1, 11, 4, 1, '#a9a3a0'); r(x - 1, 12, 1, 2, '#a9a3a0'); r(x + 2, 12, 1, 2, '#a9a3a0'); } }],
     wall_banner: [(r) => { r(2, 1, 12, 1, '#8a8480'); r(4, 2, 8, 10, '#9a2f2c'); r(4, 12, 2, 2, '#9a2f2c'); r(10, 12, 2, 2, '#9a2f2c'); r(7, 4, 2, 5, '#d8a848'); }],
     wall_grate: [(r) => { r(3, 3, 10, 10, '#08070a'); r(3, 3, 10, 1, '#8b7a6e'); r(3, 12, 10, 1, '#8b7a6e'); for (const x of [3, 6, 9, 12]) r(x, 3, 1, 10, '#8b7a6e'); }],
+    wall_lever: [(r) => { r(5, 7, 6, 6, '#5a5356'); r(6, 8, 4, 4, '#2b262c'); r(8, 3, 2, 6, '#8a5a30'); r(8, 2, 3, 2, '#d9634a'); }],
+    wall_lever_on: [(r) => { r(5, 5, 6, 6, '#5a5356'); r(6, 6, 4, 4, '#2b262c'); r(8, 8, 2, 5, '#8a5a30'); r(8, 13, 3, 2, '#8fd07a'); }],
+    wall_crack: [(r) => { [[8, 1], [8, 2], [7, 3], [7, 4], [8, 5], [9, 6], [9, 7], [8, 8], [7, 9], [7, 10], [6, 11], [6, 12], [10, 8], [11, 9], [6, 5], [5, 6]].forEach(([x, y]) => r(x, y, 1, 1, '#0a080b')); }, { outline: false }],
+    exit: [(r) => { r(1, 1, 14, 14, '#857b76'); r(3, 3, 10, 12, '#bfe0f5'); r(5, 5, 6, 10, '#f2fbff'); r(3, 12, 10, 1, '#93bfdc'); r(3, 9, 10, 1, '#d5ecf9'); }],
+    gold: [(r) => { r(2, 10, 6, 3, '#c79a45'); r(2, 9, 6, 1, '#f0cd6a'); r(8, 8, 6, 5, '#c79a45'); r(8, 7, 6, 1, '#f0cd6a'); r(5, 6, 6, 2, '#d8a848'); r(5, 5, 6, 1, '#ffe49a'); }],
+    item_weapon: [(r) => { for (let i = 0; i < 9; i++) r(12 - i, 2 + i, 2, 2, '#c5cdd6'); r(3, 9, 5, 2, '#b9853c'); r(2, 12, 2, 2, '#8a5a30'); }],
+    item_bow: [(r) => { r(6, 1, 3, 1, '#a9672f'); r(9, 2, 2, 3, '#a9672f'); r(11, 5, 1, 6, '#a9672f'); r(9, 11, 2, 3, '#a9672f'); r(6, 14, 3, 1, '#a9672f'); r(6, 2, 1, 12, '#d8ccb0'); r(2, 7, 9, 1, '#e8e8e8'); }],
+    item_offhand: [(r) => { r(3, 2, 10, 8, '#8b97a6'); r(4, 10, 8, 2, '#8b97a6'); r(6, 12, 4, 2, '#8b97a6'); r(7, 3, 2, 9, '#c3a350'); r(4, 6, 8, 2, '#c3a350'); }],
+    item_armor: [(r) => { r(3, 2, 10, 4, '#8f8a86'); r(6, 2, 4, 1, '#17131a'); r(4, 6, 8, 8, '#746c6a'); r(7, 5, 2, 8, '#aaa29d'); }],
+    item_amulet: [(r) => { r(4, 1, 1, 5, '#c79a45'); r(11, 1, 1, 5, '#c79a45'); r(5, 6, 2, 1, '#c79a45'); r(9, 6, 2, 1, '#c79a45'); r(6, 7, 4, 5, '#d9628f'); r(7, 8, 1, 2, '#ffd0e0'); }],
+    item_ring: [(r) => { r(5, 5, 6, 2, '#e0b04c'); r(5, 12, 6, 2, '#c79a45'); r(3, 7, 2, 5, '#e0b04c'); r(11, 7, 2, 5, '#c79a45'); r(6, 2, 4, 3, '#7fe0d0'); }],
+    hero_bow: [(r) => { humanoid(r, { head: '#4f7a5c', body: '#6b5236', legs: '#3c3539' }); r(7, 4, 3, 2, '#d8b08c'); r(5, 9, 6, 1, '#2b1a10'); r(12, 2, 1, 2, '#a9672f'); r(13, 4, 1, 6, '#a9672f'); r(12, 10, 1, 2, '#a9672f'); r(9, 7, 4, 1, '#e8e8e8'); }],
     wall_roots: [(r) => { r(4, 1, 8, 2, '#6b5236'); [[4, 9], [6, 6], [8, 11], [10, 7], [11, 4]].forEach(([x, h]) => r(x, 2, 1, h, '#7d6242')); }],
     altar: [(r) => { r(1, 6, 14, 3, '#9a918c'); r(2, 9, 12, 5, '#6d6562'); r(3, 3, 1, 3, '#efe3c0'); r(12, 3, 1, 3, '#efe3c0'); r(3, 2, 1, 1, '#ffb53d'); r(12, 2, 1, 1, '#ffb53d'); r(6, 5, 4, 1, '#a4502c'); }],
     column: [(r) => { r(3, 1, 10, 3, '#9d9591'); r(5, 4, 6, 8, '#847c79'); r(6, 4, 1, 8, '#aaa29d'); r(3, 12, 10, 3, '#746c6a'); }],
@@ -478,6 +491,26 @@
     return { sprites, loaded };
   }
 
+  /* Обысканная мебель темнее нетронутой. */
+  const dimmed = new Map();
+  function dim(img) {
+    if (!dimmed.has(img)) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const g = canvas.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(img, 0, 0, 64, 64);
+      g.globalCompositeOperation = 'source-atop';
+      g.fillStyle = 'rgba(14,11,18,.5)';
+      g.fillRect(0, 0, 64, 64);
+      dimmed.set(img, canvas);
+    }
+    return dimmed.get(img);
+  }
+
+  /* Запасной значок для рисунка на странице, если файла нет. */
+  const spare = (name) => (PROCEDURAL[name] ? makeSprite(...PROCEDURAL[name]).toDataURL() : '');
+
   /* Погашенный костёр: тот же круг камней, вместо пламени зола. */
   function coldFire(img) {
     const canvas = document.createElement('canvas');
@@ -504,7 +537,7 @@
 
   /* Поправка размера: у рисунков разные поля, а крупные враги должны читаться крупными. */
   const SCALE = {
-    boss: 1.8, rat_mother: 1.45, garrick: 1.35, brute: 1.35, npc: 1.2, hero: 1.2, rats: 1.2, skeleton_archer: 1.2,
+    boss: 1.8, rat_mother: 1.45, garrick: 1.35, brute: 1.35, npc: 1.2, hero: 1.2, hero_bow: 1.2, exit: 1.15, rats: 1.2, skeleton_archer: 1.2,
     slime: 1.15, shieldbearer: 1.2, shaman: 1.25, ghost: 1.2, bookshelf: 1.3, column: 1.3, column_broken: 1.1,
     brazier: 1.25, campfire: 1.4, campfire_out: 1.4, chest: 1.15, altar: 1.2, urn: 1.05, table: 1.2, cage: 1.15,
     stairs_down: 1.15, medicine: 1.1, dragon_sick: 1.4, dragon: 1.5, microbe: 1.5, spike_trap: 1.25, cobweb: 1.15, bones: 1.05,
@@ -513,7 +546,7 @@
   /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
   const FOOT = { rats: 0.78, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86 };
   const FOOT_DEFAULT = 0.9;
-  const MARK = { hero: '#7fb4e8', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
+  const MARK = { hero: '#7fb4e8', hero_bow: '#7fb4e8', exit: '#bfe0f5', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
     medicine: '#f08bb0', dragon_sick: '#f08bb0', dragon: '#f08bb0', microbe: '#9bdc4a' };
 
   function createView(canvas) {
@@ -718,8 +751,12 @@
           }
           if (!isWall(x, y + 1)) {
             const wall = facades.get(idx(x, y));
-            tile(wall.front, x, y);
-            if (wall.overlay) tile(wall.overlay, x, y);
+            tile(wall ? wall.front : 'wall_front', x, y); // над открытым тайником фасада в данных нет
+            if (wall && wall.overlay) {
+              if (wall.overlay === 'wall_crack') g.globalAlpha = 0.6; // намёк, а не вывеска
+              tile(wall.overlay, x, y);
+              g.globalAlpha = 1;
+            }
             continue;
           }
           if (rock[idx(x, y)]) continue;
@@ -735,6 +772,9 @@
       const { stairs } = map;
       if (stairs && known(stairs.x, stairs.y)) scaled('stairs_down', stairs.x, stairs.y);
 
+      const { exit } = state;
+      if (exit && known(exit.x, exit.y)) scaled('exit', exit.x, exit.y);
+
       const actors = [];
       for (const obj of map.objects) {
         if (!known(obj.x, obj.y)) continue;
@@ -742,7 +782,7 @@
         else if (obj.type === 'pit') tile('pit', obj.x, obj.y);
         else if (obj.type === 'cobweb') drawCobweb(obj);
         else if (!obj.blocks && obj.type !== 'chest_open') scaled(obj.type, obj.x, obj.y);
-        else actors.push({ name: obj.used ? 'campfire_out' : obj.type, x: obj.x, y: obj.y });
+        else actors.push({ name: obj.used ? 'campfire_out' : obj.type, x: obj.x, y: obj.y, searched: obj.searched });
       }
       for (const k of state.corpses || []) if (known(k.x, k.y)) scaled('corpse', k.x, k.y);
       if (state.paintGround) state.paintGround(g, { s, ox, oy, px });
@@ -759,7 +799,7 @@
           actors.push({ ...e, name: e.type === 'mimic' ? 'mimic_' + e.disguise : e.type });
         }
       }
-      actors.push({ ...hero, name: 'hero' });
+      actors.push({ ...hero, name: hero.kind === 'bow' ? 'hero_bow' : 'hero' });
       actors.sort((a, b) => a.y + (a.dy || 0) - b.y - (b.dy || 0));
       for (const a of actors) drawActor(a);
 
@@ -802,7 +842,7 @@
         }
         if (highlight) g.globalAlpha = alpha * (a.hp === undefined ? 0.45 : 0.75); // живых видно лучше обстановки
         if (MARK[a.name] && !dx && !dy) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
-        let img = sprites[a.name];
+        let img = a.searched ? dim(sprites[a.name]) : sprites[a.name];
         if (flash && highlight) {
           tintCtx.globalCompositeOperation = 'copy';
           tintCtx.drawImage(img, 0, 0, 64, 64);
@@ -905,5 +945,5 @@
     return n < 0.7 ? 'floor_1' : n < 0.88 ? 'floor_2' : 'floor_3';
   }
 
-  root.MapRender = { createView, isHiddenMimic, VIEW_RADIUS, TEXTURES };
+  root.MapRender = { createView, spare, isHiddenMimic, VIEW_RADIUS, TEXTURES };
 })(typeof self !== 'undefined' ? self : this);

@@ -12,27 +12,28 @@
    * weight — частота в обычных комнатах (0 — ставится только особыми правилами);
    * place — wall (у стены) | corner (в углу) | center (не у стены) | any;
    * reach — к предмету всегда должен быть подход; hazard — опасность, не для стартовой комнаты;
-   * light — источник света; group — раздел легенды. */
+   * light — источник света; group — раздел легенды;
+   * secret — в легенде и справке только после того, как найдено. */
   const OBJECTS = {
     stairs_down:   { name: 'Лестница вниз', blocks: false, opaque: false, floors: [1, 4], weight: 0, place: 'any', reach: true, group: 'Путь', hint: 'Спуск на следующий этаж' },
     door:          { name: 'Дверь', blocks: false, opaque: true, floors: [1, 5], weight: 0, place: 'any', group: 'Путь', hint: 'Закрывает обзор, пока не открыта' },
     door_open:     { name: 'Открытая дверь', blocks: false, opaque: false, floors: [1, 5], weight: 0, place: 'any', group: 'Путь', hint: 'Проход свободен' },
     campfire:      { name: 'Костёр', blocks: true, opaque: false, floors: [2, 5], weight: 0, place: 'center', reach: true, light: { radius: 6, power: 1.15 }, group: 'Путь', hint: 'Безопасная комната, этажи 2 и 5' },
 
-    medicine:      { name: 'Лекарство', blocks: false, opaque: false, floors: [3, 3], weight: 0, place: 'any', reach: true, group: 'Сюжет', hint: 'Этаж 3, в стороне от пути' },
+    medicine:      { name: 'Лекарство', blocks: false, opaque: false, floors: [3, 3], weight: 0, place: 'any', reach: true, group: 'Сюжет', secret: true, hint: 'Поможет больному' },
 
     chest:         { name: 'Сундук', blocks: true, opaque: false, floors: [1, 5], weight: 0, place: 'wall', reach: true, group: 'Предметы', hint: 'Добыча' },
     chest_open:    { name: 'Пустой сундук', blocks: false, opaque: false, floors: [1, 5], weight: 1, place: 'wall', group: 'Предметы', hint: 'Уже обобран' },
     altar:         { name: 'Алтарь', blocks: true, opaque: false, floors: [2, 5], weight: 1, place: 'wall', reach: true, group: 'Предметы', hint: 'Преграда, можно подойти' },
-    bookshelf:     { name: 'Книжный шкаф', blocks: true, opaque: true, floors: [1, 5], weight: 2, place: 'wall', group: 'Предметы', hint: 'Преграда, закрывает обзор' },
+    bookshelf:     { name: 'Книжный шкаф', blocks: true, opaque: true, floors: [1, 5], weight: 2, place: 'wall', group: 'Предметы', hint: 'Можно обыскать, закрывает обзор' },
     table:         { name: 'Стол', blocks: true, opaque: false, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда' },
-    crate:         { name: 'Ящик', blocks: true, opaque: false, floors: [1, 5], weight: 4, place: 'wall', group: 'Предметы', hint: 'Преграда' },
-    urn:           { name: 'Урна', blocks: true, opaque: false, floors: [1, 5], weight: 3, place: 'wall', group: 'Предметы', hint: 'Преграда' },
-    cage:          { name: 'Клетка', blocks: true, opaque: false, floors: [1, 5], weight: 1, place: 'wall', group: 'Предметы', hint: 'Преграда' },
+    crate:         { name: 'Ящик', blocks: true, opaque: false, floors: [1, 5], weight: 4, place: 'wall', group: 'Предметы', hint: 'Можно разбить или сдвинуть' },
+    urn:           { name: 'Урна', blocks: true, opaque: false, floors: [1, 5], weight: 3, place: 'wall', group: 'Предметы', hint: 'Можно разбить' },
+    cage:          { name: 'Клетка', blocks: true, opaque: false, floors: [1, 5], weight: 1, place: 'wall', group: 'Предметы', hint: 'Можно обыскать' },
     column:        { name: 'Колонна', blocks: true, opaque: true, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, закрывает обзор' },
     column_broken: { name: 'Обломок колонны', blocks: true, opaque: false, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, видно поверх' },
 
-    oil_barrel:    { name: 'Бочка с маслом', blocks: true, opaque: false, floors: [1, 5], weight: 5, place: 'wall', hazard: true, group: 'Опасности', hint: 'Преграда, горючее' },
+    oil_barrel:    { name: 'Бочка с маслом', blocks: true, opaque: false, floors: [1, 5], weight: 5, place: 'wall', hazard: true, group: 'Опасности', hint: 'Горючее. Можно разбить или сдвинуть' },
     oil_puddle:    { name: 'Лужа масла', blocks: false, opaque: false, floors: [1, 5], weight: 2, place: 'any', hazard: true, group: 'Опасности', hint: 'Можно пройти, горючее' },
     brazier:       { name: 'Жаровня', blocks: true, opaque: false, floors: [1, 5], weight: 6, place: 'wall', light: { radius: 4.6, power: 0.95 }, group: 'Опасности', hint: 'Преграда, источник света' },
     pit:           { name: 'Яма', blocks: true, opaque: false, floors: [1, 4], weight: 4, place: 'any', hazard: true, group: 'Опасности', hint: 'Пройти нельзя' },
@@ -45,7 +46,8 @@
     mushrooms:     { name: 'Грибы', blocks: false, opaque: false, floors: [1, 5], weight: 2, place: 'wall', decor: true, group: 'Декор', hint: 'Не мешают' },
   };
 
-  /* Фасады стен и накладки поверх них. chance — доля фасадов с накладкой. */
+  /* Фасады стен и накладки поверх них. chance — доля фасадов с накладкой;
+   * weight 0 — накладка ставится только правилами тайника. */
   const WALLS = {
     fronts: [
       { id: 'wall_front', weight: 8 },
@@ -59,6 +61,9 @@
       wall_banner: { name: 'Знамя', weight: 2, hint: 'Украшение стены' },
       wall_grate:  { name: 'Решётка', weight: 2, hint: 'Украшение стены' },
       wall_roots:  { name: 'Корни', weight: 2, hint: 'Украшение стены' },
+      wall_lever:    { name: 'Рычаг', weight: 0, hint: 'Можно потянуть' },
+      wall_lever_on: { name: 'Опущенный рычаг', weight: 0, hint: 'Уже сработал' },
+      wall_crack:    { name: 'Трещина', weight: 0, hint: 'Кладка здесь треснула' },
     },
   };
 
@@ -81,13 +86,13 @@
 
   const MARKERS = {
     hero:       { name: 'Герой', hint: 'Это вы' },
-    npc:        { name: 'Встречный', hint: 'Маркер, 2-3 за забег' },
+    npc:        { name: 'Встречный', hint: 'С ним можно поговорить' },
     rat_mother: { name: 'Крысиная мать', hint: 'Элита, живёт в логове' },
     garrick:    { name: 'Гаррик', hint: 'Элита' },
-    boss:       { name: 'Босс', hint: 'Боя пока нет, проход не запирает' },
-    dragon_sick: { name: 'Больной дракошка', hint: 'Этаж 5, за ареной босса' },
-    dragon:      { name: 'Дракошка', hint: 'Если принести лекарство' },
-    microbe:     { name: 'Микроб', hint: 'Тайный босс', secret: true }, // в легенде только после открытия
+    boss:       { name: 'Босс', hint: 'Хозяин арены на этаже 5' },
+    dragon_sick: { name: 'Больной дракошка', hint: 'Ему нужна помощь', secret: true },
+    dragon:      { name: 'Дракошка', hint: 'Здоров и на вашей стороне', secret: true },
+    microbe:     { name: 'Микроб', hint: 'Тайный босс', secret: true }, // secret — в легенде только после открытия
   };
 
   /* Клетки карты, которые не пол и не стена. */
@@ -95,12 +100,14 @@
     chasm: { name: 'Пропасть', hint: 'Не пройти, но видно и стрелять можно' },
   };
 
-  /* Облики без собственных правил: раскрытый мимик и останки. */
+  /* Облики без собственных правил: раскрытый мимик, останки, золото, выход после победы над боссом. */
   const LOOKS = {
     mimic_chest:     { name: 'Мимик', hint: 'Притворялся сундуком' },
     mimic_door:      { name: 'Мимик', hint: 'Притворялся дверью' },
     mimic_bookshelf: { name: 'Мимик', hint: 'Притворялся шкафом' },
     corpse:          { name: 'Труп', hint: 'Останки врага' },
+    gold:            { name: 'Золото', hint: 'Чем его больше, тем ценнее находки' },
+    exit:            { name: 'Выход', hint: 'Путь наружу', secret: true },
   };
 
   /* Символы для схем расстановки; точка — свободная клетка пола. */

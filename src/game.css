@@ -1,7 +1,8 @@
 :root {
   color-scheme: dark;
   --bg: #08070a; --panel: #17131a; --raised: #2a222c; --line: #3f3540;
-  --text: #e9dfd2; --muted: #ab9d97; --ember: #f0a04b; --ember-deep: #7a3d17; --pink: #f08bb0;
+  --text: #e9dfd2; --muted: #ab9d97; --ember: #f0a04b; --ember-deep: #7a3d17; --pink: #f08bb0; --gold: #f0cd6a;
+  --tier0: #cfc6bd; --tier1: #8fd07a; --tier2: #7fb8f5; --tier3: #ffb84d;
   --top: max(env(safe-area-inset-top, 0px), var(--tg-top, 0px));
   --bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-bottom, 0px));
   --left: max(env(safe-area-inset-left, 0px), var(--tg-left, 0px));
@@ -21,7 +22,7 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 :focus-visible { outline: 2px solid var(--ember); outline-offset: 1px; }
 
 /* Верх: здоровье и показатели */
-#hud { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: center;
+#hud { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 8px; align-items: center;
   padding: calc(8px + var(--top)) 10px 8px; border-bottom: 2px solid var(--line); }
 #hp { position: relative; height: 30px; background: #2a0f12; border: 2px solid #0d0a0d; outline: 1px solid var(--line); overflow: hidden; }
 #hp i { position: absolute; inset: 0 auto 0 0; width: 100%; }
@@ -36,6 +37,13 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #stats div { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
 #stats dt { color: var(--muted); font-size: 12px; }
 #stats dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+#gold dt { width: 18px; height: 16px; align-self: center; font-size: 0; background: url(../assets/textures/gold.png) center / 28px no-repeat; image-rendering: pixelated; }
+#gold dd { color: var(--gold); }
+#gold.up dd { animation: up .4s steps(4); }
+@keyframes up { 40% { transform: scale(1.35); } }
+#heroButton { min-height: 44px; width: 44px; padding: 0; display: grid; place-items: center; }
+#heroButton img { width: 36px; height: 36px; image-rendering: pixelated; }
 
 /* Карта */
 #stage { position: relative; overflow: hidden; background: var(--bg); min-height: 0; --rdc-bottom: 10px; --rdc-top: 8px; }
@@ -103,6 +111,43 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #actions button.ready { background: var(--ember-deep); border-color: var(--ember); color: #fff1dc; }
 #actions button.ready svg { color: #ffd27a; }
 
+/* Вещи: ступень цветом и словом */
+.t0 { --tier: var(--tier0); } .t1 { --tier: var(--tier1); } .t2 { --tier: var(--tier2); } .t3 { --tier: var(--tier3); }
+.item { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 10px; align-items: start; text-align: left; }
+.item img, .item .none { width: 52px; height: 52px; image-rendering: pixelated; background: #1b161e; border: 2px solid var(--tier, var(--line)); }
+.item b { display: block; color: var(--tier, var(--text)); line-height: 1.25; }
+.item small { display: block; color: var(--muted); font-size: 13px; line-height: 1.3; }
+.item .lines { display: block; font-size: 14px; line-height: 1.3; margin-top: 2px; }
+.item .lines span { display: block; }
+
+/* Выбор вещи или черты: закрывается только решением */
+#choice { position: fixed; inset: 0; z-index: 15; display: grid; align-items: end; justify-items: center; background: rgba(5,4,7,.78);
+  padding: calc(8px + var(--top)) calc(8px + var(--right)) calc(8px + var(--bottom)) calc(8px + var(--left)); }
+#choice:focus { outline: none; }
+#choice > div { width: min(440px, 100%); max-height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--panel);
+  border: 2px solid var(--ember); border-radius: 4px; box-shadow: 0 0 0 2px #000, 0 8px 30px #000; animation: rise .18s; }
+@keyframes rise { from { transform: translateY(24px); opacity: 0; } }
+#choice header { padding: 10px 12px 8px; }
+#choice h2 { margin: 0; font-size: 18px; color: #ffd9b0; }
+#choice header p { margin: 0; color: var(--muted); font-size: 14px; }
+#choice .options { overflow-y: auto; padding: 2px 12px 8px; display: grid; gap: 8px; align-content: start; touch-action: pan-y; }
+#choice .options button { padding: 8px; font-weight: 400; min-height: 56px; line-height: 1.3; text-align: left; box-shadow: none; }
+#choice .options button.feat b { display: block; color: #ffd27a; }
+#choice .options button[aria-checked="true"] { border-color: var(--ember); outline: 1px solid var(--ember); background: #3a2a26; }
+#choice footer { border-top: 2px solid var(--line); padding: 8px 12px 12px; display: grid; gap: 8px; background: #100d12; }
+#choice .worn { min-height: 44px; display: grid; align-items: center; }
+#choice .worn .item { grid-template-columns: 40px minmax(0, 1fr); }
+#choice .worn .item img, #choice .worn .item .none { width: 40px; height: 40px; }
+#choice .worn .lines { font-size: 13px; color: var(--muted); margin: 0; }
+#choice .worn .lines span { display: inline; }
+#choice .worn .lines span + span::before { content: "; "; }
+#choice .worn p { margin: 0; color: var(--muted); font-size: 14px; }
+#choice .buttons { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
+#choice .buttons button { padding: 4px; line-height: 1.15; font-size: 14px; }
+#choice .buttons small { display: block; font-weight: 400; font-size: 12px; color: var(--muted); }
+#choice .buttons .primary small { color: #f1d3b0; }
+button:disabled { opacity: .45; cursor: default; }
+
 /* Заставка и концовка */
 #overlay { position: fixed; inset: 0; z-index: 20; overflow: auto; display: grid; align-content: center; justify-items: center; gap: 14px; text-align: center;
   padding: calc(24px + var(--top)) 24px calc(24px + var(--bottom));
@@ -111,6 +156,15 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #overlay p { margin: 0; max-width: 34ch; font-size: 16px; line-height: 1.5; }
 #overlay .muted { color: var(--muted); font-size: 14px; }
 #overlay .buttons { display: grid; gap: 10px; width: min(280px, 100%); margin-top: 8px; }
+#overlay .kinds { display: grid; gap: 10px; width: min(320px, 100%); }
+#overlay .kinds button { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 0 12px; align-items: center; text-align: left; padding: 8px 12px 10px 8px; }
+#overlay .kinds img { width: 64px; height: 64px; image-rendering: pixelated; }
+#overlay .kinds b { display: block; font-size: 17px; color: #ffd27a; }
+#overlay .kinds small { display: block; font-size: 14px; color: var(--text); line-height: 1.3; }
+#overlay .score { display: grid; grid-template-columns: 1fr auto; gap: 2px 0; margin: 0; width: min(260px, 100%); text-align: left; }
+#overlay .score dt { color: var(--muted); }
+#overlay .score dd { margin: 0; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+#overlay .score .total { color: #ffd27a; font-size: 20px; border-top: 1px solid var(--line); padding-top: 4px; }
 #overlay .scene { position: relative; width: 192px; height: 176px; }
 #overlay .scene img { position: absolute; image-rendering: pixelated; }
 #overlay .scene .main { width: 176px; height: 176px; left: 8px; top: 0; }
@@ -131,14 +185,28 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #sheet li { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; }
 #sheet li img { width: 44px; height: 44px; image-rendering: pixelated; }
 #sheet li small { display: block; color: var(--muted); font-size: 13px; }
+#sheet .who { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: center; margin-top: 12px; }
+#sheet .who img { width: 72px; height: 72px; image-rendering: pixelated; background: #241e27; border: 1px solid var(--line); }
+#sheet .who b { font-size: 17px; }
+#sheet .who p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+#sheet .gear { display: grid; gap: 10px 16px; }
+#sheet .facts { grid-template-columns: 1fr auto; gap: 4px 12px; }
+#sheet .facts dt { font-weight: 400; color: var(--muted); }
+#sheet .facts dd { color: var(--text); font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+#sheet .feats p { margin: 0 0 6px; }
+#sheet .feats b { display: block; color: #ffd27a; }
 #sheet footer { margin-top: 22px; display: grid; gap: 8px; }
-@media (min-width: 560px) { #sheet ul { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 560px) { #sheet ul, #sheet .gear { grid-template-columns: 1fr 1fr; } }
 
 /* Невысокий экран: кнопки в один ряд ниже */
 @media (max-width: 899px) and (max-height: 700px) {
   #actions button { height: 48px; gap: 2px; }
   #actions svg { width: 15px; height: 15px; }
   #log { height: 28px; }
+  #overlay { gap: 10px; }
+  #overlay .scene { width: 128px; height: 120px; }
+  #overlay .scene .main { width: 120px; height: 120px; left: 4px; }
+  #overlay h1 { font-size: 25px; }
 }
 @media (max-width: 899px) and (max-height: 500px) {
   #app { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) 300px; }
@@ -155,4 +223,4 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
   #actions button { height: 64px; }
   #actions button:not([aria-disabled="true"]):hover, #overlay button:hover, #card button:hover { filter: brightness(1.15); }
 }
-@media (prefers-reduced-motion: reduce) { #hp.low #hpFill, #pack .row { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #hp.low #hpFill, #pack .row, #choice > div, #gold.up dd { animation: none; } }

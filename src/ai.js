@@ -147,6 +147,7 @@
 
   function sees(w, e) {
     const d = dist(e, w.s.hero);
+    if (e.mode !== 'chase' && d > w.noticeRange) return false; // плащ теней
     if (e.type === 'ghost') return d <= R.AI.sight; // стены призраку не мешают
     if (e.mode === 'sleep' && d > R.AI.sleepSight) return false;
     return w.heroSees(cell(e));
@@ -282,8 +283,8 @@
     if (dist(e, hero) === 1) {
       if (dirTo(e, hero) !== e.facing) return;
       const behind = { x: hero.x + DIRS[e.facing][0], y: hero.y + DIRS[e.facing][1] };
-      if (e.cd === 0 && w.canShove(behind)) {
-        const deadly = w.dangerAt(cell(behind));
+      if (e.cd === 0) { // в преграду тоже толкает: удар о неё ранит
+        const deadly = w.canShove(behind) && w.dangerAt(cell(behind));
         if (deadly || w.chance(R.SHIELD.pushChance)) {
           e.cd = R.SHIELD.pushCooldown;
           return w.shoveHero(e, behind);
@@ -422,6 +423,7 @@
     if (dist(e, hero) === 1) return w.strike(e);
     if (e.free) { // без цепей: два шага либо шаг и удар
       approach(w, e);
+      if (e.hp <= 0) return; // получил от «Стража»
       if (dist(e, hero) === 1) return w.strike(e);
       return approach(w, e);
     }

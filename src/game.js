@@ -6,7 +6,7 @@
 (function (root) {
   'use strict';
 
-  const { MapGen, Content, Rules, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
+  const { MapGen, Content, Rules, Items, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
   const { W, H, WALL, FLOOR, CHASM, idx, inside } = MapGen;
   const { OBJECTS, ENEMIES, MARKERS } = Content;
   const $ = (id) => document.getElementById(id);
@@ -20,7 +20,12 @@
     node.append(...children);
     return node;
   };
-  const picture = (name, className = '') => el('img', { src: 'assets/textures/' + name + '.png', alt: '', className, draggable: false });
+  /* spare — чем заменить рисунок, если файла нет. */
+  const picture = (name, className = '', spare = name) => el('img', {
+    src: 'assets/textures/' + name + '.png', alt: '', className, draggable: false,
+    onerror() { this.onerror = null; this.src = MapRender.spare(spare); },
+  });
+  const heroPicture = (hero) => picture(hero.kind === 'bow' ? 'hero_bow' : 'hero');
 
   const HOLD_MS = 450;
   const STEP_MS = 110;
@@ -54,8 +59,8 @@
 
   function copy(s) {
     return {
-      ...s, hero: { ...s.hero },
-      map: { ...s.map, objects: s.map.objects.map((o) => ({ ...o })), dragon: s.map.dragon && { ...s.map.dragon } },
+      ...s, hero: { ...s.hero, gear: { ...s.hero.gear }, feats: s.hero.feats.slice() },
+      map: { ...s.map, secret: s.map.secret && { ...s.map.secret }, objects: s.map.objects.map((o) => ({ ...o })), dragon: s.map.dragon && { ...s.map.dragon } },
       enemies: s.enemies.map((e) => ({ ...e })), corpses: s.corpses.slice(), fires: s.fires.slice(), infection: s.infection.slice(),
     };
   }
@@ -70,6 +75,7 @@
     get explored() { return explored; },
     get visible() { return visible; },
     get target() { return walk && walk.target; },
+    get exit() { return show.exitOpen ? show.map.exit : null; },
     get lights() { return show.fires.map((f) => ({ x: f.x, y: f.y, radius: 3.6, power: 0.7 })); },
     opened: new Set(), reveal: false,
     opaque: (x, y) => shut[idx(x, y)] === 1,
@@ -105,9 +111,18 @@
     effects.length = 0;
     focusHero();
   }
+  /* Стены меняются только вместе с тайником: тогда карта рисуется заново. */
+  function rebuild(from) {
+    Object.assign(show.map, { tiles: from.tiles, walls: from.walls, secret: from.secret && { ...from.secret } });
+    look();
+    relight(true);
+    view.setState(scene);
+  }
   function sync() {
     if (show.floor !== run.floor) return adoptFloor(run);
+    const opened = !!run.map.secret && run.map.secret.open !== show.map.secret.open;
     show = copy(run);
+    if (opened) return rebuild(run.map);
     look();
     relight();
   }
@@ -189,7 +204,8 @@
     return !!b && (id === 'dragon' ? sees(b) : spotted(b));
   };
   const typeName = (type) => (ENEMIES[type] || MARKERS[type] || OBJECTS[type]).name;
-  const SOURCES = { fire: 'огонь', spikes: 'шипы', fall: 'падение', infection: 'зараза', lightning: 'молния', chain: 'цепь', dragon_fire: 'огонь дракошки' };
+  const SOURCES = { fire: 'огонь', spikes: 'шипы', fall: 'падение', infection: 'зараза', lightning: 'молния', chain: 'цепь', dragon_fire: 'огонь дракошки',
+    barrel: 'бочка', collide: 'столкновение', thorns: 'шипы щита', reflect: 'отражённая стрела', splitbow: 'вторая цель', dagger: 'кинжал' };
   const nameOf = (id) => {
     if (id === 'hero') return 'Вы';
     if (id === 'dragon') return 'Дракошка';
@@ -225,6 +241,9 @@
     invalid(ev) { hint(Texts.REASONS[ev.reason] || (OBJECTS[ev.reason] ? OBJECTS[ev.reason].name + (/^(crate|urn|column|burrow)$/.test(ev.reason) ? '. Долгое нажатие: разбить' : '') : 'Так нельзя')); },
 
     async roll(ev) {
+      if (ev.path) return SHOW.barrel(ev);
+      const shaky = ev.purpose === 'attack' && being(ev.whoId);
+      if (shaky && shaky.staggered) { shaky.staggered = false; tags(); }
       const own = ev.side === 'hero';
       if (![ev.whoId, ev.targetId].some((id) => (typeof id === 'number' || id === 'hero' || id === 'dragon') && noticed(id))) return;
       if (own) {
@@ -248,6 +267,7 @@
     },
 
     async attack(ev, next) {
+      if (swing) await finishSwing(false);
       swing = ev;
       if (ev.who === 'hero') Platform.buzz('hit');
       if (next && (next.kind === 'roll' || next.kind === 'reveal')) return;
@@ -311,7 +331,7 @@
       const b = being(ev.target);
       if (a && b) await lunge(a, b);
       if (!ev.success && b) { say(b, 'устоял', '#c9bfc4', 0.34); log(ev.target === 'hero' ? 'Вы устояли на ногах' : nameOf(ev.target) + ': устоял'); }
-      if (ev.success && ev.who === 'hero') log('Толчок удался: ' + nameOf(ev.target).toLowerCase());
+      if (ev.success && ev.who === 'hero' && b) log('Толчок удался: ' + nameOf(ev.target).toLowerCase());
       if (ev.success && ev.target === 'hero') { log('Вас толкнули', 'bad'); Platform.buzz('hurt'); }
     },
 
@@ -335,7 +355,7 @@
       await pause(200);
       adoptFloor(run);
       $('fade').classList.remove('on');
-      banner('Этаж ' + run.floor, run.floor === 3 ? 'Где-то здесь лекарство' : run.floor === 5 ? 'Дракошка близко' : '');
+      banner('Этаж ' + run.floor, run.floor === MapGen.MAX_FLOOR ? 'Здесь логово босса' : '');
       log('Этаж ' + run.floor);
     },
 
@@ -469,12 +489,156 @@
     },
 
     loot(ev) {
+      if (ev.item === 'gold') {
+        show.hero.gold += ev.count;
+        const from = ev.x === undefined ? show.hero : { x: ev.x, y: ev.y };
+        if (!same(from, show.hero)) effect(Fx.coins({ ...from }, { x: show.hero.x, y: show.hero.y }, ev.count));
+        say(show.hero, '+' + ev.count, '#ffe49a', 0.44);
+        log('Золото: +' + ev.count, 'good');
+        wealth(true);
+        return;
+      }
       show.hero.potions += ev.count;
       say(show.hero, '+' + ev.count + ' зелье', '#7fe0d0', 0.4);
       log('Добыча: ' + (ev.count > 1 ? ev.count + ' зелья' : 'зелье'), 'good');
       Platform.buzz('good');
     },
     open(ev) { alter(ev, 'chest_open'); effect(Fx.burst(ev, ['#f0cd6a', '#c79a45'], 10, 0.7)); },
+    search(ev) {
+      const o = show.map.objects.find((q) => same(q, ev) && q.blocks);
+      if (o) o.searched = true;
+      effect(Fx.burst(ev, ['#b9a98e', '#7d6a55'], 9, 0.6));
+      log('Вы обыскали: ' + OBJECTS[ev.what || o.type].name.toLowerCase());
+    },
+    async secret(ev) {
+      rebuild(run.map);
+      effect(Fx.burst(ev.lever, ['#c9c4c9', '#8a5a30'], 8, 0.6));
+      Platform.buzz('good');
+      shake(7);
+      log('Рычаг опущен. Где-то сдвинулась стена', 'good');
+      await pause(350);
+      if (!explored[cellOf(ev.entry)]) return hint('Где-то сдвинулась стена', 2600);
+      await glance(ev.entry, () => {
+        effect(Fx.flash([ev.entry], '#ffd27a', 700));
+        effect(Fx.burst(ev.entry, ['#8d8581', '#6b6462', '#aaa29d'], 22, 1.3, 800));
+      });
+      hint('Стена открылась', 2600);
+    },
+    async exit(ev) {
+      show.exitOpen = true;
+      effect(Fx.ring(ev, 1.8, '#bfe0f5', 900));
+      const crying = show.map.secret && !show.map.secret.open;
+      banner('Выход открыт', crying ? Texts.CRYING : '');
+      log('Выход открыт');
+      if (crying) log(Texts.CRYING);
+      await pause(400);
+    },
+    async equip(ev) {
+      show.hero.gear[ev.slot] = ev.item;
+      const { name, tier } = Items.describe(ev.item, run.hero);
+      say(show.hero, name, TIER_COLORS[tier], 0.36);
+      log('Надето: ' + name, 'good');
+      Platform.buzz('good');
+      await pause(200);
+    },
+    async upgrade(ev) {
+      show.hero.gear[ev.slot] = ev.item;
+      const { name } = Items.describe(ev.item, run.hero);
+      effect(Fx.ring(show.hero, 1.2, '#ffd27a'));
+      say(show.hero, name, TIER_COLORS[ev.item.tier], 0.36);
+      log('Усилено: ' + name, 'good');
+      Platform.buzz('good');
+      await pause(200);
+    },
+    async feat(ev) {
+      show.hero.feats = [...show.hero.feats, ev.id];
+      effect(Fx.ring(show.hero, 1.6, '#ffd27a', 800));
+      say(show.hero, Items.FEATS[ev.id].name, '#ffd27a', 0.38);
+      log('Новая черта: ' + Items.FEATS[ev.id].name, 'good');
+      Platform.buzz('good');
+      await pause(250);
+    },
+    free_step() { show.hero.freeStep = true; },
+    offer_choice() {}, // карточка откроется, когда показ хода закончится
+
+    /* Бочка катится по клеткам path; что с ней стало, скажут следующие события. */
+    async barrel(ev) {
+      const o = show.map.objects.find((q) => same(q, ev.from) && q.type === 'oil_barrel');
+      if (!o) return;
+      const cells = ev.path || [];
+      log('Бочка покатилась');
+      if (cells.length) {
+        const end = cells[cells.length - 1];
+        await tween(70 + cells.length * 75, (t) => {
+          const k = t * cells.length;
+          const n = Math.min(cells.length - 1, Math.floor(k));
+          const a = n ? cells[n - 1] : ev.from;
+          Object.assign(o, { x: end.x, y: end.y });
+          o.dx = a.x + (cells[n].x - a.x) * (k - n) - end.x;
+          o.dy = a.y + (cells[n].y - a.y) * (k - n) - end.y;
+          o.tilt = k * Math.PI * (end.x < ev.from.x ? -1 : 1);
+        });
+        delete o.dx; delete o.dy; delete o.tilt;
+      }
+      if (ev.hit === 'pit') {
+        await tween(300, (t) => { o.grow = 1 - t; });
+        show.map.objects = show.map.objects.filter((q) => q !== o);
+        log('Бочка упала вниз');
+      } else if (ev.hit !== 'none') shake(5);
+    },
+    async shift(ev) {
+      const o = show.map.objects.find((q) => same(q, ev.from) && q.type === ev.what);
+      if (!o) return;
+      Object.assign(o, ev.to);
+      await slide(o, ev.from, ev.to, 170);
+      if (ev.fell) {
+        await tween(300, (t) => { o.grow = 1 - t; });
+        show.map.objects = show.map.objects.filter((q) => q !== o);
+        log(OBJECTS[ev.what].name + ': упал вниз');
+      }
+      look();
+      relight();
+    },
+    spill(ev) {
+      const { blocks, opaque } = OBJECTS.oil_puddle;
+      show.map.objects = [...show.map.objects, ...ev.cells.map((c) => ({ type: 'oil_puddle', x: c.x, y: c.y, blocks, opaque }))];
+      const cells = ev.cells.filter(sees);
+      cells.forEach((c) => effect(Fx.burst(c, ['#14121a', '#4a4658'], 6, 0.6)));
+      if (cells.length) log('Масло разлилось');
+    },
+    pin(ev) { if (noticed(ev.who)) { say(being(ev.who), 'пригвождён', '#ffe27a', 0.36); log(nameOf(ev.who) + ': пропустит шаг', 'good'); } },
+    async revive(ev) {
+      show.hero.hp = ev.hp;
+      const { amulet } = show.hero.gear;
+      if (amulet) show.hero.gear.amulet = { ...amulet, spent: true };
+      health();
+      effect(Fx.ring(show.hero, 2, '#ffb53d', 1000));
+      effect(Fx.burst(show.hero, ['#ffb53d', '#e0561c', '#fff0a8'], 26, 1.5, 900));
+      banner('Феникс', 'Перо спасло вас от смерти');
+      log('Перо феникса спасло вас от смерти', 'good');
+      Platform.buzz('good');
+      await pause(500);
+    },
+    async collide(ev) {
+      const b = being(ev.who);
+      if (!b || !noticed(ev.who)) return;
+      await settle();
+      const move = lunge(b, ev);
+      shake(6);
+      effect(Fx.burst(ev, ['#c9c4c9', '#8d8581'], 9, 0.6));
+      Platform.buzz(ev.who === 'hero' ? 'hurt' : 'hit');
+      const into = ev.into === 'enemy' ? 'во врага' : ev.into === 'wall' ? 'в стену' : 'в преграду';
+      log(ev.who === 'hero' ? 'Вы врезались ' + into : nameOf(ev.who) + ': удар ' + into, ev.who === 'hero' ? 'bad' : 'good');
+      await move;
+    },
+    stagger(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      b.staggered = true;
+      if (!noticed(ev.who)) return;
+      log(ev.who === 'hero' ? 'Вы сбиты с толку: следующая атака с помехой' : nameOf(ev.who) + ': следующая атака с помехой', ev.who === 'hero' ? 'bad' : 'good');
+      if (ev.who === 'hero') tags();
+    },
     door(ev) {
       if (ev.how === 'open') alter(ev, 'door_open');
       else {
@@ -495,6 +659,7 @@
       effect(Fx.burst(ev, ev.what === 'column' ? ['#847c79', '#aaa29d'] : ['#8a5a30', '#6a4322'], 16, 1));
       if (ev.what === 'column') { shake(6); log('Колонна рухнула с грохотом'); }
       if (ev.what === 'burrow') log('Нора завалена', 'good');
+      if (ev.what === 'oil_barrel') log('Бочка разбита');
     },
     async fire(ev) {
       show.fires = [...show.fires, ...ev.cells];
@@ -518,6 +683,8 @@
       if (H0.critFrom[ev.level] < H0.critFrom[ev.level - 1]) news.push('крит с ' + H0.critFrom[ev.level]);
       if (ev.level === H0.strGainLevel) news.push('удар сильнее');
       if (H0.attacks[ev.level] > H0.attacks[ev.level - 1]) news.push('два удара за ход');
+      if (ev.level === H0.windLevel) news.push('второе дыхание дважды');
+      if (H0.featLevels.includes(ev.level)) news.push('новая черта');
       banner('Уровень ' + ev.level, ['больше здоровья', ...news].join(', '));
       log('Уровень ' + ev.level + ': ' + ['больше здоровья', ...news].join(', '), 'good');
       effect(Fx.ring(show.hero, 1.6, '#ffd27a', 800));
@@ -555,8 +722,16 @@
     },
     async message(ev) {
       if (swing) await finishSwing(false);
+      if (ev.id === 'luck') {
+        log('Удача ' + ev.tier + ' из 4: вещи станут ценнее', 'good');
+        return say(show.hero, 'удача растёт', '#ffe49a', 0.38);
+      }
+      if (ev.id === 'lucky') { say(show.hero, 'переброс', '#ffe49a', 0.38); return log('Везучий: неудачный бросок переброшен', 'good'); }
+      if (ev.id === 'pinned') return;
+      if (ev.id === 'resisted') { say(show.hero, 'защита', '#9fe07a', 0.38); return log('Амулет снял весь урон', 'good'); }
+      if (ev.id === 'shove_blocked' && ev.what) return log(OBJECTS[ev.what].name + ': дальше не сдвинуть');
       if (Texts.MESSAGES[ev.id]) log(Texts.MESSAGES[ev.id], ev.id === 'boss_dead' || ev.id === 'surge' ? 'good' : '');
-      if (ev.id === 'chest_empty') say(show.hero, 'пусто', '#c9bfc4', 0.36);
+      if (ev.id === 'chest_empty' || ev.id === 'nothing_found') say(show.hero, 'пусто', '#c9bfc4', 0.36);
       if (ev.id === 'surge') effect(Fx.ring(show.hero, 1.2, '#8fd0ff', 700));
       if ((ev.id === 'immune' || ev.id === 'shove_blocked') && noticed(ev.who)) say(being(ev.who), ev.id === 'immune' ? 'в стене' : 'не сдвинуть', '#c9bfc4', 0.34);
     },
@@ -566,13 +741,27 @@
     const o = show.map.objects.find((q) => same(q, p) && OBJECTS[q.type].decor !== true);
     if (o) Object.assign(o, { type, blocks: OBJECTS[type].blocks, opaque: OBJECTS[type].opaque });
   };
+  /* Камера заглядывает на клетку и возвращается к герою. */
+  async function glance(p, action) {
+    if (speed === 'off' || calm.matches || document.hidden) return action();
+    const from = { x: view.x, y: view.y };
+    const go = (a, b) => tween(260, (t) => { const k = t * t * (3 - 2 * t); view.x = a.x + (b.x - a.x) * k; view.y = a.y + (b.y - a.y) * k; });
+    const to = { x: p.x + 0.5, y: p.y + 0.5 };
+    following = false;
+    await go(from, to);
+    action();
+    await pause(750);
+    await go(to, from);
+    following = true;
+  }
   const drop = (id) => { show.enemies = show.enemies.filter((e) => e.id !== id); view.dirty = true; };
 
   /* Эти события идут поверх ходьбы, остальные ждут, пока все дойдут. */
-  const LOOSE = new Set(['move', 'turn', 'noise', 'door', 'hear', 'lost', 'infect', 'fire_out', 'release']);
+  const LOOSE = new Set(['move', 'turn', 'offer_choice', 'noise', 'door', 'hear', 'lost', 'infect', 'fire_out', 'release']);
 
+  const isDice = (e) => e.kind === 'roll' && !e.path; // бочка тоже приходит как roll
   async function play(events, id) {
-    const foeRolls = events.filter((e) => e.kind === 'roll' && e.side === 'enemy' && (noticed(e.whoId) || e.targetId === 'hero'));
+    const foeRolls = events.filter((e) => isDice(e) && e.side === 'enemy' && (noticed(e.whoId) || e.targetId === 'hero'));
     swarm = foeRolls.length > 2;
     const expected = foeRolls.reduce((sum, e) => sum + (e.purpose === 'attack' ? 350 : 150), 0);
     const foeRate = swarm ? Math.min(1, PHASE_MS / expected) : 1;
@@ -607,8 +796,10 @@
     run = result.state;
     busy = true;
     hurry = false;
-    quiet = !events.some((e) => e.kind === 'roll');
+    quiet = !events.some(isDice);
     closeCard();
+    closeChoice();
+    $('hint').classList.remove('on');
     if (run !== before) save();
     try {
       await play(events, id);
@@ -636,6 +827,7 @@
   function afterwards(events) {
     const has = (kind) => events.find((e) => e.kind === kind);
     if (run.over) return setTimeout(showEnding, speed === 'off' ? 150 : 700, game);
+    if (run.choices.length) return showChoice();
     const story = has('story');
     if (has('item')) return tell('medicine', Texts.STORY.medicine);
     if (story && story.id === 'secret_boss') return tell('microbe', Texts.STORY.secret_boss);
@@ -645,6 +837,16 @@
       save();
       talk();
     }
+    listen();
+  }
+  /* На пятом этаже у трещины слышен плач: один раз за этаж. */
+  let heard = 0;
+  function listen() {
+    const crack = crackAt(run.map.secret && run.map.secret.entry);
+    if (!crack || run.floor !== MapGen.MAX_FLOOR || heard === game || dist(crack, run.hero) !== 1) return;
+    heard = game;
+    hint(Texts.CRYING, 3000);
+    log(Texts.CRYING);
   }
   function talk() {
     const { NPC } = Texts;
@@ -670,18 +872,21 @@
       show.enemies.some((e) => e.telegraph && e.telegraph.cells.some(here));
   }
 
-  const STOP = new Set(['attack', 'telegraph', 'item', 'story', 'loot', 'open', 'reveal', 'grab', 'levelup', 'floor', 'end', 'fall', 'push', 'invalid', 'message', 'offer', 'steal']);
+  const PASSING = new Set(['luck', 'lucky', 'pinned', 'resisted']); // сообщения, которые не прерывают ходьбу
+  const STOP = new Set(['attack', 'telegraph', 'item', 'story', 'loot', 'open', 'reveal', 'grab', 'levelup', 'offer_choice', 'floor', 'end', 'fall', 'push', 'invalid', 'message', 'offer', 'steal']);
   const alarmed = (events) => events.some((e) => (e.kind === 'damage' && e.target === 'hero') ||
-    (e.kind === 'notice' && noticed(e.who)) || (STOP.has(e.kind) && (typeof e.who !== 'number' || noticed(e.who) || e.target === 'hero')));
+    (e.kind === 'notice' && noticed(e.who)) || (STOP.has(e.kind) && e.item !== 'gold' && !PASSING.has(e.id) && (typeof e.who !== 'number' || noticed(e.who) || e.target === 'hero')));
   const awake = (e) => spotted(e) && e.mode !== 'sleep';
 
-  async function goTo(target) {
+  /* last — что сделать на месте вместо обычного подхода. */
+  async function goTo(target, last) {
     const me = walk = { target };
     const known = new Set(show.enemies.filter(spotted).map((e) => e.id));
     view.dirty = true;
     for (let steps = 0; walk === me && steps < W * H; steps++) {
       const path = MapGen.findPath(show.hero, target, passable, risky);
       if (!path) { if (!steps) hint('Прохода туда пока не видно'); break; }
+      if (!path.length && last) { walk = null; await last(); break; }
       if (!path.length) { // рядом с тем, на что нельзя встать
         if (!same(show.hero, target)) { walk = null; await approach(target); }
         break;
@@ -692,7 +897,7 @@
       const events = await perform({ type: 'move', ...next });
       if (!events || alarmed(events)) break;
       if (show.enemies.some((e) => spotted(e) && (!known.has(e.id) || (awake(e) && dist(e, show.hero) === 1 && !near.has(e.id))))) break;
-      if (!$('card').hidden) break;
+      if (!$('card').hidden || run.choices.length) break;
     }
     if (walk === me) walk = null;
     view.dirty = true;
@@ -701,10 +906,21 @@
     if (later && !busy) later();
   }
 
-  /* Дошли до предмета: сундук открываем, остальное только называем. */
+  const BREAKABLE = /^(crate|urn|oil_barrel)$/;
+  const secretOf = () => show.map.secret;
+  const isLever = (c) => !!secretOf() && same(secretOf().lever, c);
+  /* Видимая трещина у закрытого входа. */
+  function crackAt(c) {
+    const wall = c && secretOf() && !secretOf().open && same(secretOf().entry, c) && show.map.walls.find((w) => same(w, c));
+    return wall && wall.overlay === 'wall_crack' ? wall : null;
+  }
+  const pullLever = (c) => perform({ type: 'move', x: c.x, y: c.y });
+
+  /* Дошли до предмета: сундук открываем, шкаф обыскиваем, ящик ждёт ещё одного нажатия. */
   function approach(c) {
     const o = show.map.objects.find((q) => same(q, c) && q.blocks);
     if (o && o.type === 'campfire') return hint(o.used ? Texts.REASONS.campfire_used : 'Костёр: можно отдохнуть');
+    if (o && BREAKABLE.test(o.type)) return hint(OBJECTS[o.type].name + '. Нажмите ещё раз, чтобы разбить');
     return touch(c);
   }
 
@@ -715,32 +931,53 @@
     const { npc, dragon, tiles, objects } = show.map;
     if (npc && same(npc, c)) return talk();
     if (dragon && same(dragon, c)) return hint(MARKERS[dragon.type].name);
+    if (isLever(c)) return pullLever(c);
+    if (crackAt(c)) return hint(show.floor === MapGen.MAX_FLOOR ? Texts.CRYING : 'Трещина в стене');
     if (tiles[cellOf(c)] === WALL && !door(c.x, c.y)) return null;
+    if (objects.some((o) => same(o, c) && BREAKABLE.test(o.type))) return perform({ type: 'attack', x: c.x, y: c.y });
     if (objects.some((o) => same(o, c) && o.type === 'pit')) return askPit(c);
     return perform({ type: 'move', x: c.x, y: c.y });
   }
 
+  /* Шаг после толчка: ровно один, дальняя клетка задаёт только направление. */
+  const pitAt = (p) => show.map.objects.some((o) => same(o, p) && o.type === 'pit');
+  const stepCells = () => Combat.DIRS.map(([dx, dy]) => ({ x: show.hero.x + dx, y: show.hero.y + dy }))
+    .filter((p) => passable(p.x, p.y) || pitAt(p));
+  function stepTo(c) {
+    if (same(c, show.hero)) return act('wait');
+    if (dist(c, show.hero) === 1) return pitAt(c) ? askPit(c) : perform({ type: 'move', x: c.x, y: c.y });
+    const path = MapGen.findPath(show.hero, c, passable, risky);
+    if (!path || !path.length) return hint('Прохода туда пока не видно');
+    if (risky(path[0].x, path[0].y)) return hint('Там опасно. Чтобы шагнуть, нажмите на саму клетку');
+    return perform({ type: 'move', ...path[0] });
+  }
+
   function tap(c) {
     if (!run || run.over || !inside(c.x, c.y)) return;
+    if (run.hero.freeStep) return stepTo(c);
     if (aiming) return aimAt(c);
     if (same(c, show.hero)) {
-      const { stairs } = show.map;
-      if (stairs && same(stairs, c)) act('descend');
+      if (wayOut()) act('descend');
       return;
     }
     if (dist(c, show.hero) === 1) return touch(c);
     const foe = foeAt(c);
-    if (foe) return foeCard(foe);
+    if (foe) {
+      if (!Combat.canAttack(run, c.x, c.y)) return foeCard(foe);
+      return foe.mode === 'deal' ? askDeal(foe) : perform({ type: 'attack', x: c.x, y: c.y });
+    }
     if (!explored[cellOf(c)]) return hint('Эта часть этажа ещё не разведана');
     const tile = show.map.tiles[cellOf(c)];
     if (tile === CHASM) return hint('Пропасть. Не пройти, но стрелы пролетают');
+    if (isLever(c)) return goTo({ x: c.x, y: c.y + 1 }, () => pullLever(c));
+    if (crackAt(c)) return goTo({ x: c.x, y: c.y + 1 }, () => touch(c));
     if (tile === WALL && !door(c.x, c.y)) return;
     return goTo(c);
   }
 
   function strikeAt(c) {
     if (!run || run.over || busy) return;
-    if (dist(c, show.hero) !== 1) return hint(same(c, show.hero) ? 'Себя бить незачем' : Texts.REASONS.not_adjacent);
+    if (dist(c, show.hero) !== 1 && !(foeAt(c) && Combat.canAttack(run, c.x, c.y))) return hint(same(c, show.hero) ? 'Себя бить незачем' : Texts.REASONS.not_adjacent);
     setAiming(false);
     return perform({ type: 'attack', x: c.x, y: c.y });
   }
@@ -770,12 +1007,23 @@
     return svg;
   }
 
+  /* Клетка, с которой уходят с этажа или из подземелья. */
+  function wayOut() {
+    const { stairs, exit } = run.map;
+    if (stairs && same(stairs, run.hero)) return 'stairs';
+    return run.exitOpen && exit && same(exit, run.hero) ? 'exit' : null;
+  }
+  const pushable = () => show.enemies.some((e) => spotted(e) && dist(e, show.hero) === 1) ||
+    show.map.objects.some((o) => /^(crate|oil_barrel)$/.test(o.type) && dist(o, show.hero) === 1);
+
   /* Почему нельзя: спрашиваем сами правила пробным ходом, забег при этом не меняется. */
   function refusal(type) {
     if (run.over) return 'over';
     if (type === 'wait') return null;
-    if (type === 'push') return show.enemies.some((e) => spotted(e) && dist(e, show.hero) === 1) ? null : 'no_push';
-    if (type === 'descend') return run.map.stairs && same(run.map.stairs, run.hero) ? null : 'no_stairs';
+    if (run.choices.length) return 'choice';
+    if (run.hero.freeStep) return 'step_only';
+    if (type === 'push') return pushable() ? null : 'no_push';
+    if (type === 'descend') return wayOut() ? null : run.exitOpen ? 'no_exit' : run.map.stairs ? 'no_stairs' : 'exit_shut';
     const bad = Combat.act(run, { type }).events.find((e) => e.kind === 'invalid');
     return bad ? bad.reason : null;
   }
@@ -802,11 +1050,12 @@
     if (bad) { setAiming(false); return hint(Texts.REASONS[bad] || 'Сейчас нельзя'); }
     if (type === 'push') return setAiming(!aiming);
     setAiming(false);
+    if (type === 'descend' && wayOut() === 'exit') return askExit();
     return perform({ type });
   }
   function setAiming(on) {
     aiming = on;
-    if (on) hint('Кого толкнуть? Выберите соседнюю клетку', 4000);
+    if (on) hint('Кого или что толкнуть? Выберите соседнюю клетку', 4000);
     buttons.push.b.classList.toggle('ready', on);
     view.dirty = true;
   }
@@ -840,24 +1089,47 @@
     $('sFloor').textContent = floor;
     $('sLevel').textContent = hero.level;
     $('sXp').textContent = need ? hero.xp + '/' + need : 'макс.';
-    $('sDice').textContent = hero.hitDice + '×к' + Rules.HERO.hitDie;
+    wealth();
     tags();
+  }
+  let shownGold = null;
+  function wealth(up) {
+    const { hero } = show;
+    $('sGold').textContent = hero.gold;
+    $('sLuck').textContent = Items.luck(hero).tier + '/4';
+    if (up && shownGold !== hero.gold) {
+      $('gold').classList.remove('up');
+      void $('gold').offsetWidth; // чтобы повторная находка снова подпрыгнула
+      $('gold').classList.add('up');
+    }
+    shownGold = hero.gold;
   }
   function tags() {
     const list = [];
     if (show.story.medicine && show.story.dragon !== 'cured') list.push(['Лекарство у вас', 'pink']);
+    if (show.hero.freeStep) list.push(['Можно сделать шаг', '']);
     if (show.hero.surge) list.push(['Всплеск: ход без ответа', '']);
+    if (show.hero.staggered) list.push(['Следующая атака с помехой', 'bad']);
     if (show.hero.heldBy !== null) list.push(['Вас держит мимик', 'bad']);
     $('tags').replaceChildren(...list.map(([text, className]) => el('span', { textContent: text, className })));
   }
+  let steps = [];           // куда можно шагнуть после толчка
+  let targets = new Set(); // до кого достают выстрел и копьё
   function refresh() {
     hud();
+    const step = !run.over && !!run.hero.freeStep;
+    steps = step ? stepCells() : [];
+    buttons.wait.text.textContent = step ? 'Остаться' : 'Ждать';
+    if (step && quiet && !run.choices.length) hint('Можно сделать шаг', 4000);
+    targets = new Set(run.over || step ? [] : show.enemies.filter((e) => spotted(e) && dist(e, show.hero) > 1 && Combat.canAttack(run, e.x, e.y)).map((e) => e.id));
+    buttons.descend.text.textContent = run.map.exit ? 'Выйти' : 'Спуститься';
     for (const [type, { b, text }] of Object.entries(buttons)) {
       if (type === 'speed') continue;
       const bad = refusal(type);
       b.setAttribute('aria-disabled', String(!!bad));
-      b.classList.toggle('ready', !bad && (type === 'rest' || type === 'descend'));
+      b.classList.toggle('ready', !bad && (type === 'rest' || type === 'descend' || (type === 'wait' && step)));
       if (type === 'potion') text.textContent = 'Зелье ×' + run.hero.potions;
+      if (type === 'secondWind') text.textContent = 'Второе дыхание' + (run.hero.level >= Rules.HERO.windLevel ? ' ×' + run.hero.secondWind : '');
     }
   }
 
@@ -935,6 +1207,77 @@
     $('card').hidden = false;
     if (asking) $('card').querySelector('button').focus({ preventScroll: true });
   }
+
+  // ---------- вещи и выбор ----------
+
+  const TIER_COLORS = ['#e9dfd2', '#8fd07a', '#7fb8f5', '#ffb84d'];
+  const SPARE = { weapon: 'item_weapon', offhand: 'item_offhand', armor: 'item_armor', amulet: 'item_amulet', ring: 'item_ring' };
+  const itemPicture = (item) => {
+    const { slot, kind } = Items.ITEMS[item.id];
+    return picture('item_' + item.id, '', slot === 'weapon' && kind === 'bow' ? 'item_bow' : SPARE[slot]);
+  };
+  /* Строка вещи: рисунок, имя цветом ступени, ступень и что даёт. */
+  function itemRow(item, hero, slot) {
+    if (!item) return el('span', { className: 'item' }, el('span', { className: 'none' }), el('span', {}, el('b', { textContent: 'Пусто' }), el('small', { textContent: Items.SLOTS[slot] })));
+    const d = Items.describe(item, hero);
+    return el('span', { className: 'item t' + d.tier }, itemPicture(item), el('span', {}, el('b', { textContent: d.name }),
+      el('small', { textContent: d.slotName + ', ' + d.tierName.toLowerCase() }),
+      el('span', { className: 'lines' }, ...d.lines.map((line) => el('span', { textContent: line })))));
+  }
+  const FROM = { chest: 'В сундуке', elite: 'Добыча с элиты', boss: 'Добыча с босса' };
+  const MODES = { equip: 'Надеть', upgrade: 'Усилить надетое', gold: 'В золото' };
+
+  let choiceTime = 0;
+  function showChoice() {
+    const [choice] = run.choices;
+    const { hero } = run;
+    const isItem = choice.kind === 'item';
+    const single = choice.options.length === 1;
+    let picked = single ? 0 : -1;
+    choiceTime = performance.now();
+    closeCard();
+    setAiming(false);
+    const worn = el('div', { className: 'worn' });
+    const row = el('div', { className: 'buttons' });
+    const decide = (mode) => {
+      if (busy || picked < 0 || performance.now() - choiceTime < 350) return; // случайное касание в момент появления
+      perform(isItem ? { type: 'choose', index: picked, mode } : { type: 'choose', index: picked });
+    };
+    const list = choice.options.map((option, i) => {
+      const inside = isItem ? itemRow(option, hero) : [el('b', { textContent: Items.FEATS[option].name }), Items.FEATS[option].text];
+      const b = el('button', { type: 'button', className: isItem ? '' : 'feat', onclick: () => { picked = i; mark(); } }, ...[inside].flat());
+      b.setAttribute('role', 'radio');
+      return b;
+    });
+    function mark() {
+      list.forEach((b, i) => b.setAttribute('aria-checked', String(i === picked)));
+      if (!isItem) return row.replaceChildren(el('button', { type: 'button', className: 'primary', textContent: 'Взять черту', disabled: picked < 0, onclick: () => decide() }));
+      const item = choice.options[picked];
+      const slot = item && Items.ITEMS[item.id].slot;
+      const now = item && hero.gear[slot];
+      worn.replaceChildren(!item ? el('p', { textContent: 'Выберите одну вещь, остальные пропадут' })
+        : now ? el('div', {}, el('p', { textContent: 'Сейчас надето:' }), itemRow(now, hero)) : el('p', { textContent: 'Сейчас: ' + Items.SLOTS[slot].toLowerCase() + ', пусто' }));
+      const modes = item ? Items.modes(hero, item) : [];
+      row.replaceChildren(...Object.keys(MODES).map((mode) => {
+        const b = el('button', { type: 'button', className: mode === 'equip' ? 'primary' : '', disabled: !modes.includes(mode), onclick: () => decide(mode) }, MODES[mode]);
+        if (mode === 'upgrade' && now && modes.includes(mode)) b.append(el('small', { textContent: '+' + now.plus + ' → +' + (now.plus + 1) }));
+        if (mode === 'gold' && item) b.append(el('small', { textContent: '+' + Items.meltGold(item) }));
+        return b;
+      }));
+    }
+    mark();
+    const title = isItem ? FROM[choice.from] || 'Находка' : 'Уровень ' + choice.level;
+    const options = el('div', { className: 'options' }, ...list);
+    options.setAttribute('role', 'radiogroup');
+    $('choice').replaceChildren(el('div', {}, el('header', {}, el('h2', { textContent: title }),
+      el('p', { textContent: isItem ? (single ? 'Что сделать с вещью?' : 'Одна вещь из трёх') : 'Выберите одну черту' })),
+    options, el('footer', {}, ...(isItem ? [worn] : []), row)));
+    $('choice').hidden = false;
+    $('app').inert = true;
+    $('choice').focus({ preventScroll: true });
+  }
+  function closeChoice() { $('choice').hidden = true; $('choice').replaceChildren(); $('app').inert = false; }
+
   function closeCard() { $('card').hidden = true; asking = false; }
   $('card').addEventListener('click', () => { if (!asking) closeCard(); });
 
@@ -942,6 +1285,7 @@
     const more = [Texts.MODES[e.mode]];
     if (e.buff > 0) more.push('усилен');
     if (e.open) more.push('открыт');
+    if (e.staggered) more.push('сбит с толку: следующая атака с помехой');
     card({
       sprite: e.type === 'mimic' ? 'mimic_' + e.disguise : e.type, title: typeName(e.type), note: more.filter(Boolean).join(', '),
       life: 'Здоровье ' + e.hp + ' из ' + e.maxHp, text: Texts.ABOUT[e.type],
@@ -951,8 +1295,15 @@
     const [title, text] = Texts.STORY.pit;
     card({ sprite: 'pit', title, text, choices: [['Прыгнуть', () => perform({ type: 'move', x: c.x, y: c.y, confirm: true }), true], ['Остаться', () => {}]] });
   }
+  function askExit() {
+    const [title, text] = Texts.STORY.exit;
+    card({ sprite: 'exit', title, text, choices: [['Выйти', () => perform({ type: 'descend' }), true], ['Остаться', () => {}]] });
+  }
   function askDeal(e) {
     const [title, text] = Texts.STORY.offer;
+    if (dist(e, show.hero) > 1) {
+      return card({ sprite: 'garrick', title, text, choices: [['Подойти', () => goTo({ x: e.x, y: e.y }), true], ['Выстрелить', () => perform({ type: 'attack', x: e.x, y: e.y })]] });
+    }
     card({ sprite: 'garrick', title, text, choices: [['Отпустить', () => perform({ type: 'move', x: e.x, y: e.y }), true], ['Добить', () => perform({ type: 'attack', x: e.x, y: e.y })]] });
   }
 
@@ -979,12 +1330,16 @@
       if (!spotted(e) || e.fallen || e.alpha !== undefined) continue;
       if (e.hp < e.maxHp || e.mode === 'chase') Fx.health(g, box, e);
       if (e.type === 'shieldbearer') Fx.shield(g, box, e);
-      if (e.mode === 'sleep') Fx.badge(g, box, e, 'z', '#a9c4e8');
+      if (targets.has(e.id) && !busy) Fx.aim(g, box, e);
+      if (e.staggered) Fx.stars(g, box, e, paintTime);
+      else if (e.mode === 'sleep') Fx.badge(g, box, e, 'z', '#a9c4e8');
       else if (e.mode === 'search' || e.mode === 'investigate') Fx.badge(g, box, e, '?', '#ffd27a');
       else if (e.mode === 'deal') Fx.badge(g, box, e, '$', '#ffd27a');
       else if (e.buff > 0) Fx.badge(g, box, e, '+', '#ffab4a');
-      if (e.mode === 'chase' && !fitted) Fx.pointer(g, box, e, canvas.width, canvas.height, 0);
+      if (e.mode === 'chase' || targets.has(e.id)) Fx.pointer(g, box, e, canvas.width, canvas.height, targets.has(e.id) ? '#ffd27a' : undefined);
     }
+    if (!busy) for (const c of steps) Fx.choice(g, box, c, paintTime);
+    if (show.hero.staggered) Fx.stars(g, box, show.hero, paintTime);
     if (aiming) for (const [dx, dy] of Combat.DIRS) Fx.choice(g, box, { x: show.hero.x + dx, y: show.hero.y + dy }, paintTime);
     if (hold) {
       const part = (now - hold.start - 90) / (HOLD_MS - 90);
@@ -1005,7 +1360,7 @@
   function focusHero() {
     fitted = false;
     const dpr = root.devicePixelRatio || 1;
-    view.cell = Math.round((canvas.clientWidth < 600 ? 40 : 52) * dpr);
+    view.cell = Math.round((canvas.clientWidth < 600 ? (show.hero.kind === 'bow' ? 34 : 40) : 52) * dpr);
     const t = cameraTarget(true);
     view.x = t.x;
     view.y = t.y;
@@ -1078,7 +1433,7 @@
       return;
     }
     gesture = { moved: false, done: false, from: p };
-    if (!$('card').hidden) { gesture.done = asking; closeCard(); }
+    if (!$('card').hidden) { gesture.done = true; closeCard(); } // касание только закрывает карточку
     if (busy) {
       if (!walk && !quiet) { gesture.done = true; rush(); }
       return;
@@ -1090,6 +1445,8 @@
       if (gesture !== mine || mine.moved || pointers.size !== 1) return;
       mine.done = true;
       hold = null;
+      const foe = foeAt(cell);
+      if (foe) { Platform.buzz('tap'); view.dirty = true; return foeCard(foe); }
       if (dist(cell, show.hero) === 1) { effect(Fx.flash([cell], '#ffd27a', 260), true); Platform.buzz('hit'); }
       strikeAt(cell);
     }, HOLD_MS);
@@ -1126,7 +1483,23 @@
     if (e.type !== 'pointerup' || gesture.moved || gesture.done) return;
     const p = toDevice(e);
     const cell = view.screenToCell(p.x, p.y);
+    if (!busy && !aiming && lookAt(p)) return;
     if (busy) { queued = () => tap(cell); if (walk) walk = null; else afterBusy(); } else tap(cell);
+  }
+  /* Тап по стрелке у края: камера показывает врага за пределами экрана. */
+  function lookAt(p) {
+    const box = view.origin();
+    for (const e of show.enemies) {
+      if (!spotted(e) || (e.mode !== 'chase' && !targets.has(e.id))) continue;
+      const at = Fx.pointerAt(box, e, canvas.width, canvas.height);
+      if (!at || Math.hypot(p.x - at.px, p.y - at.py) > at.r * 2) continue;
+      following = false;
+      view.x = (e.x + show.hero.x) / 2 + 0.5;
+      view.y = (e.y + show.hero.y) / 2 + 0.5;
+      view.dirty = true;
+      return true;
+    }
+    return false;
   }
   /* Тап во время короткого показа без бросков не теряется. */
   async function afterBusy() {
@@ -1156,7 +1529,7 @@
       else { closeCard(); setAiming(false); }
       return;
     }
-    if (!run || !$('sheet').hidden || !$('overlay').hidden) return;
+    if (!run || !$('sheet').hidden || !$('overlay').hidden || !$('choice').hidden) return;
     const onButton = document.activeElement && document.activeElement.tagName === 'BUTTON';
     if (onButton && (e.code === 'Space' || e.code === 'Enter')) return; // кнопка под фокусом сама сработает
     const move = ARROWS[e.code];
@@ -1173,7 +1546,10 @@
     closeCard();
     following = true;
     const c = { x: show.hero.x + move[0], y: show.hero.y + move[1] };
-    if (aiming) aimAt(c); else touch(c);
+    if (aiming) return aimAt(c);
+    if (run.hero.freeStep) return e.repeat ? undefined : stepTo(c);
+    if (e.repeat && show.map.objects.some((o) => same(o, c) && o.blocks)) return; // удержание стрелки мебель не ломает
+    touch(c);
   });
 
   // ---------- экраны ----------
@@ -1192,32 +1568,52 @@
     if (saved) {
       list.push(bigButton('Продолжить: этаж ' + saved.state.floor, () => resume(saved), true));
       const again = bigButton('Начать заново', () => {
-        if (again.dataset.sure) return begin();
+        if (again.dataset.sure) return showKinds();
         again.dataset.sure = '1';
         again.textContent = 'Точно? Забег пропадёт';
       });
       list.push(again);
-    } else list.push(bigButton('Начать', () => begin(), true));
+    }
     list.push(bigButton('Управление', openSheet));
+    const best = Platform.readBest();
     overlay('title', [
       el('div', { className: 'scene' }, picture('dragon_sick', 'main')),
-      el('h1', { textContent: 'Дракошка в подземелье' }), el('p', { textContent: Texts.INTRO }), el('div', { className: 'buttons' }, ...list),
+      el('h1', { textContent: 'Дракошка в подземелье' }), el('p', { textContent: Texts.INTRO }), ...(saved ? [] : [kinds()]),
+      el('div', { className: 'buttons' }, ...list), ...(best ? [el('p', { className: 'muted', textContent: 'Лучший результат: ' + best })] : []),
     ]);
+  }
+  /* Кем идти: нажатие сразу начинает забег. */
+  const kinds = () => el('div', { className: 'kinds' }, ...Texts.KINDS.map(([kind, sprite, name, text]) =>
+    el('button', { type: 'button', onclick: () => begin(undefined, kind) }, picture(sprite), el('span', {}, el('b', { textContent: name }), el('small', { textContent: text })))));
+  function showKinds() {
+    overlay('title', [el('h1', { textContent: 'Кем пойдёте?' }), kinds(), el('div', { className: 'buttons' }, bigButton('Назад', showTitle))]);
   }
 
   function showEnding(id) {
     if (id !== game || !run.over) return;
     const { result, ending, cause, floor } = run.over;
     const note = el('p', { className: 'muted', textContent: 'Этаж ' + floor + ', уровень ' + run.hero.level + ', ходов: ' + run.over.turn });
-    const again = el('div', { className: 'buttons' }, bigButton('Новый забег', () => begin(), true));
+    const again = el('div', { className: 'buttons' }, bigButton('Новый забег', showKinds, true));
+    const score = scoreTable();
     closeCard();
     Platform.buzz(result === 'win' ? 'good' : 'bad');
     if (result === 'win') {
       const { title, sprite, text } = Texts.ENDINGS[ending];
-      return overlay('win', [el('div', { className: 'scene' }, picture(sprite, 'main')), el('h1', { textContent: title }), el('p', { textContent: text }), note, again]);
+      return overlay('win', [el('div', { className: 'scene' }, picture(sprite, 'main')), el('h1', { textContent: title }), el('p', { textContent: text + (ending === 'left' && run.map.secret && !run.map.secret.open ? ' ' + Texts.CRYING + '.' : '') }), note, ...score, again]);
     }
-    overlay('lose', [el('div', { className: 'scene' }, picture('hero', 'main')), el('h1', { textContent: 'Вы погибли' }),
-      el('p', { textContent: (Texts.DEATHS[cause] || 'Подземелье оказалось сильнее') + '. Это случилось на этаже ' + floor + '.' }), note, again]);
+    overlay('lose', [el('div', { className: 'scene' }, picture(run.hero.kind === 'bow' ? 'hero_bow' : 'hero', 'main')), el('h1', { textContent: 'Вы погибли' }),
+      el('p', { textContent: (Texts.DEATHS[cause] || 'Подземелье оказалось сильнее') + '. Это случилось на этаже ' + floor + '.' }), note, ...score, again]);
+  }
+  /* Счёт забега и рекорд устройства. */
+  function scoreTable() {
+    const { gold, floors, foes, ending, total } = Combat.score(run);
+    const S = Rules.SCORE;
+    const best = Platform.readBest();
+    if (total > best) Platform.writeBest(total);
+    const row = (name, value, className = '') => [el('dt', { textContent: name, className }), el('dd', { textContent: value, className })];
+    return [el('dl', { className: 'score' }, ...row('Золото', gold), ...row('Этажи: ' + floors, floors * S.floor), ...row('Враги: ' + foes, foes * S.foe),
+      ...(ending ? row('Победа', S.ending[ending]) : []), ...row('Итог', total, 'total')),
+    el('p', { className: 'muted', textContent: total > best ? 'Новый рекорд!' : 'Лучший результат: ' + best })];
   }
 
   function openSheet() {
@@ -1225,24 +1621,68 @@
     const body = el('div', {}, el('header', {}, el('h2', { textContent: 'Справка' }), close));
     body.append(el('h3', { textContent: 'Управление' }), el('dl', {}, ...Texts.CONTROLS.flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })])));
     body.append(el('h3', { textContent: 'Бой' }), el('p', {
-      textContent: 'Каждый ваш ход враги отвечают. Удар: бросок к20 с прибавкой против брони. Подсвеченные клетки с цифрой: туда придётся удар через столько ходов, уйдите с них. Светлая полоса у щитоносца: сторона щита, бейте с другой. Красная стрелка у края: враг за пределами экрана.',
+      textContent: 'Каждый ваш ход враги отвечают. Удар: бросок к20 с прибавкой против брони. Подсвеченные клетки с цифрой: туда придётся удар через столько ходов, уйдите с них. Светлая полоса у щитоносца: сторона щита, бейте с другой. Красная стрелка у края: враг за пределами экрана. Жёлтая: до него достаёт выстрел.',
     }));
-    body.append(el('h3', { textContent: 'Что вокруг' }), el('ul', {}, ...Texts.LEGEND.map(([sprite, name, text]) =>
+    body.append(el('h3', { textContent: 'Толчок' }), el('p', { textContent: Texts.SHOVE }));
+    const { FOUND } = Texts;
+    const found = [];
+    if (run && run.story.medicine) found.push(FOUND.medicine);
+    if (run && run.exitOpen) found.push(FOUND.exit);
+    if (run && run.map.dragon && run.map.secret && run.map.secret.open) found.push(FOUND.dragon);
+    body.append(el('h3', { textContent: 'Что вокруг' }), el('ul', {}, ...[...Texts.LEGEND, ...found].map(([sprite, name, text]) =>
       el('li', {}, picture(sprite), el('span', { textContent: name }, el('small', { textContent: text }))))));
     if (run && !run.over && $('overlay').hidden) {
       const again = el('button', { type: 'button', textContent: 'Начать забег заново', onclick: () => {
-        if (again.dataset.sure) { closeSheet(); begin(); return; }
+        if (again.dataset.sure) { closeSheet(); showKinds(); return; }
         again.dataset.sure = '1';
         again.textContent = 'Точно? Этот забег пропадёт';
       } });
       body.append(el('footer', {}, again));
     }
+    openPage('Справка', body, close);
+  }
+  function openPage(name, body, close) {
+    $('sheet').setAttribute('aria-label', name);
     $('sheet').replaceChildren(body);
     $('sheet').hidden = false;
     $('sheet').scrollTop = 0;
     close.focus({ preventScroll: true });
   }
+
+  function factsOf(hero) {
+    const s = Combat.heroStats(run);
+    const signed = (n) => (n < 0 ? '−' : '+') + Math.abs(n);
+    const need = Rules.HERO.xp[hero.level + 1];
+    return [
+      ['Здоровье', hero.hp + ' из ' + hero.maxHp], ['Защита', s.ac],
+      ['Попадание', signed(s.hit)],
+      ['Урон', Texts.dice(s.damage)],
+      ['Крит с', Rules.HERO.critFrom[hero.level]], ['Ударов за ход', s.attacks],
+      ['Дальность', s.range], ['Сила', signed(s.str)], ['Ловкость', signed(s.dex)], ['Телосложение', signed(s.con)],
+      ['Кости лечения', hero.hitDice + ' по к' + Rules.HERO.hitDie], ['Опыт', need ? hero.xp + ' из ' + need : hero.xp + ', уровень высший'],
+    ];
+  }
+
+  /* Экран «Герой»: вещи, черты, показатели, удача. */
+  function openHero() {
+    if (!run) return;
+    const { hero } = run;
+    const close = el('button', { type: 'button', textContent: 'Закрыть', onclick: closeSheet });
+    const [, , kindName] = Texts.KINDS.find(([kind]) => kind === hero.kind);
+    const luck = Items.luck(hero);
+    const body = el('div', {}, el('header', {}, el('h2', { textContent: 'Герой' }), close),
+      el('div', { className: 'who' }, heroPicture(hero), el('div', {}, el('b', { textContent: kindName + ', уровень ' + hero.level }),
+        el('p', { textContent: 'Золото: ' + hero.gold }),
+        el('p', { textContent: 'Удача: ' + luck.tier + ' из 4. ' + (luck.next === null ? 'Вещи попадаются самые ценные' : 'До следующей ступени золота: ' + (luck.next - luck.gold)) }))),
+      el('h3', { textContent: 'Вещи' }), el('div', { className: 'gear' }, ...Object.keys(Items.SLOTS).map((slot) => itemRow(hero.gear[slot], hero, slot))),
+      el('h3', { textContent: 'Черты' }), el('div', { className: 'feats' }, ...(hero.feats.length
+        ? hero.feats.map((id) => el('p', {}, el('b', { textContent: Items.FEATS[id].name }), Items.FEATS[id].text))
+        : [el('p', { className: 'muted', textContent: 'Пока нет. Первая на уровне ' + Rules.HERO.featLevels[0] })])),
+      el('h3', { textContent: 'Показатели' }), el('dl', { className: 'facts' }, ...factsOf(hero).flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })])));
+    openPage('Герой', body, close);
+  }
   function closeSheet() { $('sheet').hidden = true; $('sheet').replaceChildren(); }
+  $('heroButton').onclick = () => { $('heroButton').blur(); openHero(); };
   $('menu').onclick = () => { $('menu').blur(); openSheet(); };
 
   // ---------- забег ----------
@@ -1263,16 +1703,19 @@
     $('pack').classList.remove('on');
     $('hint').classList.remove('on');
     closeCard();
+    closeChoice();
+    $('heroButton').replaceChildren(heroPicture(run.hero));
     enterScene();
     view.draw(0); // негодная карта упадёт здесь, до закрытия заставки
     refresh();
     $('overlay').hidden = true;
+    if (run.choices.length) showChoice();
   }
-  function begin(seed) {
-    enter(Combat.createRun(seed || String(Math.floor(100000 + Math.random() * 900000))), new Uint8Array(W * H), []);
+  function begin(seed, kind = 'sword') {
+    enter(Combat.createRun(seed || String(Math.floor(100000 + Math.random() * 900000)), { kind }), new Uint8Array(W * H), []);
     save();
     log('Вы спускаетесь в подземелье');
-    log('Тап: идти. Долгое нажатие рядом: ударить');
+    log(kind === 'bow' ? 'Тап по врагу: выстрелить' : 'Тап: идти. Тап по врагу рядом: ударить');
     banner('Этаж 1', 'Найдите лестницу вниз');
   }
   function resume(saved) {
