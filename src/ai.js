@@ -524,6 +524,7 @@
   // ---------- осведомлённость ----------
 
   function sees(w, e) {
+    if (w.dream) return false; // доживает ходы, пропущенные без героя: camp-still.js
     if (e.baffled === w.s.turn) return false; // «Тихая тетива»: ещё не понял, откуда стреляли
     const d = dist(e, w.s.hero);
     const shift = e.mode === 'chase' ? 0 : w.mind.notice; // «Уверенность» и «Тревога» (reading.js)

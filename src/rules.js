@@ -410,10 +410,25 @@
     pot: { lives: 2, rest: 6 },       // rest — следующий удар не раньше чем через столько ходов
     raid: {
       first: 120, next: 140, warn: 20, // до первого налёта, после отбитого, за сколько предупреждают
-      waves: [                        // порядок — в каком входят
-        [...rats(8), 'larva', ...rats(7), 'larva', 'larva'],
-        ['shieldbearer', 'shieldbearer', 'shieldbearer', ...rats(8), 'skeleton_archer', 'skeleton_archer', 'skeleton_archer', ...rats(8)],
+      /* Волны — отрядами (camp-squads.js): role — wedge клин, flank обход, archers стрелки, crawlers ползуны; foes — в каком порядке входят;
+       * other: true — из других ворот. guests — обитатели зон, где герой не был (wild), а если был везде — tame; каждый вместо rats крыс. */
+      waves: [
+        { squads: [{ role: 'wedge', foes: [...rats(8), 'larva', ...rats(7), 'larva', 'larva'] }] },
+        {
+          squads: [
+            { role: 'flank', foes: rats(5) },
+            { role: 'wedge', foes: ['shieldbearer', 'shieldbearer', 'shieldbearer', ...rats(11)] },
+            { role: 'archers', foes: ['skeleton_archer', 'skeleton_archer', 'skeleton_archer'] },
+          ],
+          guests: { wild: 3, tame: 1, rats: 2 },
+        },
       ],
+      guests: { meadow: ['raider', 'slime', 'raider'], cliffs: ['hookman', 'raider', 'raider'], lowland: ['beetle', 'slime', 'beetle'] }, // кто приходит из зоны, по порядку
+      wait: 6, lead: 24, mark: 8,     // сколько ходов отряды ждут друг друга у лагеря; насколько раньше может выйти обход; в скольких шагах от входа стрелка
+      distract: 3, squeeze: 3,        // скольких из отряда разом отвлекут герой и жаровни; сколько врагов за ход ищут, где обойти своих
+      /* Место стрелка: в скольких клетках от цели, как далеко его ищет, с какого расстояния до котелка; ближе push стреляет, наступая. */
+      nest: { from: 5, to: 6, seek: 14, near: 14, push: 3 },
+      blind: 3, volley: 10,           // ходов без цели и выстрелов с места, после которых стрелок идёт вперёд
       perTurn: 12, spread: 4,         // сколько входит за ход; не дальше скольких шагов от ворот
       lure: 2, wander: 4, patience: 2, // с какого расстояния защитник отвлекает; то же у только что опрокинутого котелка; сколько ходов гонится зря
       potChance: 1,                   // рядом и котелок, и защитник: шанс, что замахнётся на котелок
@@ -429,6 +444,9 @@
       shaman: { hp: 0, atk: 2, dmg: 2 },
       beetle: { hp: 8, atk: 4, dmg: 2 },
     },
+    /* Зона без героя (camp-still.js): walk — за сколько последних ходов враги дохаживают; heal — ходов на единицу здоровья; ripe — столько
+     * ходов личинка зреет до кокона, apart — зреют вразнобой; pack — за столько ходов крысы сходятся в стаю. */
+    still: { walk: 30, heal: 3, ripe: 60, apart: 20, pack: 10 },
     tikhon: { hp: 48, ac: 18, atk: 8, dmg: [1, 8, 6], guard: 3, up: 0.5 }, // guard — на сколько клеток отходит от поста; up — с какой долей встаёт от чая
     drake: { hp: 1, ac: 10, every: 4, range: 3, fire: [4, 6, 0] },
     reward: { xp: [11, 12], gold: [20, 32], mark: 0.25 }, // за отбитую волну: основа по номеру; доля основы за каждую из трёх отметок

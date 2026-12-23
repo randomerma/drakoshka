@@ -46,15 +46,19 @@
  *   Лечит чай событием heal { cause: 'tea' }, герою и стражникам; событие zone { id, first } — герой вошёл в зону; снова оно будет, когда он
  *   придёт из другой зоны или из лагеря.
  *
+ * ОТРЯДЫ — camp-squads.js: волна идёт отрядами, у каждого одна дорога; враг с полем band ходит и ждёт по его правилам, прочее — как описано выше.
+ *   Из отряда разом отвлекаются не больше distract. Налёт из старого сохранения (raid.squads нет) доигрывается без отрядов.
+ * ЗОНЫ БЕЗ ГЕРОЯ замирают — camp-still.js; там же крючок для эффектов зон (HOOKS.wake) и awake(state, id).
+ *
  * ДЕЙСТВИЯ (исполняет Combat.act): post { ally, x, y }, brew { herbs }, drink_tea, call. Отказы (invalid): no_ally, bad_post, out_of_camp, no_sight, post_spent, not_by_pot,
  *   pot_busy (варится или готовый чай не выпит), no_herb, no_recipe, no_tea, call_busy (уже летит), call_spent, call_near; для ударов и толчков — ally и pot.
- * СОБЫТИЯ — в договоре. drake_call { left } — один раз, drake_back { to } — когда сел; warm — один раз, сверх договора left; угли — обычное tip. Сверх него: у ally_hurt ещё cause и who, у ally_up — hp, у raid_warn — n; выход врагов — spawn { cause: 'raid' };
+ * СОБЫТИЯ — в договоре. drake_call { left } — один раз, drake_back { to } — когда сел; warm — один раз, сверх договора left; угли — обычное tip. Сверх него: у ally_hurt ещё cause и who, у ally_up — hp, у raid_warn — n; у raid_warn и raid_start — squads [{ role, side, zone, n, x, y }]; у реплики Тихона flank — side; выход врагов — spawn { cause: 'raid' };
  *   замах врага по союзнику — обычное attack с target: номер союзника; отдых после налёта — heal с target: номер союзника;
  *   message { id: 'tea_step' } — лишний шаг от мятного чая. */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./mapgen.js'), require('./rules.js'), require('./ai.js'));
-  else root.Camp = factory(root.MapGen, root.Rules, root.AI);
-})(typeof self !== 'undefined' ? self : this, function (M, R, AI) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./mapgen.js'), require('./rules.js'), require('./ai.js'), require('./camp-squads.js'), require('./camp-still.js'));
+  else root.Camp = factory(root.MapGen, root.Rules, root.AI, root.CampSquads, root.CampStill);
+})(typeof self !== 'undefined' ? self : this, function (M, R, AI, CampSquads, CampStill) {
   'use strict';
 
   const { dist, near, around, cell, point } = AI;
@@ -81,7 +85,7 @@
       teaAt: null,
       herbs: Object.fromEntries(['mint', ...at.bushes.map((b) => b.herb)].map((h) => [h, 0])),
       bushes: at.bushes.map((b, i) => ({ id: 'bush' + (i + 1), ...xy(b), herb: b.herb, picked: false })),
-      raid: { n: 0, inTurns: C.raid.first, side: sideFor(gates, null, rng), active: false, coming: [] },
+      raid: { n: 0, inTurns: C.raid.first, side: sideFor(gates, null, rng), active: false, coming: [], squads: null },
       allies: [{ ...ally('tikhon', 'guard_tikhon', at.post, C.tikhon), postAt: null }, { ...ally('drake', 'drake', at.drake, C.drake), cd: 0 }],
       call: freshCall(),
       round: freshRound(),
@@ -90,6 +94,7 @@
       steeled: false,
       seen: [],
       zone: null,
+      still: Still.asleep(state.map),
     };
     if (state.map.goo) state.goo = state.map.goo.map((p) => ({ ...xy(p), left: C.goo }));
     state.enemies.forEach(harden); // обитателей луга поставили до лагеря
@@ -107,12 +112,12 @@
   function clone(c) {
     const { pot, raid } = c;
     return {
-      ...c, herbs: { ...c.herbs }, bushes: c.bushes.map((b) => ({ ...b })), raid: { ...raid, coming: raid.coming.slice() },
+      ...c, herbs: { ...c.herbs }, bushes: c.bushes.map((b) => ({ ...b })), raid: { ...raid, coming: raid.coming.slice(), squads: raid.squads ? raid.squads.map((q) => ({ ...q })) : null },
       pot: { ...pot, brewing: pot.brewing && { ...pot.brewing }, threat: pot.threat && { ...pot.threat } },
       allies: c.allies.map((a) => ({ ...a, post: { ...a.post } })),
       call: c.call ? { ...c.call } : freshCall(), // в старых сохранениях полёта и отметок нет
       round: c.round ? { ...c.round } : freshRound(), fresh: !!c.fresh, results: (c.results || []).slice(), steeled: !!c.steeled,
-      seen: (c.seen || []).slice(), zone: c.zone || null, teaAt: c.teaAt === undefined ? null : c.teaAt,
+      seen: (c.seen || []).slice(), zone: c.zone || null, still: { ...c.still }, teaAt: c.teaAt === undefined ? null : c.teaAt,
     };
   }
 
@@ -257,6 +262,7 @@
     settle(w);
     for (const a of w.s.camp.allies) if (!w.s.over && !gone(w, a)) (a.type === 'drake' ? drakeTurn : guardTurn)(w, a);
     w.lured = new Map(lures(w).map((q) => [q.id, q]));
+    Squads.pace(w);
   }
 
   // ---------- урон союзникам ----------
@@ -382,7 +388,10 @@
       return close.find((q) => q.who === e.prey) || close[0];
     }
     const far = atPot ? C.raid.wander : C.raid.lure; // у недавно опрокинутого котелка делать нечего
-    const bait = seen.find((q) => q.d <= far && (q.who !== 'hero' || w.meleeCount(e) < R.AI.maxMelee));
+    const squad = Squads.bandOf(w, e);
+    const spare = !squad || e.prey === 'hero' || Squads.strayed(w, e, squad) < C.raid.distract; // весь отряд за героем не бежит
+    const held = squad && !w.s.camp.raid.go; // ждёт своих: на стражника раньше времени не идёт
+    const bait = seen.find((q) => q.d <= far && (q.who !== 'hero' ? !held : (spare && w.meleeCount(e) < R.AI.maxMelee)));
     if (bait && (e.lured || 0) < C.raid.patience) {
       e.lured = (e.lured || 0) + 1;
       return bait;
@@ -404,6 +413,8 @@
       if (held) { tip(w, e); return true; }
     }
     if (e.warm && basking(w, e)) return true;
+    const squad = Squads.bandOf(w, e);
+    if (squad && Squads.shoots(e, squad)) return Squads.shoot(w, e, squad);
     const prey = pickPrey(w, e);
     const id = prey && prey !== 'pot' ? prey.who : null;
     e.prey = id;
@@ -412,7 +423,7 @@
     e.hurt = false;
     if (id === 'hero') AI.kit.moveToward(w, e, [cell(hero)]);
     else if (id) assault(w, e, prey.p);
-    else if (prey === 'pot') toFire(w, e) || toPot(w, e);
+    else if (prey === 'pot') toFire(w, e) || toPot(w, e, squad);
     return true;
   }
 
@@ -426,6 +437,8 @@
     const out = [];
     const raiders = lamps.length ? enemies.filter((e) => e.raid !== undefined && e.hp > 0) : [];
     const seats = (o) => C.heat.seats - out.filter((q) => dist(q, o) === 0).length;
+    const band = Object.fromEntries(raiders.map((e) => [e.id, e.band]));
+    const spare = (e) => e.band === undefined || out.filter((q) => band[q.id] === e.band).length < C.raid.distract;
     for (const e of raiders) if (e.warm && settled(w, e)) out.push({ id: e.id, x: e.warm.x, y: e.warm.y, left: Math.max(0, e.warm.until - turn) });
     const ways = [];
     for (const e of raiders) {
@@ -436,7 +449,7 @@
       }
     }
     ways.sort((a, b) => a.d - b.d || a.e.id - b.e.id || cell(a.o) - cell(b.o));
-    for (const { e, o } of ways) if (seats(o) > 0 && !out.some((q) => q.id === e.id)) out.push({ id: e.id, ...xy(o), left: null });
+    for (const { e, o } of ways) if (seats(o) > 0 && spare(e) && !out.some((q) => q.id === e.id)) out.push({ id: e.id, ...xy(o), left: null });
     return out;
   }
   const disturbed = (e) => e.hp < e.warm.hp || dist(e, e.warm.at) > 0;
@@ -468,7 +481,7 @@
     if (e.drawn > C.heat.walk) e.cold = true; // дороги нет или она в обход: хватит
     return !e.cold && AI.kit.moveToward(w, e, [cell(at)]);
   }
-  function toPot(w, e) {
+  function toPot(w, e, squad) {
     const { pot, allies } = w.s.camp;
     if (near(w, e, pot)) {
       pot.threat = { by: e.id, ...xy(e) };
@@ -478,20 +491,22 @@
       e.wary = true;
       return say(w, 'drake', 'growl');
     }
-    if (AI.kit.moveToward(w, e, [cell(pot)])) { e.stuck = 0; return; }
-    if (++e.stuck < R.AI.stuckTurns) return;
+    if (squad ? Squads.follow(w, e, squad) : AI.kit.moveToward(w, e, [cell(pot)])) { e.stuck = 0; return; }
+    if (++e.stuck < R.AI.stuckTurns || (squad && Squads.open(w, e))) return; // дорога есть, на ней свои
     // К котелку не пройти: идёт на ближайшего защитника, где бы тот ни был.
     const other = [w.s.hero, ...standing(w)].sort((a, b) => dist(a, e) - dist(b, e))[0];
     if (dist(e, other) > 1) AI.kit.moveToward(w, e, [cell(other)]);
   }
   /* Враг не из налёта: ударит Тихона, если тот рядом, а героя рядом нет. */
   function bystander(w, e) {
-    const a = e.mode === 'sleep' || near(w, e, w.s.hero) ? null : standing(w).find((q) => near(w, e, q));
+    const a = w.dream || e.mode === 'sleep' || near(w, e, w.s.hero) ? null : standing(w).find((q) => near(w, e, q));
     if (!a) return false;
     hit(w, e, a, false);
     return true;
   }
   AI.HOOKS.camp = raider;
+  const Squads = CampSquads.create({ victims, assault, march: toPot, toFire, standing });
+  const Still = CampStill.create({ sight, lookers: (w) => [w.s.hero, ...w.s.camp.allies.filter((a) => !a.down && !gone(w, a))] });
 
   // ---------- котелок ----------
 
@@ -572,8 +587,10 @@
   // ---------- часы лагеря: в конце хода ----------
 
   function after(w) {
+    if (w.s.camp && !w.s.over) { clock(w); Still.rest(w); }
+  }
+  function clock(w) {
     const { camp } = w.s;
-    if (!camp || w.s.over) return;
     settle(w);
     const { pot, raid } = camp;
     enterZone(w);
@@ -595,20 +612,31 @@
     }
     raid.inTurns--;
     if (raid.inTurns === C.raid.warn) {
-      w.emit({ kind: 'raid_warn', side: raid.side, inTurns: raid.inTurns, n: raid.n + 1 });
-      say(w, 'tikhon', 'warn');
+      Squads.plan(w);
+      w.emit({ kind: 'raid_warn', side: raid.side, inTurns: raid.inTurns, n: raid.n + 1, squads: Squads.tell(raid.squads) });
+      const flank = raid.squads.find((q) => q.door);
+      if (flank) w.emit({ kind: 'ally_line', who: 'tikhon', line: 'flank', side: flank.side });
+      else say(w, 'tikhon', 'warn');
     }
     if (raid.inTurns > 0) return;
     raid.n++;
     raid.active = true;
-    raid.coming = C.raid.waves[raid.n - 1].slice();
-    w.emit({ kind: 'raid_start', n: raid.n, side: raid.side });
+    if (!raid.squads) Squads.plan(w); // предупреждали ещё в старой пробе
+    raid.coming = Squads.queue(raid.squads);
+    Object.assign(raid, { since: w.s.turn, go: false, waited: 0 });
+    w.emit({ kind: 'raid_start', n: raid.n, side: raid.side, squads: Squads.tell(raid.squads) });
     enter(w);
   }
-  /* Враги входят из ворот по нескольку за ход: на ближайшие к воротам свободные клетки, не вплотную к защитникам. */
+  /* Враги входят из ворот по нескольку за ход: на ближайшие к воротам свободные клетки, не вплотную к защитникам. Отряд — когда пришёл его срок. */
   function enter(w) {
+    const { raid } = w.s.camp;
+    const squadOf = (q) => (raid.squads && raid.squads[q.band]) || null; // в старых сохранениях в очереди просто виды
+    const sides = [...new Set(raid.coming.filter((q) => Squads.due(w, squadOf(q))).map((q) => (squadOf(q) || { gate: raid.side }).gate))];
+    for (const side of sides) comeIn(w, side, (q) => Squads.due(w, squadOf(q)) && (squadOf(q) || { gate: raid.side }).gate === side);
+  }
+  function comeIn(w, side, mine) {
     const { raid, allies, pot } = w.s.camp;
-    const gates = w.s.map.gates.filter((g) => g.side === raid.side).map(cell);
+    const gates = w.s.map.gates.filter((g) => g.side === side).map(cell);
     const pass = (c) => w.tiles[c] === M.FLOOR && !w.solid(c) && !w.isTrap(c) && !w.fire[c];
     const f = AI.field(gates, pass, w, -1, C.raid.spread);
     const free = [];
@@ -617,8 +645,10 @@
     }
     free.sort((a, b) => f[a] - f[b] || a - b);
     for (const c of free.slice(0, C.raid.perTurn)) {
-      if (!raid.coming.length) return;
-      const e = w.spawn(raid.coming.shift(), point(c), 'raid', { raid: raid.n, goal: xy(pot) });
+      const k = raid.coming.findIndex(mine);
+      if (k < 0) return;
+      const [q] = raid.coming.splice(k, 1);
+      const e = w.spawn(q.type || q, point(c), 'raid', { raid: raid.n, goal: xy(pot), ...(q.type ? { band: q.band } : {}) });
       if (e.facing !== undefined) e.facing = AI.dirTo(e, pot);
     }
   }
@@ -640,7 +670,7 @@
   }
   function endRaid(w) {
     const { raid } = w.s.camp;
-    raid.active = false;
+    Object.assign(raid, { active: false, squads: null });
     w.s.camp.call.ready = true;
     w.s.camp.steeled = false;
     w.emit({ kind: 'raid_end', n: raid.n });
@@ -786,5 +816,6 @@
     return true;
   }
 
-  return { NAMES, RECIPES, ACTIONS, ours, init, clone, index, look, trade, before, after, blast, burn, struck, pick, swift, postRefusal, callRefusal, lures, cancel, zones, finds, loot, recipes, mind, sight, harden, hardStats, steel, acOf };
+  return { NAMES, RECIPES, ACTIONS, ours, init, clone, index, look, trade, before, after, blast, burn, struck, pick, swift, postRefusal, callRefusal, lures, cancel, zones, finds, loot, recipes, mind, sight, harden, hardStats, steel, acOf,
+    HOOKS: Still.hooks, skips: Still.skips, wake: Still.wake, awake: Still.awake };
 });

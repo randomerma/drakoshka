@@ -252,6 +252,28 @@
     return spot;
   }
 
+  /* Значок отряда в кружке: клин, дуга обхода, лук, ползуны; color — откуда пришли. */
+  function role(g, id, x, y, size, color) {
+    const r = size / 2;
+    const line = (...points) => { g.beginPath(); points.forEach(([i, j], k) => (k ? g.lineTo(i * r, j * r) : g.moveTo(i * r, j * r))); g.stroke(); };
+    const arc = (i, j, k, from, to) => { g.beginPath(); g.arc(i * r, j * r, k * r, from, to); g.stroke(); };
+    g.save();
+    g.translate(x, y);
+    g.beginPath();
+    g.arc(0, 0, r, 0, Math.PI * 2);
+    g.fillStyle = '#1a1217';
+    g.fill();
+    g.lineWidth = Math.max(1.5, r * 0.18);
+    g.strokeStyle = color;
+    g.stroke();
+    g.strokeStyle = g.fillStyle = '#fff4e2';
+    g.lineCap = g.lineJoin = 'round';
+    if (id === 'flank') { arc(0, 0.15, 0.45, Math.PI, Math.PI * 1.95); line([0.2, 0], [0.46, 0.2], [0.66, -0.08]); }
+    else if (id === 'archers') { arc(-0.25, 0, 0.55, -Math.PI / 2.4, Math.PI / 2.4); line([-0.5, 0], [0.6, 0]); line([0.38, -0.2], [0.6, 0], [0.38, 0.2]); }
+    else if (id === 'crawlers') for (const i of [-0.42, 0, 0.42]) { g.beginPath(); g.arc(i * r, (i ? 0.08 : -0.08) * r, r * 0.2, 0, Math.PI * 2); g.fill(); }
+    else { g.beginPath(); g.moveTo(0, -0.5 * r); g.lineTo(0.5 * r, 0.4 * r); g.lineTo(-0.5 * r, 0.4 * r); g.closePath(); g.fill(); }
+    g.restore();
+  }
   function title(g, text, x, y, size, color) {
     g.save();
     g.font = '700 ' + Math.round(size) + 'px "Segoe UI", Roboto, sans-serif';
@@ -316,5 +338,5 @@
     return text === '?' ? NAMES : text.split(/\s+/).filter((name) => NAMES.includes(name));
   }
 
-  root.CampArt = { NAMES, GUARDS, draw, dress, glow, title, chart, files };
+  root.CampArt = { NAMES, GUARDS, draw, dress, glow, role, title, chart, files };
 })(typeof self !== 'undefined' ? self : this);

@@ -1634,8 +1634,9 @@
     raid_warn(ev) {
       syncCamp('raid');
       const from = CampView.FROM[ev.side];
+      const news = CampView.flankNews(ev.squads || []);
       banner('Скоро налёт', Texts.CAMP.warn + ' ' + from);
-      log('Налёт ' + from + ', ходов: ' + ev.inTurns, 'bad');
+      log('Налёт ' + from + ', ходов: ' + ev.inTurns + (news ? '; ' + news : ''), 'bad');
       sound('growl');
       Platform.buzz('hit');
     },
@@ -1812,7 +1813,16 @@
     },
     ally_line(ev) {
       if (ev.line === 'carry' && carried) { carried = false; return; } // уже сказано на подъёме
-      speak(ev.who, (Texts.ALLY_LINES[ev.who] || {})[ev.line]);
+      const words = (Texts.ALLY_LINES[ev.who] || {})[ev.line];
+      speak(ev.who, typeof words === 'function' ? words(CampView.FROM[ev.side]) : words);
+    },
+    /* Зона жила без героя: враги уже на новых местах. Событие стоит раньше шага, поэтому на глазах никто не перескакивает. */
+    zone_wake(ev) {
+      for (const { id, ...now } of ev.foes) {
+        const b = being(id);
+        if (b) Object.assign(b, now, now.type === b.type ? {} : { traits: undefined });
+      }
+      show.corpses = show.corpses.filter((k) => !ev.gone.includes(k.id));
     },
     /* Враг греется у жаровни. */
     warm(ev) {
@@ -2205,7 +2215,7 @@
     map.setAttribute('aria-label', T.title);
     map.style.width = wide + 'px';
     openWindow('chart', T.title, T.text, [map, ...zones.map((z) => {
-      const side = CampView.side8(show.hero, z.entry);
+      const side = CampView.zoneSide(show.hero, show.map, z);
       const arrow = el('i');
       arrow.style.transform = 'rotate(' + CampView.TURN8[side] + 'deg)';
       const b = el('button', { type: 'button', onclick: () => {
@@ -2311,12 +2321,26 @@
     const edge = (p, color) => { const at = edgeAt(box, p); if (at) Fx.crowd(g, box, at, p, 1, color); };
     if (pot.threat && (paintTime === 0 || Math.sin(paintTime / 120) > -0.4)) edge(pot, '#ffffff');
     if (goalNow && goalNow.to) edge(goalNow.to, goalNow.zone ? CampView.ZONES[goalNow.zone].color : '#8ff0b0');
+    for (const q of CampView.squads(show, spotted)) paintSquad(g, box, q);
     paintSigns(g, box);
     const dpr = root.devicePixelRatio || 1;
     if (box.s < 20 * dpr) for (const z of zonesNow) { // карту отдалили: имена зон, где герой уже был
       const r = z.seen && show.map.zones.find((q) => q.id === z.id);
       if (r) CampArt.title(g, z.name, box.ox + (r.x + r.w / 2) * box.s, box.oy + (r.y + r.h / 2) * box.s, 14 * dpr, CampView.ZONES[z.id].color);
     }
+  }
+  /* Отряд, которого ещё не видно: стрелка к его дороге со значком роли; с одной дороги — в ряд вдоль края. */
+  function paintSquad(g, box, q) {
+    const size = box.s * 0.62;
+    const at = edgeAt(box, q);
+    if (!at) return CampArt.role(g, q.role, box.ox + (q.x + 0.5) * box.s + q.k * size * 1.1, box.oy + (q.y + 0.5) * box.s, size, q.color);
+    const wall = at.px < at.r * 2 || at.px > canvas.width - at.r * 2;
+    const step = q.k * size * 1.5 * (wall ? (at.py > canvas.height / 2 ? -1 : 1) : at.px > canvas.width / 2 ? -1 : 1);
+    const to = { ...at, px: at.px + (wall ? 0 : step), py: at.py + (wall ? step : 0) };
+    const a = Math.atan2(at.y - at.py, at.x - at.px);
+    Fx.crowd(g, box, to, q, 1, q.color);
+    CampArt.role(g, q.role, to.px - Math.cos(a) * size * 0.95, to.py - Math.sin(a) * size * 0.95, size, q.color);
+    return null;
   }
   /* Находки издали: дым или свет поднимается над темнотой, а за краем экрана — значок и стрелка. */
   const signsAway = (box) => Combat.finds(show).filter((f) => f.shown && !sees(f)).map((f) => ({ f, at: edgeAt(box, f) }));

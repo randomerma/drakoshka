@@ -619,7 +619,7 @@
       const half = Math.floor(e.hp / 2);
       e.hp -= half;
       e.maxHp = e.hp;
-      const child = this.spawn('slime', near, 'split', { hp: half, maxHp: half, xp: 1, rested: true });
+      const child = this.spawn('slime', near, 'split', { hp: half, maxHp: half, xp: 1, rested: true, ...(e.raid === undefined ? {} : { raid: e.raid, band: e.band }) });
       e.xp = 1;
       this.emit({ kind: 'split', who: e.id, into: child.id, hp: [e.hp, child.hp] });
     }
@@ -2043,6 +2043,7 @@
       if (this.fought) this.fightNoise();
       for (const e of order) {
         if (s.over || this.moved) return;
+        if (s.camp && Camp.skips(this, e)) continue; // зона без героя стоит
         if (e.hp > 0 && this.who[cell(e)] === e && !Items.beforeTurn(this, e)) AI.takeTurn(this, e);
       }
       if (s.over || this.moved) return;
@@ -2783,6 +2784,7 @@
     const from = xy(hero);
     let spent = target ? w.sweepAt(chain, target) || true : run(w, action);
     if (!spent) return { state, events: w.events };
+    if (w.s.camp) Camp.wake(w); // герой увидел замершую зону
     if (spent !== FREE) Feats.track(w, action, from);
     const swift = !chain && !state.hero.freeStep && Camp.swift(w, action, from); // мятный чай: шаг без хода врагов
     if (spent !== FREE) Elites.note(w, action, state.hero.freeStep || chain);
