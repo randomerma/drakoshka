@@ -86,6 +86,7 @@
  *
  * Второй уровень: state.camp, действия post, brew, drink_tea, call и их события, zones(state) и finds(state) — docs/camp-trial.md и шапка camp.js;
  *   canPost(state, ally, x, y) — примет ли приказ post; visible там общее: герой, стражники на ногах, дракошка.
+ *   refusal(state, type) — почему действие без цели (drink, breath, call…) сейчас невозможно; null — можно. Без хода врагов;
  *   canCall(state) — можно ли позвать дракошку; lures(state) → [{ id, x, y, left }] — кто из налётчиков греется у жаровни x, y (left — ходов до того,
  *   как опрокинет) или свернёт к ней, если его не отвлечёт защитник (left: null); вне лагеря — [].
  * Поля черт третьего выпуска — шапка feats.js; их события — docs/feats-events.md.
@@ -1175,7 +1176,7 @@
       e.shovedAt = this.s.turn;
       this.shoved(e, to);
       if (flub === 'resist' && e.hp > 0) { this.emit({ kind: 'fumble', who: e.id, cause: 'resist', effect: 'far' }); far++; }
-      for (let k = 1; k < far && e.hp > 0 && !this.s.over; k++) { // летит дальше
+      for (let k = 1; k < far && e.hp > 0 && !this.s.over && !(this.s.camp && ZoneFx.riding(this.s, e.id)); k++) { // летит дальше
         const next = { x: e.x + dx, y: e.y + dy };
         if (!this.canShove(next, e)) { this.collide(e, next, 'hero'); return true; }
         this.shoved(e, next);
@@ -1185,6 +1186,7 @@
     movable(e) { return !HEAVY.has(e.type); }
     /* Враг действительно сдвинулся. */
     shoved(e, to) {
+      if (this.s.camp && ZoneFx.bump(this, e, to)) return; // влетел в плывущий пузырь
       const from = xy(e);
       this.place(e, to);
       this.emit({ kind: 'move', who: e.id, from, to: xy(to), how: 'pushed' });
@@ -2483,6 +2485,8 @@
         return refuse(w, being.id ? 'enemy' : being.camp || (being.type === 'npc' ? 'npc' : 'dragon'), a);
       }
       if (atLever(w, a)) return lever(w, a);
+      const bubble = s.camp && !being && hero.heldBy === null && ZoneFx.push(w, a); // шагнул в пузырь: тот полетел
+      if (bubble) return bubble.no ? refuse(w, bubble.no, a) : true;
       const drop = w.isPit(c);
       if (w.tiles[c] === CHASM) return refuse(w, 'chasm', a);
       if (w.tiles[c] !== FLOOR) return refuse(w, 'wall', a);
@@ -2604,7 +2608,8 @@
       const e = w.who[cell(a)];
       if (e && !e.id) return refuse(w, e.camp || (e.type === 'npc' ? 'npc' : 'dragon'), a);
       if (e && e.aloft) return refuse(w, 'aloft', a);
-      if (w.s.camp && ZoneFx.push(w, a)) return true;
+      const bubble = w.s.camp && ZoneFx.push(w, a);
+      if (bubble) return bubble.no ? refuse(w, bubble.no, a) : true;
       w.fought = true;
       let ok = false; // шаг даёт только удавшийся толчок
       if (!e) {
@@ -2841,6 +2846,17 @@
     return { state: w.s, events: w.events };
   }
 
+  /* Почему действие type сейчас невозможно; null — можно. Проверка для кнопок: само действие без хода врагов. */
+  function refusal(state, type) {
+    if (state.over) return 'over';
+    if (state.choices.length) return 'choice';
+    const why = (events) => (events.find((e) => e.kind === 'invalid') || { reason: null }).reason;
+    if (state.hero.freeStep || state.hero.sweep || !ACTIONS[type] || (OUTDOOR[type] && !state.camp)) return why(act(state, { type }).events);
+    const w = new World(clone(state));
+    ACTIONS[type](w, { type });
+    return why(w.events);
+  }
+
   /* Клетки, которые герой видит сейчас (Uint8Array, индекс y * W + x). */
   function visible(state, radius = Camp.sight(state)) {
     const w = new World(state);
@@ -2974,5 +2990,5 @@
     };
   }
 
-  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, lures, zones, finds, bridge, marks, zoneOptions, zoneMarks, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, refusal, lures, zones, finds, bridge, marks, zoneOptions, zoneMarks, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

@@ -22,9 +22,9 @@
  *   провал проверки меняет положение: упавший герой сбит с толку, упавший враг лежит (e.prone): пропускает ход, вплотную по нему легче попасть;
  *   снова упадёт не раньше хода e.sure.
  *
- * ДЕЙСТВИЯ: ride { x, y, d } — сесть в пузырь и лететь; leap — прыжок по ветру; stomp — топнуть по плите; vault — прыжок с края плиты;
+ * ДЕЙСТВИЯ: ride { x, y, d } — сесть в пузырь, готовый или плывущий, и лететь; leap — прыжок по ветру; stomp — топнуть по плите; vault — прыжок с края плиты;
  *   sack { x, y } — сбить мешок; bounce { x, y, d } — со шляпки в любую сторону. Удар по жабе, флюгеру, пузырю и стрела — обычное attack,
- *   толчок пузыря — push, прижаться к земле в порыв — wait. options(w) — что можно сейчас и чем кончится.
+ *   толчок пузыря — push или шаг в него (move), прижаться к земле в порыв — wait. options(w) — что можно сейчас и чем кончится.
  * СОБЫТИЯ: hush { on }, toad { x, y }, tongue { who, from, saved, soft }, bubble { id, x, y, to }, bubble_pop { id, x, y, who }, vane { d, x, y }, gust { d },
  *   seesaw { x, y, side }, shake { cells, to }, sack { x, y }, cap { x, y }, prone { who }, rise { who }; движение — move с how:
  *   bubble, blown, tongue, cap, toss. */
@@ -118,6 +118,7 @@
   /* Поставить на свободную клетку: ловушки, шляпки и плиты под ногами срабатывают. */
   function put(w, who, to, how, willed = false) {
     if (isHero(w, who)) return w.throwHero(to, how);
+    if (!willed && bump(w, who, to)) return;
     const from = xy(who);
     if (who.telegraph && AI.ROOTED.has(who.telegraph.attack)) who.telegraph = null;
     w.place(who, to);
@@ -171,7 +172,8 @@
     if (!soft && wham(w, who, F.choir.dmg, 'choir', plain ? null : { kind: 'str', dc: F.choir.dc })) return;
     for (let k = 0; k < F.choir.pull && who.hp > 0 && !w.s.over && dist(t, who) > 1; k++) {
       const to = add(who, Math.sign(t.x - who.x), Math.sign(t.y - who.y));
-      if (!free(w, to) || AI.corner(w, cell(who), cell(to)) >= 0) break; // в топь язык не роняет
+      if (AI.corner(w, cell(who), cell(to)) >= 0 || bump(w, who, to)) break;
+      if (!free(w, to)) break; // в топь язык не роняет
       put(w, who, to, 'tongue');
     }
   }
@@ -241,13 +243,7 @@
     return true;
   }
   /* Толкнуть пузырь: сразу на клетку вперёд, дальше сам. */
-  function float(w, x, y, dx, dy) {
-    const f = live(w.s, 'meadow');
-    const loose = f.fly.find((b) => b.x === x && b.y === y && b.load === null);
-    const b = loose || launch(w, f.mounds.find((m) => m.x === x && m.y === y), dx, dy);
-    Object.assign(b, { dx, dy, left: F.bubbles.life });
-    drift(w, b);
-  }
+  const float = (w, x, y, dx, dy) => drift(w, send(w, bubbleAt(w, { x, y }), dx, dy));
   function floatAll(w) {
     const f = live(w.s, 'meadow');
     if (!f) return;
@@ -272,22 +268,33 @@
     pop(w, b);
     return true;
   }
-  /* Врага толкнули в готовый пузырь: улетает в нём. */
-  function bump(w, who, to) {
+  /* Пустой пузырь на клетке p: плывущий { fly } или готовый на кочке { mound }; null — его нет. */
+  function bubbleAt(w, p) {
     const f = live(w.s, 'meadow');
-    const m = f && !isHero(w, who) && dist(who, to) === 1 && w.obj[cell(to)] && w.obj[cell(to)].type === 'bubble' && f.mounds.find((q) => same(q, to));
-    if (!m) return false;
-    const [dx, dy] = [to.x - who.x, to.y - who.y];
-    const b = launch(w, m, dx, dy);
-    seize(w, b, who);
+    if (!f || w.who[cell(p)]) return null;
+    const fly = f.fly.find((b) => b.load === null && same(b, p));
+    if (fly) return { fly };
+    const o = w.obj[cell(p)];
+    const mound = o && o.type === 'bubble' && f.mounds.find((m) => same(m, p));
+    return mound ? { mound } : null;
+  }
+  /* Пустить его в сторону dx, dy: сошёл с кочки или повернул на лету. */
+  const send = (w, { fly: b, mound }, dx, dy, more = {}) => (b ? Object.assign(b, { dx, dy, left: F.bubbles.life, load: null, pilot: false }, more) : launch(w, mound, dx, dy, more));
+  /* Врага толкнули в пузырь, готовый или плывущий: улетает в нём. */
+  function bump(w, who, to) {
+    const at = !isHero(w, who) && dist(who, to) === 1 && !riding(w.s, who.id) && bubbleAt(w, to);
+    if (!at) return false;
+    seize(w, send(w, at, to.x - who.x, to.y - who.y), who);
     return true;
   }
-  /* Где кончится полёт героя: { x, y, n, path }. */
+  /* Где кончится полёт героя: { x, y, n, path }. Своя клетка ему не помеха: он уже в пузыре. */
   function rideTo(w, m, dx, dy) {
     const path = [xy(m)];
     let b = xy(m);
     for (let i = 0; i < F.bubbles.speed * F.bubbles.life; i++) {
-      if (stops(w, b, dx, dy) || living(w, cell(add(b, dx, dy)))) break;
+      if (stops(w, b, dx, dy)) break;
+      const who = living(w, cell(add(b, dx, dy)));
+      if (who && !isHero(w, who)) break;
       b = add(b, dx, dy);
       path.push(b);
     }
@@ -816,6 +823,7 @@
     const loose_ = f && f.fly.find((b) => b.load === null && same(b, a));
     if (w.who[c] || !((o && o.zone) || loose_)) return null;
     const type = loose_ ? 'bubble' : o.type;
+    if (!f && type !== 'vane') return null; // герой за границей зоны: там всё спит
     const close = near(w, a, hero);
     if (!close) {
       const reach = type === 'vane' ? V.shot : type === 'bubble' ? F.bubbles.shot : w.gear.range;
@@ -837,13 +845,12 @@
     else pop(w, loose_ || launch(w, f.mounds.find((m) => same(m, a)), 0, 0));
     return true;
   }
-  /* Толчок пузыря от себя; null — не пузырь. */
+  /* Толчок пузыря от себя или шаг в него; null — не пузырь. Клетка за ним закрыта — ход не тратится. */
   function push(w, a) {
-    const f = live(w.s, 'meadow');
-    if (!f || w.who[cell(a)]) return null;
-    const o = w.obj[cell(a)];
-    if (!(o && o.type === 'bubble') && !f.fly.some((b) => b.load === null && same(b, a))) return null;
-    float(w, a.x, a.y, a.x - w.s.hero.x, a.y - w.s.hero.y);
+    if (!w.s.camp.fx || !bubbleAt(w, a)) return null;
+    const [dx, dy] = [a.x - w.s.hero.x, a.y - w.s.hero.y];
+    if (stops(w, a, dx, dy)) return no('bubble_stuck');
+    float(w, a.x, a.y, dx, dy);
     return true;
   }
   const fits = (list, a) => list.find((q) => q.type === a.type && (a.x === undefined || (q.x === a.x && q.y === a.y)) && (a.d === undefined || q.d === a.d));
@@ -857,14 +864,13 @@
   const ACTIONS = {
     ride: act((w, a) => {
       const { hero } = w.s;
-      const m = w.s.camp.fx.meadow.mounds.find((q) => same(q, a));
       const [dx, dy] = DIRS8[a.d];
       const ok = heroRoll(w, 'best', F.bubbles.rideDc);
-      const b = launch(w, m, dx, dy, { load: 'hero' });
+      const b = send(w, bubbleAt(w, a), dx, dy, { load: 'hero' });
       const from = xy(hero);
-      w.place(hero, m);
+      w.place(hero, b);
       w.heroAt = xy(hero);
-      w.emit({ kind: 'move', who: 'hero', from, to: xy(m), how: 'walk' });
+      w.emit({ kind: 'move', who: 'hero', from, to: xy(b), how: 'walk' });
       w.emit({ kind: 'bubble', id: b.id, x: b.x, y: b.y, to: xy(b), who: 'hero' });
       if (!ok) topple(w, hero);
     }),
@@ -926,13 +932,13 @@
     const f = live(s, 'meadow');
     if (f) {
       for (const t of f.toads) if (!muted(s, t) && (near(w, t, hero) || seen(t, w.gear.range))) out.push({ type: 'attack', what: 'toad', ...xy(t) });
-      const ready = [...f.mounds.filter((m) => w.obj[cell(m)] && w.obj[cell(m)].type === 'bubble').map((m) => ({ ...xy(m), home: true })), ...f.fly.filter((b) => b.load === null).map(xy)];
+      const ready = [...f.mounds.filter((m) => w.obj[cell(m)] && w.obj[cell(m)].type === 'bubble').map(xy), ...f.fly.filter((b) => b.load === null).map(xy)];
       for (const m of ready) {
         const close = near(w, m, hero);
         if (!close && !seen(m, F.bubbles.shot)) continue;
         const path = floatPath(w, m, Math.sign(m.x - hero.x), Math.sign(m.y - hero.y));
         if (path.length) out.push({ type: close ? 'push' : 'attack', what: 'bubble', x: m.x, y: m.y, path, to: path[path.length - 1] });
-        if (close && can && m.home) DIRS8.forEach(([dx, dy], d) => { const e = rideTo(w, m, dx, dy); if (e.n >= F.bubbles.least && free(w, e)) out.push({ type: 'ride', x: m.x, y: m.y, d, to: xy(e), path: e.path, chance: best(F.bubbles.rideDc) }); });
+        if (close && can) DIRS8.forEach(([dx, dy], d) => { const e = rideTo(w, m, dx, dy); if (e.n >= F.bubbles.least && (free(w, e) || same(e, hero))) out.push({ type: 'ride', x: m.x, y: m.y, d, to: xy(e), path: e.path, chance: best(F.bubbles.rideDc) }); });
       }
     }
     const q = live(s, 'cliffs');
@@ -1138,8 +1144,10 @@
       grab(cells);
       return true;
     }
+    /* Все восемь клеток вокруг открыты: подойти можно с любой стороны. */
+    const airy = (p) => DIRS8.every(([dx, dy]) => { const q = add(p, dx, dy); return inside(z, q) && map.tiles[at(q)] === FLOOR && !solid.has(at(q)) && !shut.has(at(q)); });
     const some = (rng) => ({ x: rng.int(z.site.x, z.site.x + z.site.w - 1), y: rng.int(z.site.y, z.site.y + z.site.h - 1) });
-    return { z, map, bush, spare, wall, crate, dig, grab, some, taken };
+    return { z, map, bush, spare, airy, wall, crate, dig, grab, some, taken };
   }
   const box = (p, w, h) => { const out = []; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out.push(add(p, x, y)); return out; };
   const LAY = {
@@ -1154,7 +1162,7 @@
         const p = g.some(rng);
         if (g.spare(p, 2) && dist(p, g.z.entry) >= 4 && toads.every((t) => dist(t, p) >= gap) && g.wall(p)) toads.push({ ...p, mute: -1 });
       }
-      const plant = (fits, gap) => { for (let i = 0; i < 200; i++) { const p = g.some(rng); if (g.spare(p, 2) && fits(p) && mounds.every((q) => dist(q, p) >= gap) && g.wall(p)) return mounds.push({ ...p, up: 0 }); } return 0; };
+      const plant = (fits, gap) => { for (let i = 0; i < 200; i++) { const p = g.some(rng); if (g.spare(p, 2) && g.airy(p) && fits(p) && mounds.every((q) => dist(q, p) >= gap) && g.wall(p)) return mounds.push({ ...p, up: 0 }); } return 0; };
       plant((p) => dist(p, g.z.entry) <= 4, 1);
       plant((p) => dist(p, g.bush) <= 3, 2);
       while (mounds.length < F.bubbles.mounds && plant(() => true, 3));
@@ -1241,5 +1249,5 @@
     return camp;
   }
 
-  return { NAMES, ACTIONS, init, clone, index, wake, before, after, acted, turn, strike, push, bump, shield, hit, entered, heroIn, headwind, tailwind, options, marks, status, idle, props, chanceOf };
+  return { NAMES, ACTIONS, init, clone, index, wake, before, after, acted, turn, strike, push, bump, riding, shield, hit, entered, heroIn, headwind, tailwind, options, marks, status, idle, props, chanceOf };
 });

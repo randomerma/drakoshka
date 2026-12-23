@@ -787,8 +787,9 @@
   function createView(canvas) {
     const g = canvas.getContext('2d', { alpha: false });
     let dressUp = null; // есть, когда рисунки лагеря уже просили
+    let drawings = 0;   // растёт с каждым загруженным рисунком и новой картой: земля рисуется заново
     let wild = null;    // мелочь лесной карты: клетка → рисунок; null — обычное подземелье
-    const { sprites, loaded } = createSprites((name) => { if (dressUp && name === 'shieldbearer') dressUp(); view.dirty = true; if (view.onTexture) view.onTexture(); });
+    const { sprites, loaded } = createSprites((name) => { drawings++; if (dressUp && name === 'shieldbearer') dressUp(); view.dirty = true; if (view.onTexture) view.onTexture(); });
     const lightCanvas = document.createElement('canvas');
     const lightCtx = lightCanvas.getContext('2d');
     let lightImage;
@@ -808,6 +809,8 @@
     }
     fit(root.MapGen.BASE_W, root.MapGen.BASE_H);
     let glowLayers = [];
+    let warmAt; // клетка: сюда достаёт огонь
+    let plain;  // что лежит в карте света у клеток без огня: 1 — темнота, 2 — разведано; они не меняются, второй раз не считаем
     const tint = document.createElement('canvas'); // фигура, залитая цветом вспышки
     tint.width = tint.height = 64;
     const tintCtx = tint.getContext('2d');
@@ -820,6 +823,7 @@
     };
     let state = null; // { map, hero, explored, visible, opened, reveal }
 
+    const land = { canvas: document.createElement('canvas'), s: 0, drawings: -1 }; // готовая земля видимого куска карты, см. paintLand
     const facades = new Map();
     const chasms = new Map(); // готовые рисунки клеток пропасти
     const touchesFloor = (x, y) => {
@@ -832,10 +836,11 @@
     };
     function setState(next) {
       state = next;
+      drawings++;
       useMap(state.map);
       fit(root.MapGen.W, root.MapGen.H);
       facades.clear();
-      if (state.map.ground && !dressUp) { dressUp = campSprites(sprites, loaded, () => { view.dirty = true; }); dressUp(); }
+      if (state.map.ground && !dressUp) { dressUp = campSprites(sprites, loaded, () => { drawings++; view.dirty = true; }); dressUp(); }
       wild = state.map.ground ? scenery(state.map) : null;
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rock[idx(x, y)] = touchesFloor(x, y) ? 0 : 1;
       for (const w of state.map.walls) facades.set(idx(w.x, w.y), w);
@@ -873,6 +878,8 @@
       useMap(state.map); // для computeFov
       const opaque = (x, y) => state.opaque(x, y);
       glowLayers = [0, 1, 2].map(() => new Float32Array(W * H * SUB * SUB));
+      warmAt = new Uint8Array(W * H);
+      plain = new Uint8Array(W * H);
       const add = (x, y, cy, light, n) => {
         const fov = computeFov(x, y, Math.ceil(light.radius), opaque);
         spread(glowLayers[n % 3], fov, x + 0.5, cy, light.radius, light.power);
@@ -891,6 +898,7 @@
     function spread(layer, fov, cx, cy, radius, power) {
       for (let c = 0; c < fov.length; c++) {
         if (!fov[c]) continue;
+        warmAt[c] = 1;
         const x = c % W;
         const y = (c - x) / W;
         for (let j = 0; j < SUB; j++) {
@@ -965,6 +973,9 @@
           const c = idx(x, y);
           const lit = visible[c];
           const known = !rock[c] && (explored[c] || reveal);
+          const same = !known ? 1 : lit || reveal || warmAt[c] ? 0 : 2;
+          if (same && plain[c] === same) continue;
+          plain[c] = same;
           for (let j = 0; j < SUB; j++) {
             for (let i = 0; i < SUB; i++) {
               const p = (y * SUB + j) * W * SUB + x * SUB + i;
@@ -1027,6 +1038,8 @@
       const y1 = Math.min(H - 1, Math.ceil((canvas.height - oy) / s) + 1);
       const px = Math.max(1, Math.round(s / PX));
 
+      const paintCells = (g, ox, oy) => {
+      const tile = (name, x, y) => g.drawImage(sprites[name], ox + x * s, oy + y * s, s, s);
       for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) {
           if (!known(x, y)) continue;
@@ -1072,6 +1085,8 @@
           if (!isWall(x + 1, y)) g.fillRect(ox + (x + 1) * s - px, oy + y * s, px, s);
         }
       }
+      };
+      paintLand();
 
       for (const b of map.bridges || []) {
         g.save();
@@ -1150,6 +1165,30 @@
       g.globalCompositeOperation = 'source-over';
       if (state.target) drawTarget(state.target);
       if (state.paintOver) state.paintOver(g, { s, ox, oy, px });
+
+      /* Земля и стены: сотни клеток, которые от кадра к кадру не меняются. Готовый кусок хранится, пока не сменились карта, рисунки,
+       * приближение и разведанное; пока поле приближают пальцами, рисуем напрямую. */
+      function paintLand() {
+        const seenIn = (q) => { let n = 0; for (let y = q.y0; y <= q.y1; y++) for (let x = q.x0; x <= q.x1; x++) if (explored[idx(x, y)]) n++; return n; };
+        const ready = land.s === s && land.drawings === drawings && land.explored === explored && land.reveal === !!reveal &&
+          land.x0 <= Math.max(0, Math.floor(-ox / s)) && land.x1 >= Math.min(W, Math.ceil((canvas.width - ox) / s)) - 1 &&
+          land.y0 <= Math.max(0, Math.floor(-oy / s)) && land.y1 >= Math.min(H, Math.ceil((canvas.height - oy) / s)) - 1 && land.seen === seenIn(land);
+        if (!ready) {
+          const zooming = land.s !== s;
+          Object.assign(land, { s, drawings, explored, reveal: !!reveal, x0, y0, x1, y1, seen: seenIn({ x0, y0, x1, y1 }) });
+          if (zooming || x1 < x0 || y1 < y0) { land.drawings = -1; paintCells(g, ox, oy); return; }
+          const [wide, high] = [(x1 - x0 + 1) * s, (y1 - y0 + 1) * s];
+          if (land.canvas.width < wide) land.canvas.width = wide;
+          if (land.canvas.height < high) land.canvas.height = high;
+          const q = land.canvas.getContext('2d', { alpha: false });
+          q.imageSmoothingEnabled = false;
+          q.fillStyle = BACKGROUND;
+          q.fillRect(0, 0, wide, high);
+          paintCells(q, -x0 * s, -y0 * s);
+        }
+        const [wide, high] = [(land.x1 - land.x0 + 1) * s, (land.y1 - land.y0 + 1) * s];
+        g.drawImage(land.canvas, 0, 0, wide, high, ox + land.x0 * s, oy + land.y0 * s, wide, high);
+      }
 
       function scaled(name, x, y) { // плоский предмет по центру клетки
         const size = Math.round(s * (SCALE[name] || 1));

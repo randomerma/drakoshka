@@ -141,7 +141,17 @@
       if (!p && bogs().some((q) => same(q, c)) && d.known(c)) { d.hint(T().bog); return true; }
       if (!p || d.foeAt(c)) return false;
       const kind = kindOf(p);
-      if (!told.has(kind)) {
+      const first = !told.has(kind);
+      if (kind === 'bubble' && (d.near(c) || d.show.hero.kind !== 'bow')) { // рядом — сразу толкаем, издали — подходим; слова не вместо дела, а поверх него
+        told.add(kind);
+        const words = () => { if (first) d.hint(T().about.bubble, 5000); };
+        if (!d.near(c)) { d.goTo(c, () => d.hint(first ? T().about.bubble : T().again, first ? 5000 : undefined)); return true; }
+        const open = opts.some((q) => same(q, c) && q.type === 'push');
+        d.perform({ type: 'push', x: c.x, y: c.y }); // правила объяснят отказ
+        if (open) words();
+        return true;
+      }
+      if (first) {
         told.add(kind);
         d.hint(T().about[kind], 5000);
         d.save();
@@ -181,6 +191,9 @@
         const o = opts.find((q) => q.type === type);
         if (o) add(type, () => go(o), type === 'sack' ? 'sack' : type === 'leap' ? 'vane_' + 'nesw'[fx().wind.d] : 'plate_h', o.chance);
       }
+      const by = [...ZoneFx.props(d.run).filter((p) => p.name === 'bubble' && d.near(p)).map(({ x, y }) => ({ x, y }))];
+      if (by.length) add('push', () => (by.length > 1 ? d.setAiming({ type: 'push', cells: by }) : d.perform({ type: 'push', ...by[0] })), 'bubble');
+      if (by.length && !opts.some((q) => q.type === 'ride')) add('ride', () => d.hint(hero.heldBy !== null ? t.held : t.no_ride), 'bubble');
       for (const type of ['ride', 'bounce']) {
         const some = opts.filter((q) => q.type === type);
         if (some.length) add(type, () => d.setAiming({ type: 'zone', name: t.acts[type], list: some, cells: some.map((q) => q.to) }), type === 'ride' ? 'bubble' : 'cap', some[0].chance);

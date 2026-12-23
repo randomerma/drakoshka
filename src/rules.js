@@ -462,7 +462,7 @@
     fx: {
       calm: 6,                        // ближе бодрых врагов нет — экран сам пережидает тишину и полёт
       choir: { toads: 3, sing: 5, hush: 2, r: 2, dmg: [2, 8, 0], pull: 2, dc: 13, sneak: 16 }, // pull — на сколько клеток тянет язык
-      bubbles: { mounds: 5, ponds: 2, every: 5, speed: 2, life: 3, hold: 3, dc: 13, rideDc: 13, least: 4, shot: 6 }, // least — короче полёт не предлагаем
+      bubbles: { mounds: 5, ponds: 2, every: 5, speed: 2, life: 3, hold: 3, dc: 13, rideDc: 13, least: 1, shot: 6 }, // least — короче полёт не предлагаем
       vane: { count: 2, cracks: 3, crates: 2, every: 5, lock: 2, far: 2, dc: 16, leapDc: 13, leap: 4, crate: [3, 8, 0], crateFar: 4, shot: 6, head: 4, tail: 2 },
       seesaw: { plates: 2, far: 3, wind: 2, land: [3, 8, 0], crash: [3, 8, 0], dc: 13, heavyDc: 10, sack: 8, shot: 6 },
       caps: { count: 10, pits: 3, len: 3, fold: 3, chain: 3, hit: [4, 8, 0], dc: 13 },

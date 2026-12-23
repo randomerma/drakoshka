@@ -717,7 +717,7 @@
   };
   function finds(state) {
     return (state.map.finds || []).map((q) => {
-      const o = state.map.objects.find((p) => dist(p, q) === 0);
+      const o = state.map.objects.find((p) => p.x === q.x && p.y === q.y); // зовут каждый кадр
       const done = !o || TAKEN[q.kind](o);
       return { ...q, done, shown: !done && dist(q, state.hero) <= C.sign };
     });

@@ -210,11 +210,11 @@
   const ms = (t) => t * SPEEDS[speed][1] * (hurry ? 0.3 : 1) * rate;
   const tweens = new Set();
   /* Срок держит таймер, а не кадры: в скрытой вкладке показ всё равно дойдёт до конца. */
-  function tween(time, step) {
+  function tween(time, step, still = false) { // still — только ждём: на поле ничего не движется
     const life = ms(time);
     if (life <= 0 || document.hidden) { step(1); view.dirty = true; return Promise.resolve(); }
     return new Promise((resolve) => {
-      const t = { start: performance.now(), life, step };
+      const t = { start: performance.now(), life, step, still };
       t.end = () => {
         if (!tweens.delete(t)) return;
         clearTimeout(t.timer);
@@ -227,7 +227,7 @@
       step(0);
     });
   }
-  const pause = (time) => tween(time, () => {});
+  const pause = (time) => tween(time, () => {}, true);
   function rush() {
     if (!busy) return;
     hurry = true;
@@ -2885,16 +2885,14 @@
     if (run.hero.sweep) return 'sweep_only';
     if (type === 'push') return pushCells().length ? null : 'no_push';
     if (type === 'descend') return wayOut() ? null : run.exitOpen ? 'no_exit' : run.map.stairs ? 'no_stairs' : 'exit_shut';
-    const bad = Combat.act(run, { type }).events.find((e) => e.kind === 'invalid');
-    return bad ? bad.reason : null;
+    return Combat.refusal(run, type);
   }
 
   /* В лагере спускаться некуда: на месте «Спуститься» — «Позвать». Готовый текст, почему нельзя, или null. */
   function callRefusal() {
     const { no } = CampView.call(run);
     if (no) return no;
-    const bad = Combat.act(run, { type: 'call' }).events.find((e) => e.kind === 'invalid');
-    return bad ? bad.reason : null;
+    return Combat.refusal(run, 'call');
   }
   const buttons = {};
   for (const [type, label] of [['push', 'Толчок'], ['secondWind', 'Второе дыхание'], ['actionSurge', 'Всплеск'], ['potion', 'Зелье'],
@@ -4117,7 +4115,11 @@
     if (soar(time, Math.min(1, Math.max(0, now - lastFrame) / 1000)) && (still() || (airborne() && now - lastPaint > 24))) view.dirty = true;
     moveCamera(now, lastFrame);
     lastFrame = now;
-    if (view.dirty || tweens.size || effects.length || hold || (!calm.matches && now - lastPaint > 90)) {
+    /* Движение — каждый кадр; одни надписи и реплики — реже; покой и ожидание кубиков — раз в 90 мс. */
+    let rest = calm.matches ? Infinity : 90;
+    for (const fx of effects) rest = Math.min(rest, fx.rest || 0);
+    for (const t of tweens) if (!t.still) rest = 0;
+    if (view.dirty || hold || rest === 0 || now - heroHurt < HURT_MS || now - lastPaint > rest) {
       lastPaint = now;
       paintTime = calm.matches ? 0 : now;
       view.draw(paintTime);

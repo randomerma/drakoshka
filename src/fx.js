@@ -852,8 +852,9 @@
 
   const center = (box, p) => [box.ox + (p.x + 0.5) * box.s, box.oy + (p.y + 0.5) * box.s];
 
+  /* rest — сколько мс можно не перерисовывать поле, если на нём только такие показы: см. frame в game.js. */
   const text = (p, value, color, size = 0.46) => ({
-    life: 950,
+    life: 950, rest: 15,
     draw(g, box, t) {
       const [x, y] = center(box, p);
       g.globalAlpha = t > 0.7 ? (1 - t) / 0.3 : 1;
@@ -862,7 +863,7 @@
   });
   /* Реплика над головой. Говорящий за краем экрана — плашка прижата к краю. */
   const speech = (p, words, color, head = 0, life = 2400) => ({
-    life,
+    life, rest: 32,
     draw(g, box, t) {
       const [cx, cy] = [box.ox + (p.x + (p.dx || 0) + 0.5) * box.s, box.oy + (p.y + (p.dy || 0)) * box.s];
       const size = Math.max(12, Math.round(box.s * 0.36));
