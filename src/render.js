@@ -16,7 +16,7 @@
   const VIEW_RADIUS = 9;
   const TEXTURES = [...new Set(['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
     ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
-    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'larva', 'cocoon', 'beetle'])]; // у мимика облик по disguise
+    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])]; // у мимика облик по disguise
   /* Кадры героя: сколько рисунков есть у каждого действия (assets/textures/<облик>_<действие>_<номер>.png).
    * 0 — рисунков нет, стоит обычная картинка. Номер вписываем, когда файлы готовы: запрос отсутствующего файла — ошибка в консоли. */
   const FRAMES = {
@@ -259,6 +259,7 @@
     crate: [(r) => { r(2, 2, 12, 12, '#8a5a30'); r(3, 3, 10, 10, '#a06c3b'); r(2, 7, 12, 1, '#6a4322'); for (let i = 0; i < 9; i++) r(3 + i, 3 + i, 2, 1, '#6a4322'); }],
     urn: [(r) => { r(6, 2, 4, 1, '#b5724d'); r(7, 3, 2, 2, '#8d5438'); r(4, 5, 8, 6, '#a4643f'); r(5, 11, 6, 3, '#8d5438'); r(5, 6, 1, 4, '#c98a62'); }],
     table: [(r) => { r(1, 5, 14, 5, '#8a5a30'); r(1, 5, 14, 1, '#a9743f'); r(2, 10, 2, 4, '#5c3a20'); r(12, 10, 2, 4, '#5c3a20'); r(5, 4, 2, 2, '#d8ccb0'); }],
+    table_note: [(r) => { r(1, 5, 14, 5, '#8a5a30'); r(1, 5, 14, 1, '#a9743f'); r(2, 10, 2, 4, '#5c3a20'); r(12, 10, 2, 4, '#5c3a20'); r(5, 3, 6, 5, '#f2ead2'); r(6, 4, 4, 1, '#8a7f66'); r(6, 6, 3, 1, '#8a7f66'); }],
     bones: [(r) => { r(4, 5, 5, 4, '#d8ccb0'); r(5, 7, 1, 1, '#17131a'); r(7, 7, 1, 1, '#17131a'); r(3, 11, 9, 1, '#c2b598'); r(9, 9, 5, 1, '#c2b598'); }],
     brazier_tipped: [(r) => { r(3, 6, 6, 6, '#55504f'); r(4, 7, 3, 4, '#17120f'); r(9, 7, 4, 1, '#74706f'); r(9, 10, 4, 1, '#74706f'); r(1, 11, 3, 2, '#6b6462'); }],
     larva: [(r) => { r(3, 9, 9, 4, '#d8c9a3'); r(5, 8, 6, 1, '#e8dcbc'); r(2, 11, 2, 2, '#5b3a2c'); r(6, 9, 1, 4, '#b8a67e'); r(9, 9, 1, 4, '#b8a67e'); }],
@@ -448,6 +449,9 @@
       r(9, 13, 2, 2, '#4b3b36');
       r(4, 11, 6, 1, '#c98a86');
     }],
+    hookman: [(r) => { humanoid(r, { head: '#a8322e', body: '#c08a68', legs: '#8a7350' }); r(4, 9, 8, 1, '#4a3020'); r(12, 5, 1, 6, '#5d5964'); r(12, 2, 3, 1, '#c5cdd6'); r(14, 3, 1, 3, '#c5cdd6'); r(12, 5, 2, 1, '#c5cdd6'); }],
+    raider: [(r) => { humanoid(r, { head: '#b3261e', body: '#d8c8a4', legs: '#5b4536' }); r(4, 6, 8, 1, '#b3261e'); r(1, 5, 3, 2, '#b3261e'); r(12, 8, 3, 1, '#dfe6ec'); r(1, 10, 3, 1, '#dfe6ec'); }],
+    keen_archer: [(r) => { humanoid(r, { head: '#2f4a78', body: '#cfc6ab', legs: '#cfc6ab' }); r(6, 3, 1, 1, '#ffe14a'); r(9, 3, 1, 1, '#ffe14a'); r(4, 10, 8, 2, '#2f4a78'); r(12, 2, 1, 2, '#c9a36a'); r(13, 4, 1, 6, '#c9a36a'); r(12, 10, 1, 2, '#c9a36a'); }],
     garrick: [(r) => {
       humanoid(r, { head: '#5b606c', body: '#4a4f5c', legs: '#2f323b' });
       r(3, 5, 10, 2, '#737987');
@@ -474,6 +478,23 @@
       r(4, 12, 3, 3, '#3b2430');
       r(9, 12, 3, 3, '#3b2430');
     }],
+    /* Элиты и боссы третьего выпуска, их обстановка: запасные рисунки. */
+    sister_needle: [(r) => { humanoid(r, { head: '#e6e2ea', body: '#4a2f4e', legs: '#38243c' }); r(7, 4, 3, 2, '#d8b08c'); r(4, 9, 8, 5, '#4a2f4e'); r(11, 7, 4, 1, '#8a5a30'); r(13, 5, 1, 5, '#c9c4c9'); }],
+    mute_guard: [(r) => { humanoid(r, { head: '#a9a594', body: '#8d8a7c', legs: '#6f6c60' }); r(3, 5, 10, 2, '#a9a594'); r(6, 4, 4, 1, '#1b191d'); r(7, 7, 2, 8, '#d5d2c4'); r(5, 7, 6, 1, '#6f6c60'); }],
+    morn_blade: [(r) => { humanoid(r, { head: '#d8d2c4', body: '#7a4a26', legs: '#4a3020' }); r(5, 5, 6, 2, '#d99a2a'); r(11, 6, 3, 4, '#6f5a48'); r(1, 9, 5, 1, '#dfe6ec'); }],
+    morn_bow: [(r) => { humanoid(r, { head: '#d99a2a', body: '#7a4a26', legs: '#4a3020' }); r(7, 4, 2, 2, '#d8b08c'); r(5, 8, 6, 1, '#d99a2a'); r(12, 2, 1, 2, '#a9672f'); r(13, 4, 1, 6, '#a9672f'); r(12, 10, 1, 2, '#a9672f'); }],
+    anselm: [(r) => { humanoid(r, { head: '#b9b592', body: '#a39f7c', legs: '#4a4438' }); r(6, 4, 1, 1, '#17131a'); r(9, 4, 1, 1, '#17131a'); r(3, 6, 2, 6, '#a39f7c'); r(11, 6, 2, 6, '#a39f7c'); r(1, 11, 5, 1, '#efe6cc'); }],
+    cooper_rum: [(r) => { r(6, 2, 5, 3, '#d8a07a'); r(5, 5, 7, 3, '#c8502a'); r(3, 7, 10, 5, '#7a4a26'); r(5, 12, 3, 3, '#4a3020'); r(9, 12, 3, 3, '#4a3020'); r(2, 4, 1, 5, '#8a5a30'); r(1, 1, 3, 3, '#ffb53d'); }],
+    blind_widow: [(r) => { r(6, 1, 4, 6, '#c9c4c9'); r(7, 3, 2, 2, '#e8d8d0'); r(5, 6, 6, 5, '#2b2730'); r(4, 11, 8, 4, '#2b2730'); r(1, 9, 4, 1, '#c5cdd6'); r(11, 9, 4, 1, '#c5cdd6'); }],
+    snare_trap: [(r) => { r(3, 5, 10, 1, '#b9b2a8'); r(3, 11, 10, 1, '#b9b2a8'); r(2, 6, 1, 5, '#b9b2a8'); r(13, 6, 1, 5, '#b9b2a8'); for (const x of [4, 7, 10]) { r(x, 6, 1, 1, '#e8e0d0'); r(x + 1, 10, 1, 1, '#e8e0d0'); } r(6, 7, 4, 3, '#8d8581'); }],
+    guard_statue: [(r) => { humanoid(r, { head: '#6f756c', body: '#5d635b', legs: '#4e534c' }); r(3, 5, 10, 2, '#6f756c'); r(7, 7, 2, 6, '#858b80'); r(3, 13, 10, 2, '#4e534c'); }],
+    spinner: [(r) => { r(4, 1, 8, 6, '#7a6570'); r(6, 2, 4, 4, '#a8322e'); r(5, 7, 6, 5, '#8f7a84'); r(6, 9, 4, 3, '#e0cdc4'); for (const y of [4, 7, 10]) { r(1, y, 4, 1, '#5b4a54'); r(11, y, 4, 1, '#5b4a54'); r(0, y + 1, 1, 3, '#5b4a54'); r(15, y + 1, 1, 3, '#5b4a54'); } }],
+    alchemist: [(r) => { humanoid(r, { head: '#5b3f28', body: '#6d4a2c', legs: '#3c2a1c' }); r(4, 9, 8, 4, '#6d4a2c'); r(6, 4, 1, 1, '#8ff05a'); r(9, 4, 1, 1, '#8ff05a'); r(2, 3, 3, 3, '#7fe04a'); r(5, 8, 6, 1, '#7fe04a'); }],
+    spiderling: [(r) => { r(5, 7, 6, 5, '#d8d0b8'); r(7, 8, 2, 2, '#b3261e'); for (const y of [8, 10, 12]) { r(2, y, 3, 1, '#6a5a4c'); r(11, y, 3, 1, '#6a5a4c'); } }],
+    web_floor: [(r) => { for (let i = 1; i < 15; i++) { r(i, i, 1, 1, '#c9c4d2'); r(15 - i, i, 1, 1, '#c9c4d2'); r(i, 7, 1, 1, '#c9c4d2'); r(7, i, 1, 1, '#c9c4d2'); } for (const k of [3, 5]) { r(8 - k, 8 - k, k * 2, 1, '#a9a4b2'); r(8 - k, 7 + k, k * 2, 1, '#a9a4b2'); r(8 - k, 8 - k, 1, k * 2, '#a9a4b2'); r(7 + k, 8 - k, 1, k * 2, '#a9a4b2'); } }, { outline: false, alpha: 0.8 }],
+    web_cocoon: [(r) => { r(6, 1, 4, 13, '#dcd8e0'); r(4, 4, 8, 8, '#c9c4d2'); r(5, 5, 2, 6, '#efecf4'); r(4, 7, 8, 1, '#a09aab'); r(5, 10, 6, 1, '#a09aab'); r(8, 5, 2, 2, '#5b4a54'); r(3, 13, 10, 1, '#a9a4b2'); }],
+    flask_shelf: [(r) => { r(2, 1, 12, 14, '#5c3a20'); for (const y of [2, 6, 10]) { r(3, y, 10, 3, '#1c130f'); ['#7fe04a', '#8fd0ff', '#ff9a3d', '#7fe04a', '#8fd0ff'].forEach((c, i) => r(3 + i * 2, y + 1, 1, 2, c)); } }],
+    broken_flasks: [(r) => { r(3, 9, 10, 3, '#7fc23a'); r(5, 7, 3, 3, '#bfe0f5'); r(9, 5, 2, 4, '#bfe0f5'); r(4, 11, 2, 1, '#dff2ff'); }],
     npc: [(r) => {
       r(6, 2, 4, 5, '#c79a74');
       r(5, 1, 6, 3, '#4f7a5c');
@@ -493,7 +514,7 @@
       sprites[name] = makeSprite(...PROCEDURAL[name]);
       const img = new Image();
       img.onload = () => {
-        sprites[name] = img;
+        sprites[name] = RIM[name] ? rimmed(img, RIM[name]) : img;
         loaded[name] = true;
         if (name === 'campfire') { sprites.campfire_out = coldFire(img); loaded.campfire_out = true; }
         onLoad(name);
@@ -532,6 +553,40 @@
       dimmed.set(img, canvas);
     }
     return dimmed.get(img);
+  }
+
+  /* Тёмные рисунки, которые сливаются с полом: светлый контур по силуэту. [цвет, толщина в пикселях рисунка] */
+  const RIM = { blind_widow: ['#cfc6dc', 1], snare_trap: ['#f0e2c0', 1], keen_archer: ['#ffe9a0', 1] };
+  function rimmed(img, [color, wide]) {
+    const n = img.width;
+    const shape = document.createElement('canvas');
+    const canvas = document.createElement('canvas');
+    shape.width = shape.height = canvas.width = canvas.height = n;
+    const s = shape.getContext('2d');
+    s.drawImage(img, 0, 0);
+    s.globalCompositeOperation = 'source-in';
+    s.fillStyle = color;
+    s.fillRect(0, 0, n, n);
+    const g = canvas.getContext('2d');
+    for (let y = -wide; y <= wide; y++) for (let x = -wide; x <= wide; x++) if (x || y) g.drawImage(shape, x, y);
+    g.drawImage(img, 0, 0);
+    return canvas;
+  }
+  /* Больная стая, след Алхимика: зелёный оттенок. */
+  const sickly = new Map();
+  function sick(img) {
+    if (!sickly.has(img)) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const g = canvas.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(img, 0, 0, 64, 64);
+      g.globalCompositeOperation = 'source-atop';
+      g.fillStyle = 'rgba(120,220,50,.42)';
+      g.fillRect(0, 0, 64, 64);
+      sickly.set(img, canvas);
+    }
+    return sickly.get(img);
   }
 
   /* Личинка с особенностью: тело окрашено, чтобы её было видно и в кучке. */
@@ -585,17 +640,22 @@
   /* Поправка размера: у рисунков разные поля, а крупные враги должны читаться крупными. */
   const SCALE = {
     boss: 1.8, rat_mother: 1.45, garrick: 1.35, brute: 1.35, npc: 1.2, hero: 1.2, hero_bow: 1.2, exit: 1.15, rats: 1.2, skeleton_archer: 1.2,
+    hookman: 1.3, raider: 1.25, keen_archer: 1.25,
     slime: 1.15, shieldbearer: 1.2, shaman: 1.25, ghost: 1.2, bookshelf: 1.3, column: 1.3, column_broken: 1.1,
-    brazier: 1.25, campfire: 1.4, campfire_out: 1.4, chest: 1.15, altar: 1.2, urn: 1.05, table: 1.2, cage: 1.15,
+    brazier: 1.25, campfire: 1.4, campfire_out: 1.4, chest: 1.15, altar: 1.2, urn: 1.05, table: 1.2, table_note: 1.2, cage: 1.15,
     stairs_down: 1.15, medicine: 1.1, dragon_sick: 1.4, dragon: 1.5, microbe: 1.5, spike_trap: 1.25, cobweb: 1.15, bones: 1.05,
     larva: 0.72, cocoon: 1.15, beetle: 1.25, brazier_tipped: 1.15,
     mimic_chest: 1.25, mimic_door: 1.22, mimic_bookshelf: 1.35, corpse: 1.1,
+    sister_needle: 1.35, mute_guard: 1.4, morn_blade: 1.3, morn_bow: 1.3, anselm: 1.35, cooper_rum: 1.35, blind_widow: 1.4,
+    guard_statue: 1.3, spinner: 1.9, alchemist: 1.7, spiderling: 1, web_floor: 1.08, web_cocoon: 1.2, flask_shelf: 1.35,
   };
   /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
-  const FOOT = { rats: 0.78, larva: 0.9, cocoon: 0.92, beetle: 0.92, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86 };
+  const FOOT = { hookman: 0.92, raider: 0.9, keen_archer: 0.98, rats: 0.78, larva: 1.06, /* выше полоски здоровья */ cocoon: 0.92, beetle: 0.92, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, table_note: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86,
+    mute_guard: 0.95, morn_bow: 0.96, anselm: 0.95, cooper_rum: 0.93, blind_widow: 0.94, spinner: 0.95, alchemist: 0.95, spiderling: 0.95, flask_shelf: 0.95, guard_statue: 0.93 };
   const FOOT_DEFAULT = 0.9;
   const MARK = { hero: '#7fb4e8', hero_bow: '#7fb4e8', exit: '#bfe0f5', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
-    medicine: '#f08bb0', dragon_sick: '#f08bb0', dragon: '#f08bb0', microbe: '#9bdc4a' };
+    medicine: '#f08bb0', dragon_sick: '#f08bb0', dragon: '#f08bb0', microbe: '#9bdc4a',
+    spinner: '#e2452f', alchemist: '#e2452f', sister_needle: '#e6a73a', mute_guard: '#e6a73a', morn_blade: '#e6a73a', morn_bow: '#e6a73a', anselm: '#e6a73a', cooper_rum: '#e6a73a', blind_widow: '#e6a73a' };
 
   function createView(canvas) {
     const g = canvas.getContext('2d', { alpha: false });
@@ -831,7 +891,7 @@
         else if (obj.type === 'cobweb') drawCobweb(obj);
         else if (obj.tipped) scaled('brazier_tipped', obj.x, obj.y);
         else if (!obj.blocks && obj.type !== 'chest_open') scaled(obj.type, obj.x, obj.y);
-        else actors.push({ name: obj.used ? 'campfire_out' : obj.type, x: obj.x, y: obj.y, searched: obj.searched });
+        else actors.push({ name: obj.used ? 'campfire_out' : obj.note && obj.type === 'table' ? 'table_note' : obj.type, x: obj.x, y: obj.y, searched: obj.searched && !obj.note });
       }
       for (const k of state.corpses || []) if (known(k.x, k.y)) scaled('corpse', k.x, k.y);
       if (state.paintGround) state.paintGround(g, { s, ox, oy, px });
@@ -845,7 +905,7 @@
             drawDoor({ x: e.x, y: e.y, horizontal: isWall(e.x, e.y - 1) && isWall(e.x, e.y + 1) });
           } else actors.push({ name: e.disguise, x: e.x, y: e.y });
         } else if (visible[c] || reveal || (e === map.dragon && explored[c])) {
-          actors.push({ ...e, name: e.type === 'mimic' ? 'mimic_' + e.disguise : e.type });
+          actors.push({ ...e, name: e.look || (e.type === 'mimic' ? 'mimic_' + e.disguise : e.type) });
         }
       }
       actors.push({ ...hero, name: hero.kind === 'bow' ? 'hero_bow' : 'hero' });
@@ -878,7 +938,7 @@
       function drawActor(a, highlight) {
         const { dx = 0, dy = 0, lift = 0, alpha = 1, grow = 1, tilt = 0, flash } = a; // lift — подпрыгнул: тень остаётся на полу
         if (alpha <= 0 || grow <= 0) return;
-        const size = Math.round(s * (SCALE[a.name] || 1) * grow);
+        const size = Math.round(s * (SCALE[a.name] || 1) * grow * (1 + 0.09 * (a.grown || 0))); // grown — отъелся на трупах
         const middleX = ox + Math.round((a.x + dx + 0.5) * s);
         const foot = loaded[a.name] ? FOOT[a.name] || FOOT_DEFAULT : 0.94;
         const shade = oy + Math.round((a.y + dy + 0.93) * s);
@@ -893,6 +953,7 @@
         if (highlight) g.globalAlpha = alpha * (a.hp === undefined ? 0.45 : 0.75); // живых видно лучше обстановки
         if (MARK[a.name] && !dx && !dy && !lift) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
         let img = a.searched ? dim(sprites[a.name]) : sprites[frameOf(a.name, a.pose)] || sprites[a.name];
+        if (a.sick) img = sick(img);
         if (a.tint) img = tinted(img, a.tint);
         const mirrored = a.flip && !tilt;
         if (mirrored) { // зеркально вокруг середины фигуры

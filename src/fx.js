@@ -14,7 +14,14 @@
     brazier_throw: ['255,125,20', '#ffb04a', 'flames', 'flame'], dragon_fire: ['255,130,190', '#ff9cc8', 'flames', 'flame'],
     leap: ['110,205,255', '#a8e2ff', 'rings', 'leap'], charge: ['255,205,50', '#ffe066', 'chevrons', 'charge'],
     spit: ['120,220,50', '#b4f060', 'bubbles', 'plague'], tongue: ['225,75,130', '#ff9ab8', 'chevrons', 'tongue'],
+    snares: ['190,170,120', '#f0dca0', 'jaws', 'snare'], echo_strike: ['190,205,190', '#dcebd8', 'hatch', 'hit'], echo_push: ['190,205,190', '#dcebd8', 'chevrons', 'charge'],
+    echo_shot: ['190,205,190', '#dcebd8', 'hatch', 'arrow'], bone_throw: ['215,205,160', '#f4ecc8', 'hatch', 'bone'], keg_roll: ['190,110,50', '#ffb878', 'chevrons', 'keg'],
+    torch: ['255,125,20', '#ffb04a', 'flames', 'flame'], widow_fangs: ['190,60,120', '#ff9cc4', 'hatch', 'claws'],
+    web: ['215,210,235', '#f0ecff', 'strands', 'web'], sting: ['235,60,60', '#ff8a80', 'hatch', 'sting'], drop: ['130,90,160', '#d8b4f8', 'shadow', 'leap'],
+    flask_acid: ['120,220,50', '#b4f060', 'bubbles', 'flask'], flask_fire: ['255,125,20', '#ffb04a', 'flames', 'flask'], flask_smoke: ['170,165,185', '#dcd8e8', 'puffs', 'flask'],
+    cocoons: ['60,40,70', '#d0a8e8', 'hole', 'web'], flasks: ['60,40,70', '#b4f060', 'hole', 'flask'],
     swell: ['190,215,20', '#eaff5a', 'bubbles', 'pop'],
+    hook: ['150,175,200', '#dbe8f4', 'cable', 'hook'], aim: ['255,225,74', '#ffe14a', 'ray', 'eye'],
     summon: ['60,40,70', '#d0a8e8', 'hole', 'paw'], sack: ['60,40,70', '#d0a8e8', 'hole', 'paw'],
   };
   const lookOf = (attack) => TELEGRAPH[attack] || TELEGRAPH.smash;
@@ -28,6 +35,16 @@
     charge: ['#..#...', '##.##..', '.##.##.', '..##.##', '.##.##.', '##.##..', '#..#...'],
     tongue: ['.#####.', '#.....#', '#######', '..###..', '..###..', '..###..', '...#...'],
     paw: ['.#...#.', '.#.#.#.', '...#...', '#.###.#', '..###..', '.#####.', '..#.#..'],
+    snare: ['#.#.#.#', '#######', '.......', '..###..', '.......', '#######', '#.#.#.#'],
+    arrow: ['...####', '....###', '...#.##', '..#...#', '##.....', '##.....', '..#....'],
+    bone: ['.....##', '....###', '....##.', '...#...', '.##....', '###....', '##.....'],
+    keg: ['..###..', '.#####.', '#######', '.#####.', '#######', '.#####.', '..###..'],
+    claws: ['#..#..#', '#..#..#', '##.##.#', '.#..#.#', '.##.##.', '..#..#.', '...#..#'],
+    web: ['#..#..#', '.#.#.#.', '..###..', '#######', '..###..', '.#.#.#.', '#..#..#'],
+    sting: ['.###...', '#...#..', '#...##.', '.....#.', '....##.', '...##..', '...#...'],
+    flask: ['..###..', '...#...', '...#...', '..#.#..', '.#...#.', '#######', '.#####.'],
+    hook: ['...##..', '...##..', '....#..', '#...##.', '##...#.', '.##.##.', '..###..'],
+    eye: ['.......', '.#####.', '##...##', '#..#..#', '##...##', '.#####.', '.......'],
     pop: ['#..#..#', '.#...#.', '..###..', '#.###.#', '..###..', '.#...#.', '#..#..#'],
     plague: ['.#...#.', '#######', '.##.##.', '.#####.', '.##.##.', '#######', '.#...#.'],
   };
@@ -83,6 +100,25 @@
       }
       g.stroke();
     },
+    cable(g, s, px, rgb, time, c, cells) { // канат крюка с косыми витками: бегут от Крючника
+      const run = time ? (time / 420) % 1 : 0;
+      g.translate(s / 2, s / 2);
+      g.rotate(heading(cells));
+      g.fillRect(-s, -px * 1.6, s * 2, px * 3.2);
+      g.strokeStyle = '#2a2f38';
+      g.lineWidth = px;
+      g.beginPath();
+      for (let x = -s + run * s / 4; x < s; x += s / 8) { g.moveTo(x, px * 1.6); g.lineTo(x + px * 2, -px * 1.6); }
+      g.stroke();
+      for (const [w, color] of [[px * 5, '#2a2f38'], [px * 2.6, '#f4f9ff']]) { // куда летит крюк
+        g.strokeStyle = color;
+        g.lineWidth = w;
+        g.beginPath();
+        for (const k of [-1, 0, 1]) { const x = (k + run) * s; g.moveTo(x - s * 0.14, -s * 0.3); g.lineTo(x + s * 0.12, 0); g.lineTo(x - s * 0.14, s * 0.3); }
+        g.stroke();
+      }
+    },
+    ray() {}, // луч один на всю линию и идёт поверх темноты, см. sight
     hole(g, s, px, rgb, time, c) { // отсюда вылезут: тёмная дыра и глаза в ней
       const k = time ? 1 + 0.08 * Math.sin(time / 200 + c.x + c.y) : 1;
       g.fillStyle = 'rgba(10,6,14,.85)';
@@ -94,6 +130,35 @@
       g.fillRect(s * 0.38, s * 0.58, px * 1.5, px * 1.5);
       g.fillRect(s * 0.56, s * 0.58, px * 1.5, px * 1.5);
     },
+    jaws(g, s, px) { // сюда лягут капканы: раскрытая зубастая пасть
+      g.lineWidth = px * 1.6;
+      for (const k of [1, -1]) {
+        g.beginPath();
+        for (let i = 0; i <= 6; i++) {
+          const x = s * (0.2 + i * 0.1);
+          const y = s * (0.5 + k * (0.27 - (i % 2 ? 0.14 : 0)));
+          if (i) g.lineTo(x, y); else g.moveTo(x, y);
+        }
+        g.stroke();
+      }
+    },
+    strands(g, s, px) { // паутина
+      g.lineWidth = px;
+      g.translate(s / 2, s / 2);
+      g.beginPath();
+      for (let i = 0; i < 8; i++) { g.moveTo(0, 0); g.lineTo(Math.cos(i * TAU / 8) * s * 0.7, Math.sin(i * TAU / 8) * s * 0.7); }
+      for (const r of [0.2, 0.36, 0.52]) for (let i = 0; i <= 8; i++) g[i ? 'lineTo' : 'moveTo'](Math.cos(i * TAU / 8) * s * r, Math.sin(i * TAU / 8) * s * r);
+      g.stroke();
+    },
+    puffs(g, s, px, rgb, time, c) {
+      for (const [x, y, r] of [[0.3, 0.65, 0.2], [0.62, 0.72, 0.16], [0.55, 0.42, 0.2], [0.24, 0.36, 0.12]]) {
+        g.fillStyle = 'rgba(' + rgb + ',.55)';
+        g.beginPath();
+        g.arc((x + (time ? 0.03 * Math.sin(time / 300 + x * 9 + c.x) : 0)) * s, y * s, r * s, 0, TAU);
+        g.fill();
+      }
+    },
+    shadow() {}, // тень паука одна на всю область, см. telegraph
     rings() {}, // круг приземления один на всю область, см. telegraph
   };
 
@@ -106,12 +171,13 @@
       g.beginPath();
       g.rect(0, 0, s, s);
       g.clip();
-      g.fillStyle = 'rgba(' + rgb + ',' + ((pattern === 'hatch' ? 0.5 : 0.36) + pulse * 0.2) + ')';
+      g.fillStyle = 'rgba(' + rgb + ',' + ((pattern === 'hatch' ? 0.5 : pattern === 'ray' ? 0.1 : 0.36) + pulse * (pattern === 'ray' ? 0.1 : 0.2)) + ')';
       g.fillRect(0, 0, s, s);
       g.fillStyle = g.strokeStyle = 'rgba(' + rgb + ',.9)';
       PATTERN[pattern](g, s, px, rgb, time, c, area);
       g.restore();
     }
+    if (pattern === 'shadow' && cells.length) return looming(g, { s, ox, oy, px }, cells, area, time);
     if (pattern !== 'rings' || !cells.length) return;
     const xs = area.map((c) => c.x);
     const ys = area.map((c) => c.y);
@@ -136,6 +202,86 @@
     g.restore();
   }
 
+  /* Тень того, кто висит на потолке и упадёт сюда: брюхо, голова и лапы. */
+  function looming(g, { s, ox, oy, px }, cells, area, time) {
+    const xs = area.map((c) => c.x);
+    const ys = area.map((c) => c.y);
+    const reach = (Math.max(...xs) - Math.min(...xs) + 1) / 2 * s * (0.86 + (time ? 0.05 * Math.sin(time / 260) : 0));
+    g.save();
+    g.beginPath();
+    for (const c of cells) g.rect(ox + c.x * s, oy + c.y * s, s, s);
+    g.clip();
+    g.translate(ox + (Math.min(...xs) + Math.max(...xs) + 1) / 2 * s, oy + (Math.min(...ys) + Math.max(...ys) + 1) / 2 * s);
+    g.fillStyle = g.strokeStyle = 'rgba(8,4,12,.72)';
+    g.lineWidth = px * 3;
+    g.beginPath();
+    for (const side of [-1, 1]) {
+      for (const k of [-0.75, -0.25, 0.25, 0.75]) {
+        g.moveTo(0, k * reach * 0.3);
+        g.lineTo(side * reach * 0.6, k * reach * 0.75 - reach * 0.14);
+        g.lineTo(side * reach * 0.95, k * reach * 1.1 + reach * 0.1);
+      }
+    }
+    g.stroke();
+    g.beginPath();
+    g.ellipse(0, -reach * 0.14, reach * 0.4, reach * 0.44, 0, 0, TAU);
+    g.ellipse(0, reach * 0.36, reach * 0.24, reach * 0.22, 0, 0, TAU);
+    g.fill();
+    g.restore();
+  }
+
+  /* Луч прицела от стрелка до конца линии: тонкий пунктир бежит к герою. */
+  function sight(g, box, from, cells, time) {
+    const { px, s } = box;
+    const [x0, y0] = center(box, from);
+    const [x1, y1] = center(box, cells[cells.length - 1]);
+    const a = Math.atan2(y1 - y0, x1 - x0);
+    g.save();
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(x1, y1);
+    g.strokeStyle = 'rgba(13,10,13,.75)';
+    g.lineWidth = px * 3;
+    g.stroke();
+    g.setLineDash([s * 0.28, s * 0.16]);
+    g.lineDashOffset = time ? -(time / 700 % 1) * s * 0.88 : 0;
+    g.strokeStyle = '#ffe14a';
+    g.lineWidth = px * 1.4;
+    g.stroke();
+    g.setLineDash([]);
+    g.translate(x1, y1);
+    g.rotate(a);
+    g.fillStyle = '#ffe14a';
+    g.beginPath();
+    g.moveTo(s * 0.2, 0);
+    g.lineTo(-s * 0.12, -s * 0.15);
+    g.lineTo(-s * 0.12, s * 0.15);
+    g.fill();
+    g.restore();
+  }
+  /* Глаза в темноте: стрелка не видно, только взгляд. */
+  function eyes(g, box, p, time) {
+    const { s, px } = box;
+    const [x, y] = center(box, p);
+    const r = s * (0.7 + (time ? 0.08 * Math.sin(time / 150) : 0));
+    const light = g.createRadialGradient(x, y, 0, x, y, r);
+    light.addColorStop(0, 'rgba(255,205,60,.6)');
+    light.addColorStop(1, 'rgba(255,205,60,0)');
+    g.fillStyle = light;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+    g.fillStyle = 'rgba(8,5,12,.92)'; // клок темноты, из которого смотрят
+    g.beginPath();
+    g.ellipse(x, y, s * 0.46, s * 0.34, 0, 0, TAU);
+    g.fill();
+    for (const k of [-1, 1]) {
+      const cx = x + k * s * 0.18;
+      g.fillStyle = '#ffb52e';
+      g.fillRect(cx - s * 0.12, y - s * 0.09, s * 0.24, s * 0.18);
+      g.fillStyle = '#fff27a';
+      g.fillRect(cx - s * 0.08, y - s * 0.06, s * 0.16, s * 0.12);
+    }
+  }
+
   /* Рисунок из строк с решётками, с тёмной обводкой. */
   function glyph(g, rows, x, y, size, color) {
     const u = Math.max(1, Math.round(size / rows.length));
@@ -151,11 +297,12 @@
   /* Рамка, значок приёма и счёт ходов — поверх фигур и темноты.
    * second(c) — клетку уже накрыл другой приём: знаки этого идут ниже. */
   function countdown(g, { s, ox, oy, px }, { attack, cells, in: left }, second) {
-    const [, line, , sign] = lookOf(attack);
+    const [, line, pattern, sign] = lookOf(attack);
+    const w = pattern === 'ray' ? px * 0.7 : px * 1.5; // у прицела главное луч, рамки тонкие
     for (const c of cells) {
       const low = second && second(c) ? 0.52 : 0;
       const inset = low ? px * 3 : px;
-      frame(g, ox + c.x * s + inset, oy + c.y * s + inset, s - inset * 2, px * 1.5, line);
+      frame(g, ox + c.x * s + inset, oy + c.y * s + inset, s - inset * 2, w, line);
       glyph(g, GLYPHS[sign], ox + (c.x + 0.09) * s, oy + (c.y + 0.09 + low) * s, s * 0.3, line);
       label(g, String(left), ox + (c.x + 0.83) * s, oy + (c.y + 0.22 + low) * s, s * 0.34, line);
     }
@@ -166,10 +313,11 @@
     canvas.width = canvas.height = size;
     const g = canvas.getContext('2d');
     const box = { s: size, ox: 0, oy: 0, px: size / 24 };
-    const area = lookOf(attack)[2] === 'chevrons' ? [{ x: 0, y: 0 }, { x: 1, y: 0 }] : [{ x: 0, y: 0 }];
+    const area = /^(chevrons|cable)$/.test(lookOf(attack)[2]) ? [{ x: 0, y: 0 }, { x: 1, y: 0 }] : [{ x: 0, y: 0 }];
     g.fillStyle = '#3a3238';
     g.fillRect(0, 0, size, size);
     telegraph(g, box, { attack, cells: [{ x: 0, y: 0 }], area }, 0);
+    if (attack === 'aim') { sight(g, box, { x: -0.6, y: 0.28 }, [{ x: 0.25, y: 0.28 }], 0); }
     countdown(g, box, { attack, cells: [{ x: 0, y: 0 }], in: 1 });
     return canvas.toDataURL();
   }
@@ -233,6 +381,80 @@
     g.fillRect(x + 5 * u, y + 5 * u, 2 * u, u);
     g.fillRect(x + 11 * u, y + 9 * u, 2 * u, u);
   }
+  /* Едкая лужа: ядовито-зелёная, с пузырями. Скоро высохнет — бледнее. */
+  function acid(g, { s, ox, oy, px }, c, time) {
+    const x = ox + c.x * s;
+    const y = oy + c.y * s;
+    g.save();
+    if (c.left === 1) g.globalAlpha = 0.6;
+    g.fillStyle = 'rgba(96,190,30,.55)';
+    g.fillRect(x, y, s, s);
+    frame(g, x, y, s, px, 'rgba(190,255,90,.55)');
+    for (let i = 0; i < 6; i++) {
+      const k = time ? (time / 900 + i * 0.37 + c.x * 0.21) % 1 : 0.5;
+      g.strokeStyle = 'rgba(225,255,140,' + (1 - k) + ')';
+      g.lineWidth = px;
+      g.beginPath();
+      g.arc(x + ((c.y * 7 + i * 5) % 13 + 1.5) / 16 * s, y + ((c.x * 11 + i * 7) % 13 + 1.5) / 16 * s, s * (0.03 + k * 0.08), 0, TAU);
+      g.stroke();
+    }
+    g.restore();
+  }
+  /* Сияние под ногами: Алхимик выпил зелье. */
+  function aura(g, { s, ox, oy }, e, rgb, time) {
+    const x = ox + (e.x + (e.dx || 0) + 0.5) * s;
+    const y = oy + (e.y + (e.dy || 0) + 0.55) * s;
+    const r = s * (1.25 + (time ? 0.12 * Math.sin(time / 170) : 0));
+    const light = g.createRadialGradient(x, y, 0, x, y, r);
+    light.addColorStop(0, 'rgba(' + rgb + ',.75)');
+    light.addColorStop(1, 'rgba(' + rgb + ',0)');
+    g.fillStyle = light;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  /* Пряха на потолке: от неё только нить сверху и пятно тени. */
+  function thread(g, { s, ox, oy, px }, e, time) {
+    const x = ox + (e.x + 0.5) * s;
+    const y = oy + (e.y + 0.86) * s;
+    const sway = time ? Math.sin(time / 500) * s * 0.05 : 0;
+    g.save();
+    g.fillStyle = 'rgba(0,0,0,.5)';
+    g.beginPath();
+    g.ellipse(x, y, s * 0.42, s * 0.14, 0, 0, TAU);
+    g.fill();
+    for (const [w, color] of [[px * 3, 'rgba(13,10,13,.7)'], [px * 1.2, '#f0ecff']]) {
+      g.strokeStyle = color;
+      g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(x, y - s * 3);
+      g.quadraticCurveTo(x + sway, y - s * 1.4, x + sway, y);
+      g.stroke();
+    }
+    g.restore();
+  }
+  /* Нить от Пряхи к месту плевка. */
+  function strand(g, { s, ox, oy, px }, e, to) {
+    g.save();
+    g.strokeStyle = 'rgba(240,236,255,.75)';
+    g.lineWidth = px * 1.5;
+    g.setLineDash([px * 5, px * 3]);
+    g.beginPath();
+    g.moveTo(ox + (e.x + 0.5) * s, oy + (e.y + 0.5) * s);
+    g.lineTo(ox + (to.x + 0.5) * s, oy + (to.y + 0.5) * s);
+    g.stroke();
+    g.restore();
+  }
+  /* Тело, которое поднимет второй близнец: рамка и сколько ходов осталось. */
+  function rising(g, box, c, left, time) {
+    const { s, ox, oy, px } = box;
+    const color = left <= 1 ? '#ff6a4c' : '#ffc860';
+    const lift = time ? Math.abs(Math.sin(time / 260)) * px * 2 : 0;
+    frame(g, ox + c.x * s + px, oy + c.y * s + px, s - px * 2, px * 1.5, color);
+    glyph(g, ['...#...', '..###..', '.#####.', '#######', '..###..', '..###..', '..###..'], ox + (c.x + 0.08) * s, oy + (c.y + 0.1) * s - lift, s * 0.32, color);
+    label(g, String(left), ox + (c.x + 0.8) * s, oy + (c.y + 0.22) * s, s * 0.42, color);
+  }
+  /* Просит зелье: склянка над головой. */
+  const plea = (g, { s, ox, oy }, e) => glyph(g, GLYPHS.flask, ox + (e.x + (e.dx || 0) + 0.68) * s, oy + (e.y + (e.dy || 0) - 0.14) * s, s * 0.34, '#ff9cb4');
+
   /* Раздутое тельце едкой личинки: img — уже окрашенный рисунок, b.puff — насколько надулось (0..1). */
   function swollen(g, { s, ox, oy, px }, b, img, time) {
     const x = ox + (b.x + (b.dx || 0) + 0.5) * s;
@@ -319,7 +541,7 @@
 
   function health(g, { s, ox, oy, px }, e) {
     const w = Math.round(s * 0.8);
-    const h = Math.max(3, px * 2);
+    const h = e.type === 'larva' ? Math.max(2, Math.round(px * 1.2)) : Math.max(3, px * 2); // у личинки тоньше: иначе закрывает её целиком
     const x = Math.round(ox + (e.x + (e.dx || 0)) * s + s * 0.1);
     const y = Math.round(oy + (e.y + (e.dy || 0) + (lowered(e) ? 0.8 : 1)) * s - h - px); // под щитом места нет
     g.fillStyle = '#0d0a0d';
@@ -336,12 +558,13 @@
 
   /* Открыт для удара: над головой прыгает стрелка вниз, под ногами светлая рамка. */
   const OPEN = ['.#####.', '.#####.', '.#####.', '#######', '.#####.', '..###..', '...#...'];
-  function opening(g, { s, ox, oy, px }, e, time) {
+  function opening(g, { s, ox, oy, px }, e, time, left) { // left — сколько ещё ваших ходов открыт
     const x = ox + (e.x + (e.dx || 0)) * s;
     const y = oy + (e.y + (e.dy || 0)) * s;
     const jump = time ? Math.abs(Math.sin(time / 190)) * s * 0.1 : 0;
     frame(g, x + px, y + px, s - px * 2, px * 1.5, '#8ff08a');
     glyph(g, OPEN, x + s * 0.33, y - s * 0.34 - jump, s * 0.34, '#8ff08a');
+    if (left) label(g, String(left), x + s * 0.86, y + s * 0.1, s * 0.4, '#8ff08a');
   }
 
   /* Клуб дыма. Фигуры сквозь него видны. */
@@ -378,6 +601,7 @@
     sticky: [['...#...', '..###..', '..###..', '.#####.', '#######', '#######', '.#####.'], '#d8b860'],
     acid: [['.#...#.', '...#...', '#.###.#', '..###..', '#.###.#', '...#...', '.#...#.'], '#b4f060'],
     glowing: [['...#...', '.#.#.#.', '..###..', '#######', '..###..', '.#.#.#.', '...#...'], '#8ff0e0'],
+    keen: [GLYPHS.eye, '#ffe14a'],
     warden: [['..###..', '.#...#.', '#..#..#', '#.###.#', '#..#..#', '.#...#.', '..###..'], '#ffe27a'],
   };
   const lowered = (e) => e.type === 'shieldbearer' && [2, 5, 6].includes(e.facing); // щит снизу: полоска здоровья выше
@@ -395,6 +619,21 @@
     const [rows, color] = TRAITS[id] || TRAITS.warden;
     glyph(canvas.getContext('2d'), rows, size / 14, size / 14, size * 0.86, color);
     return canvas.toDataURL();
+  }
+
+  /* Пометки черт: heard — врага слышно, но не видно; clue — находка «Следопыта». */
+  const HEARD = ['..#..#.', '.#..#..', '.#.#..#', '.#.#..#', '.#.#..#', '.#..#..', '..#..#.'];
+  const CLUE = { crack: ['...#...', '..##...', '...##..', '....#..', '...##..', '..##...', '...#...'], mimic: ['.......', '#######', '#.#.#.#', '.......', '#.#.#.#', '#######', '.......'] };
+  function heard(g, { s, ox, oy }, p, time) {
+    g.save();
+    g.globalAlpha = 0.65 + 0.25 * Math.sin(time / 260);
+    glyph(g, HEARD, ox + (p.x + 0.27) * s, oy + (p.y + 0.27) * s, s * 0.46, '#ff9c88');
+    g.restore();
+  }
+  function clue(g, { s, ox, oy, px }, { what, x, y }) {
+    const color = what === 'mimic' ? '#ff7a5c' : '#8fe6d8';
+    frame(g, ox + x * s + px, oy + y * s + px, s - px * 2, px * 1.5, color);
+    glyph(g, CLUE[what] || CLUE.crack, ox + (x + 0.27) * s, oy + (y + 0.27) * s, s * 0.46, color);
   }
 
   /* Сбит с толку: звёздочки кружат над головой. */
@@ -644,6 +883,56 @@
       }
     },
   });
+  /* Крюк на канате: вылетает до to, цепляется и подтягивает хозяина. by — сам Крючник, канат держится за него в полёте. */
+  const hook = (by, to, life = 420) => ({
+    life,
+    draw(g, box, t) {
+      const [x0, y0] = center(box, { x: by.x + (by.dx || 0), y: by.y + (by.dy || 0) });
+      const [x1, y1] = center(box, to);
+      const k = Math.min(1, t * 3);
+      const x = x0 + (x1 - x0) * k;
+      const y = y0 + (y1 - y0) * k;
+      g.globalAlpha = t > 0.85 ? (1 - t) / 0.15 : 1;
+      for (const [w, color, dash] of [[box.px * 4, '#0d0a0d', []], [box.px * 2.2, '#b9a27c', []], [box.px * 2.2, '#7d6a4c', [box.px * 2, box.px * 3]]]) {
+        g.strokeStyle = color;
+        g.lineWidth = w;
+        g.setLineDash(dash);
+        g.beginPath();
+        g.moveTo(x0, y0);
+        g.lineTo(x, y);
+        g.stroke();
+      }
+      g.setLineDash([]);
+      g.translate(x, y);
+      g.rotate(Math.atan2(y1 - y0, x1 - x0));
+      for (const [w, color] of [[box.px * 5, '#0d0a0d'], [box.px * 2.6, '#e3ebf2']]) {
+        g.strokeStyle = color;
+        g.lineWidth = w;
+        g.beginPath();
+        g.moveTo(-box.s * 0.2, 0);
+        g.lineTo(box.s * 0.1, 0);
+        g.moveTo(-box.s * 0.1, -box.s * 0.24);
+        g.quadraticCurveTo(box.s * 0.28, -box.s * 0.2, box.s * 0.1, 0);
+        g.quadraticCurveTo(box.s * 0.28, box.s * 0.2, -box.s * 0.1, box.s * 0.24);
+        g.stroke();
+      }
+    },
+  });
+  /* Взрыв по клеткам: тонкая заливка и яркие рамки, фигуры под ним видны. */
+  const blast = (cells, color, life = 420) => ({
+    life,
+    draw(g, box, t) {
+      for (const c of cells) {
+        const x = box.ox + c.x * box.s;
+        const y = box.oy + c.y * box.s;
+        g.globalAlpha = (1 - t) * 0.26;
+        g.fillStyle = color;
+        g.fillRect(x, y, box.s, box.s);
+        g.globalAlpha = 1 - t;
+        frame(g, x, y, box.s, box.px * 2, color);
+      }
+    },
+  });
   /* Летит по дуге: жаровня, плевок, щит. back — возвращается в руку. */
   const lob = (from, to, colors, { life = 220, size = 0.3, high = 0.9, back = false } = {}) => ({
     life,
@@ -744,7 +1033,8 @@
   });
 
   root.Fx = {
-    telegraph, countdown, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, hold, choice, aim, hinder, pointer, pointerAt,
-    text, ring, burst, slash, coins, arrow, bolt, chain, tongue, lob, knives, whirl, pillar, trail, flash,
+    acid, aura, thread, strand, rising, plea,
+    telegraph, countdown, sight, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, hinder, pointer, pointerAt,
+    text, ring, burst, slash, coins, arrow, bolt, chain, tongue, hook, blast, lob, knives, whirl, pillar, trail, flash,
   };
 })(window);

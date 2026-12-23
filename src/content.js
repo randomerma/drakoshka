@@ -38,7 +38,14 @@
     brazier:       { name: 'Жаровня', blocks: true, opaque: false, floors: [1, 5], weight: 6, place: 'wall', light: { radius: 4.6, power: 0.95 }, group: 'Опасности', hint: 'Преграда, источник света' },
     pit:           { name: 'Яма', blocks: true, opaque: false, floors: [1, 4], weight: 4, place: 'any', hazard: true, group: 'Опасности', hint: 'Пройти нельзя' },
     spike_trap:    { name: 'Шипы', blocks: false, opaque: false, floors: [2, 5], weight: 3, place: 'any', hazard: true, trap: true, group: 'Опасности', hint: 'Путь по тапу их обходит' },
+    snare_trap:    { name: 'Капкан', blocks: false, opaque: false, floors: [2, 4], weight: 0, place: 'any', hazard: true, trap: true, group: 'Опасности', hint: 'Держит ход любого, кто наступит. Можно сломать ударом' },
+    guard_statue:  { name: 'Статуя стража', blocks: true, opaque: false, floors: [2, 4], weight: 0, place: 'wall', group: 'Предметы', hint: 'Преграда. Одна из них может быть живой' },
     burrow:        { name: 'Крысиная нора', blocks: true, opaque: false, floors: [2, 4], weight: 0, place: 'wall', reach: true, group: 'Опасности', hint: 'Только в логове крысиной матери' },
+
+    web_floor:     { name: 'Липкая паутина', blocks: false, opaque: false, floors: [4, 5], weight: 0, place: 'any', decor: true, group: 'Опасности', hint: 'Держит на ход, хорошо горит' },
+    web_cocoon:    { name: 'Кокон', blocks: true, opaque: false, floors: [4, 5], weight: 0, place: 'wall', group: 'Опасности', hint: 'Внутри кто-то шевелится. Можно разбить или сжечь' },
+    flask_shelf:   { name: 'Стеллаж с колбами', blocks: true, opaque: false, floors: [5, 5], weight: 0, place: 'wall', group: 'Опасности', hint: 'Разбейте: колбы полетят от вас' },
+    broken_flasks: { name: 'Разбитые колбы', blocks: false, opaque: false, floors: [4, 5], weight: 0, place: 'any', decor: true, group: 'Декор', hint: 'Не мешают' },
 
     bones:         { name: 'Кости', blocks: false, opaque: false, floors: [1, 5], weight: 3, place: 'any', decor: true, group: 'Декор', hint: 'Не мешают' },
     rubble:        { name: 'Щебень', blocks: false, opaque: false, floors: [1, 5], weight: 3, place: 'any', decor: true, group: 'Декор', hint: 'Не мешает' },
@@ -70,20 +77,22 @@
   /* cost — цена в бюджете опасности (у крыс — за всю стаю), max — групп на этаж, maxOn — предел для отдельных этажей. */
   const ENEMIES = {
     rats:            { name: 'Крысы', floors: [1, 5], cost: 3, max: 2, hint: 'Стаи, чем глубже, тем больше' },
-    skeleton_archer: { name: 'Скелет-лучник', floors: [1, 3], cost: 2, max: 3, maxOn: { 1: 1 }, hint: 'Этажи 1-3' },
+    skeleton_archer: { name: 'Скелет-лучник', floors: [1, 5], cost: 2, max: 3, maxOn: { 1: 1, 4: 1, 5: 1 }, hint: 'Глубже третьего этажа — только зоркий' },
     slime:           { name: 'Слизень', floors: [2, 3], cost: 2, max: 3, hint: 'Этажи 2-3' },
     mimic:           { name: 'Мимик', floors: [2, 4], cost: 2, max: 1, hint: 'Сундук, дверь или шкаф не на своём месте' },
     shieldbearer:    { name: 'Щитоносец', floors: [2, 4], cost: 3, max: 3, hint: 'Этажи 2-4' },
     shaman:          { name: 'Шаман', floors: [3, 5], cost: 3, max: 2, hint: 'Этажи 3-5' },
     brute:           { name: 'Громила', floors: [3, 5], cost: 4, max: 3, hint: 'Этажи 3-5' },
     ghost:           { name: 'Призрак', floors: [4, 5], cost: 3, max: 3, hint: 'Этажи 4-5' },
+    raider:          { name: 'Налётчица', floors: [2, 4], cost: 2, max: 2, hint: 'Этажи 2-4' },
+    hookman:         { name: 'Крючник', floors: [3, 5], cost: 3, max: 2, hint: 'Этажи 3-5' },
     larva:           { name: 'Личинка', floors: [2, 5], cost: 2, max: 2, hint: 'Кучка забивает проход' },
   };
   /* Кто селится на дальнем берегу комнаты-разлома: те, кому пропасть не помеха. */
   const RIFT_ENEMIES = ['skeleton_archer', 'shaman', 'ghost'];
   /* Под что маскируется мимик. */
   const DISGUISES = ['chest', 'door', 'bookshelf'];
-  const DANGER_BUDGET = [0, 6, 9, 12, 15, 18]; // индекс — номер этажа
+  const DANGER_BUDGET = [0, 6, 9, 12, 24, 25]; // индекс — номер этажа
   /* Связки: селятся рядом в одной комнате, цена — сумма. Второй стоит не дальше near клеток от первого. */
   const SQUADS = {
     chance: 0.6, near: 3,
@@ -104,6 +113,7 @@
     sticky:  { only: 'larva', name: 'Клейкая', one: 'Клейкая', many: 'Клейкие', about: 'Убитая вплотную оставляет вязкую лужу: выйти из неё стоит лишний ход.', answer: 'Не наступайте в лужу 3 хода или убивайте издали.' },
     acid:    { only: 'larva', name: 'Едкая', one: 'Едкая', many: 'Едкие', about: 'Убитая раздувается и через ход лопается: обжигает всех вплотную, своих тоже.', answer: 'Отойдите на клетку. Тельце можно столкнуть к врагам или в яму.' },
     glowing: { only: 'larva', name: 'Светящаяся', one: 'Светящаяся', many: 'Светящиеся', about: 'Рядом с ней по вам стреляют с преимуществом, скрытность не работает.', answer: 'Раздавите её первой или отойдите.' },
+    keen:    { only: 'skeleton_archer', name: 'Зоркий', one: 'Зоркий', many: 'Зоркие', about: 'Видит на 10 клеток и стреляет из темноты. Перед выстрелом там загораются глаза и видна линия.', answer: 'Уйдите с линии или за угол. После выстрела его видно ход: стреляйте в ответ.' },
     warden:  { name: 'Сторож', one: 'Сторожевой', many: 'Сторожевые', about: 'Замечает на 2 клетки дальше и будит соседей.', answer: 'Стреляйте издали или подкрадывайтесь в плаще теней.' },
   };
   /* Врождённые особенности видов: для карточки врага. */
@@ -113,13 +123,27 @@
     shieldbearer:    { about: 'Вместо толчка может поменяться с вами местами.', answer: 'Держитесь спиной к стене, подальше от огня и масла.' },
     brute:           { about: 'Толстая шкура: каждый удар слабее на 2.', answer: 'Бейте, когда он промахнулся и открыт.' },
     shaman:          { about: 'Когда вы рядом, меняется местами со своим бойцом.', answer: 'Сначала уберите бойцов или стреляйте.' },
+    hookman:         { about: 'Бросает крюк по прямой до 5 клеток и подтягивает себя к вам.', answer: 'Уйдите с линии: пролетит мимо и откроется. Встаньте за ямой или маслом.' },
+    raider:          { about: 'Подбегает, бьёт и отбегает. Потом отдыхает и открыта.', answer: 'Догоняйте, пока отдыхает, или встаньте в узкий проход.' },
     ghost:           { about: 'Раз за бой проходит сквозь вас и бьёт в спину.', answer: 'Устоять помогает сила: проход решает состязание.' },
     boss:            { about: 'Перехватывает вас и меняется местами: к жаровне, к стене или под прыжок.', answer: 'После перехвата сразу уходите с отмеченных клеток.' },
+    sister_needle:   { about: 'После двух выстрелов меняет место и ставит капканы там, куда вы отступите.', answer: 'Столкните её на капкан или зажмите в углу.' },
+    mute_guard:      { about: 'Повторяет ваше последнее действие: удар, толчок, выстрел. Вы замерли — замрёт и он, и открыт.', answer: 'Подождите ход рядом с ним, затем бейте. От ответного удара отойдите.' },
+    morn_blade:      { about: 'Через 3 хода после гибели брата или сестры поднимает тело.', answer: 'Раньте обоих поровну и добейте почти разом либо сожгите тело.' },
+    morn_bow:        { about: 'Через 3 хода после гибели брата или сестры поднимает тело.', answer: 'Раньте обоих поровну и добейте почти разом либо сожгите тело.' },
+    anselm:          { about: 'Ест трупы: лечится и растёт. За труп дерётся с крысами.', answer: 'Сожгите трупы ударом. Просит зелье — отдайте, и он уйдёт без боя и добычи.' },
+    cooper_rum:      { about: 'Катает бочки по прямой и поджигает разлитое масло факелом.', answer: 'Разбейте бочку рядом с ним или толкните её обратно. Не стойте в масле.' },
+    blind_widow:     { about: 'Не видит, идёт на шум. Шаги слышит за 5 клеток, треск — за 9. Бьёт очень больно.', answer: 'Замрите — потеряет вас. Приманите треском ящика или двери и бейте, пока не слышит.' },
+    spinner:         { about: 'В паутине не вязнет. На потолке её не достать.', answer: 'Сожгите паутину под ней: упадёт и откроется.' },
+    alchemist:       { about: 'Отталкивает вас или меняется с вами местами.', answer: 'Толкните его в едкую лужу или разбейте стеллаж: он откроется.' },
     rat_mother:      { about: 'От стрел уходит под землю и вылезает рядом с вами, а за ней крысы.', answer: 'Держите рядом свободное место и бейте её вблизи.' },
   };
   /* chance — доля врагов с особенностью, индекс — этаж; twice — у какой доли из них две, с этажа twiceFrom.
    * never — что виду не подходит: призрака и так не сдвинуть. */
   const TRAIT_ODDS = { on: true, chance: [0, 0, 0.2, 0.3, 0.4, 0.5], twice: 0.25, twiceFrom: 4, never: { ghost: ['steady'] } };
+
+  /* «Зоркий»: не больше одного на этаж. chance — выпадает ли одному из лучников этажа, индекс — этаж; alone — этажи, где его нет рядом с Крючником. */
+  const KEEN = { chance: [0, 0, 0, 0.6, 1, 1], alone: [3] };
 
   /* Стаи мелочи сверх DANGER_BUDGET: свой запас, крупных врагов не вытесняет. Индекс — этаж.
    * max — групп на этаж вместе с теми, что пришли из основного запаса; core — на каких этажах вид есть и в основном;
@@ -131,12 +155,43 @@
     larva: { core: null, max: [0, 0, 1, 2, 2, 2], size: [null, null, [4, 6], [4, 6], [4, 6], [4, 6]] },
   };
 
+  /* Элиты забега: две из этих на этажи 2–4, какие — решает seed. with — второй в паре. Приметы: stamp — схема у стены в её комнате,
+   * room — россыпь там же, floor — по предмету в других комнатах, marks — парные знамёна на стенах. Мать Крыс живёт в логове. */
+  const ELITES = {
+    rat_mother: {},
+    garrick: {},
+    sister_needle: { room: [['snare_trap', 1, 2]], floor: [['snare_trap', 2]] },
+    mute_guard: { stamp: [['s.s.s'], ['s.s'], ['ss']], room: [['guard_statue', 0, 1]], floor: [['guard_statue', 1]] },
+    morn_blade: { with: 'morn_bow', marks: 2 },
+    anselm: { room: [['bones', 3, 4]], floor: [['bones', 3]] },
+    cooper_rum: { stamp: [['o~', '~r'], ['o~']], room: [['rubble', 1, 2]], floor: [['oil_puddle', 1], ['rubble', 1]] },
+    blind_widow: { room: [['cobweb', 2, 3]], floor: [['cobweb', 3]] },
+  };
+
+  /* Финальные боссы: чем обставлена арена и какой след остаётся на 4 этаже: [предмет, минимум, максимум].
+   * chains — след на стенах: цепи вместо других украшений; sick — больная стая крыс. */
+  const LAIRS = {
+    boss:      { arena: [], trace: [], chains: 4 },
+    spinner:   { arena: [['web_cocoon', 4, 4], ['web_floor', 3, 5]], trace: [['web_cocoon', 2, 3], ['web_floor', 2, 3]] },
+    alchemist: { arena: [['flask_shelf', 3, 3], ['broken_flasks', 2, 3]], trace: [['broken_flasks', 3, 5]], sick: true },
+  };
+
   const MARKERS = {
     hero:       { name: 'Герой', hint: 'Это вы' },
     npc:        { name: 'Встречный', hint: 'С ним можно поговорить' },
     rat_mother: { name: 'Крысиная мать', hint: 'Элита, живёт в логове' },
     garrick:    { name: 'Гаррик', hint: 'Элита' },
-    boss:       { name: 'Босс', hint: 'Хозяин арены на этаже 5' },
+    sister_needle: { name: 'Сестра Игла', hint: 'Элита, ставит капканы' },
+    mute_guard: { name: 'Немой Страж', hint: 'Элита, повторяет за вами' },
+    morn_blade: { name: 'Морн с саблей', hint: 'Элита, один из близнецов' },
+    morn_bow:   { name: 'Морн с луком', hint: 'Элита, один из близнецов' },
+    anselm:     { name: 'Голодный Ансельм', hint: 'Элита, ест трупы' },
+    cooper_rum: { name: 'Бочкарь Рум', hint: 'Элита, катает бочки' },
+    blind_widow: { name: 'Слепая Вдова', hint: 'Элита, идёт на шум' },
+    boss:       { name: 'Цепной Палач', hint: 'Хозяин арены на этаже 5' },
+    spinner:    { name: 'Пряха', hint: 'Хозяйка арены на этаже 5' },
+    alchemist:  { name: 'Алхимик', hint: 'Хозяин арены на этаже 5' },
+    spiderling: { name: 'Паучок', hint: 'Вылез из кокона Пряхи' },
     dragon_sick: { name: 'Больной дракошка', hint: 'Ему нужна помощь', secret: true },
     dragon:      { name: 'Дракошка', hint: 'Здоров и на вашей стороне', secret: true },
     cocoon:     { name: 'Кокон', hint: 'Скоро из него выйдет жук' },
@@ -162,7 +217,7 @@
   /* Символы для схем расстановки; точка — свободная клетка пола. */
   const KEYS = {
     x: 'crate', o: 'oil_barrel', u: 'urn', B: 'bookshelf', t: 'table', A: 'altar', I: 'column',
-    i: 'column_broken', g: 'cage', b: 'brazier', '~': 'oil_puddle', '^': 'spike_trap', r: 'rubble', n: 'bones',
+    i: 'column_broken', g: 'cage', b: 'brazier', '~': 'oil_puddle', '^': 'spike_trap', r: 'rubble', n: 'bones', s: 'guard_statue',
   };
 
   /* Тематические комнаты.
@@ -181,7 +236,7 @@
         { at: 'wall', times: 1, variants: [['xox'], ['xx'], ['ox']] },
       ],
       items: [['chest', 0, 1], ['urn', 0, 1], ['cobweb', 0, 1]],
-      enemies: ['rats', 'slime', 'mimic', 'skeleton_archer', 'shieldbearer'],
+      enemies: ['rats', 'slime', 'mimic', 'skeleton_archer', 'shieldbearer', 'raider'],
     },
     library: {
       name: 'Библиотека', floors: [1, 5], weight: 3, size: { short: [4, 7], long: [5, 8] },
@@ -207,7 +262,7 @@
         { at: 'wall', times: 2, variants: [['g.g'], ['gg'], ['g.g.g']] },
       ],
       items: [['bones', 1, 3], ['urn', 0, 1]],
-      enemies: ['skeleton_archer', 'shieldbearer', 'brute'],
+      enemies: ['skeleton_archer', 'shieldbearer', 'brute', 'hookman', 'raider'],
     },
     rat_den: {
       name: 'Крысиное логово', floors: [1, 4], weight: 2, size: { short: [4, 7], long: [5, 8] },
@@ -224,7 +279,7 @@
         { at: 'wall', times: 1, variants: [['ox'], ['bx'], ['xo']] },
       ],
       items: [['brazier', 0, 1], ['crate', 0, 1], ['bones', 0, 1]],
-      enemies: ['skeleton_archer', 'shieldbearer', 'brute'],
+      enemies: ['skeleton_archer', 'shieldbearer', 'brute', 'hookman', 'raider'],
     },
     crypt: {
       name: 'Склеп', floors: [2, 5], weight: 3, size: { short: [3, 6], long: [5, 8] },
@@ -241,7 +296,7 @@
         { at: 'center', times: 1, variants: [['I..I', '....', 'I..I'], ['I..I', '....', 'I..i'], ['I.I', '...', 'I.I'], ['I..I', '....', '....', 'I..I']] },
       ],
       items: [['rubble', 0, 2], ['brazier', 0, 1]],
-      enemies: ['skeleton_archer', 'shieldbearer', 'shaman', 'brute', 'ghost'],
+      enemies: ['skeleton_archer', 'shieldbearer', 'shaman', 'brute', 'ghost', 'hookman', 'raider'],
     },
     collapse: {
       name: 'Обвал', floors: [1, 4], weight: 3, size: { short: [4, 7], long: [4, 8] },
@@ -249,7 +304,7 @@
         { at: 'corner', times: 1, variants: [['ir', 'r.'], ['rr', 'ri'], ['irr', 'r..']] },
       ],
       items: [['pit', 1, 2], ['rubble', 1, 3], ['column_broken', 0, 1], ['mushrooms', 0, 1]],
-      enemies: ['rats', 'skeleton_archer', 'slime', 'brute', 'ghost'],
+      enemies: ['rats', 'skeleton_archer', 'slime', 'brute', 'ghost', 'raider'],
     },
     oil_trap: {
       name: 'Масляная ловушка', floors: [2, 5], weight: 3, size: { short: [4, 7], long: [5, 8] },
@@ -258,9 +313,9 @@
         { at: 'wall', times: 1, variants: [['oo'], ['o.o']] },
       ],
       items: [['brazier', 1, 1], ['oil_barrel', 0, 1], ['oil_puddle', 0, 1]],
-      enemies: ['skeleton_archer', 'slime', 'shaman', 'brute', 'ghost'],
+      enemies: ['skeleton_archer', 'slime', 'shaman', 'brute', 'ghost', 'hookman'],
     },
   };
 
-  return { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SWARM_BUDGET, SWARMS, SQUADS, TRAITS, INNATE, TRAIT_ODDS, MARKERS, TERRAIN, LOOKS, KEYS, THEMES };
+  return { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SWARM_BUDGET, SWARMS, SQUADS, TRAITS, INNATE, TRAIT_ODDS, KEEN, ELITES, LAIRS, MARKERS, TERRAIN, LOOKS, KEYS, THEMES };
 });

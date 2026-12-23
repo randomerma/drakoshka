@@ -68,6 +68,15 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #banner b { display: block; font: 700 30px/1.1 Consolas, "Courier New", monospace; color: #ffd27a; }
 #banner span { font-size: 15px; }
 
+/* Записка рядом: кнопка поверх карты, чтобы ряд действий не прыгал */
+#read { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 4; max-width: calc(100% - 24px); min-height: 52px; padding: 4px 14px 7px 8px;
+  display: grid; grid-template-columns: 40px auto; gap: 0 10px; align-items: center; text-align: left; border-color: var(--ember); }
+#read:active { transform: translate(-50%, 1px); }
+#read img { width: 40px; height: 40px; image-rendering: pixelated; }
+#read b { display: block; line-height: 1.2; }
+#read small { display: block; font-size: 13px; line-height: 1.25; color: #ffd27a; white-space: nowrap; }
+#read:not([hidden]) ~ #hint { bottom: 74px; }
+
 /* Броски стаи одной пачкой */
 #pack { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: min(320px, calc(100% - 20px)); z-index: 5;
   padding: 6px 10px 8px; background: rgba(22,9,14,.95); border: 2px solid #8c2f3c; border-radius: 4px; box-shadow: 0 0 0 2px #000;
@@ -99,6 +108,9 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #card .trait span { color: #9fe07a; }
 #card .chance { color: #ffd27a; }
 #card .chance.hard { color: #ff9c88; }
+#card .result { grid-column: 1 / -1; margin-top: 4px; padding: 5px 9px; background: #1d1720; border-left: 3px solid #e2523f; }
+#card .result.good { border-color: #8fd07a; }
+#card .result b { display: block; }
 #card .life { color: #ff9c88; font-weight: 600; }
 #card .buttons { grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 8px; }
 
@@ -128,13 +140,14 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #uses .pic b { position: absolute; right: -6px; bottom: -4px; padding: 0 3px; background: #0d0a0d; color: #8fe6d8; font-size: 13px; line-height: 15px; font-variant-numeric: tabular-nums; }
 #uses .name { text-align: left; font-size: 13px; line-height: 1.1; }
 #uses .name small { display: block; font-size: 12px; color: #8fe6d8; }
+#uses .pic svg { display: block; width: 32px; height: 32px; padding: 4px; }
 #uses button.on { border-color: #8fe6d8; }
 #uses button.ready small { color: #ffd27a; }
 #uses button[aria-disabled="true"] img { opacity: .4; }
 #uses button[aria-disabled="true"] .pic b { color: #ab9d97; }
 #uses.many { gap: 4px; }
 #actions #uses.many button { height: 62px; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 2px; padding: 2px 1px 4px; }
-#uses.many .pic, #uses.many .pic img { width: 28px; height: 28px; }
+#uses.many .pic, #uses.many .pic img, #uses.many .pic svg { width: 28px; height: 28px; }
 #uses.many .name { text-align: center; font-size: 11px; line-height: 1.05; }
 #uses.many .name small { font-size: 11px; }
 
@@ -229,6 +242,23 @@ button:disabled { opacity: .45; cursor: default; }
 #sheet .facts dd { color: var(--text); font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
 #sheet .feats p { margin: 0 0 6px; }
 #sheet .feats b { display: block; color: #ffd27a; }
+#sheet .tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; margin: 12px 0; }
+#sheet .tabs button { min-height: 44px; padding: 4px 2px; font-size: 13px; }
+#sheet .tabs small { display: block; color: var(--muted); font-size: 12px; }
+#sheet .tabs [aria-selected="true"] { border-color: var(--ember); }
+.dot { display: inline-block; width: 8px; height: 8px; margin-left: 5px; border-radius: 50%; background: var(--ember); vertical-align: middle; }
+#menu { position: relative; }
+#menu .dot { position: absolute; top: 4px; right: 4px; margin: 0; }
+#sheet .diary { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+#sheet .diary li { grid-template-columns: 56px minmax(0, 1fr); align-items: start; }
+#sheet .diary li img { width: 56px; height: 56px; }
+#sheet .diary .hidden img { background: none; border: 1px solid var(--line); filter: brightness(0) invert(.34); }
+#sheet > div > .buttons { margin-top: 12px; }
+#sheet .diary li img { background: #3a3140; }
+#sheet .diary .hidden, #sheet .diary .blank { color: var(--muted); }
+#sheet .diary p { margin: 3px 0 0; }
+#sheet .diary .note { display: block; }
+#sheet .diary .answer { color: #9fe07a; }
 #sheet footer { margin-top: 22px; display: grid; gap: 8px; }
 @media (min-width: 560px) { #sheet ul, #sheet .gear { grid-template-columns: 1fr 1fr; } }
 

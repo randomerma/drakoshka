@@ -6,6 +6,7 @@
   const SAVE_KEY = 'dungeon.save';
   const PREF_KEY = 'dungeon.speed';
   const BEST_KEY = 'dungeon.best';
+  const DIARY_KEY = 'dungeon.diary';
   const SAVE_VERSION = 2;
   const SCRIPT = 'https://telegram.org/js/telegram-web-app.js';
   const COLOR = { header: '#17131a', back: '#08070a' };
@@ -37,7 +38,9 @@
     Object.keys(root.Items.SLOTS).every((slot) => hero.gear[slot] === null || itemOk(hero.gear[slot])) &&
     Array.isArray(hero.feats) && hero.feats.every((id) => root.Items.FEATS[id]);
   const choiceOk = (c) => c.options.length > 0 &&
-    (c.kind === 'item' ? c.options.every(itemOk) : c.kind === 'feat' && c.options.every((id) => root.Items.FEATS[id]));
+    (c.kind === 'item' ? c.options.every(itemOk)
+    : c.kind === 'gift' ? c.options.every((id) => root.Reading.GIFTS[id])
+    : c.kind === 'feat' && c.options.every((id) => root.Items.FEATS[id]));
 
   function check(data) {
     const { W, H } = root.MapGen;
@@ -64,6 +67,10 @@
   /* Лучший результат на этом устройстве: число очков. */
   const readBest = () => { const n = Number(quiet(() => root.localStorage.getItem(BEST_KEY), 0)); return Number.isFinite(n) ? n : 0; };
   const writeBest = (value) => quiet(() => root.localStorage.setItem(BEST_KEY, String(value)));
+
+  /* Дневник живёт отдельно от забега: clearSave его не трогает. Битый читается как пустой. */
+  const readDiary = () => root.Diary.parse(quiet(() => root.localStorage.getItem(DIARY_KEY), null));
+  const writeDiary = (diary) => quiet(() => { root.localStorage.setItem(DIARY_KEY, root.Diary.serialize(diary)); return true; }, false);
 
   // ---------- вибрация ----------
 
@@ -113,5 +120,5 @@
     for (const event of ['safeAreaChanged', 'contentSafeAreaChanged', 'fullscreenChanged']) call('onEvent', event, insets);
   }
 
-  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readBest, writeBest, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
+  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readBest, writeBest, readDiary, writeDiary, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
 })(window);

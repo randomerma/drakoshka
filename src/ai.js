@@ -13,9 +13,9 @@
  * plain — простых ударов подряд (у Цепного Палача простых нет: ход вплотную не первый); lag — сколько ходов ждёт удобного мига; поля на Cd — перезарядки. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./rules.js'));
-  } else root.AI = factory(root.Content, root.MapGen, root.Rules);
-})(typeof self !== 'undefined' ? self : this, function (Content, M, R) {
+    module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./rules.js'), require('./bosses.js'), require('./movers.js'));
+  } else root.AI = factory(root.Content, root.MapGen, root.Rules, root.Bosses, root.Movers);
+})(typeof self !== 'undefined' ? self : this, function (Content, M, R, BossKit, MoverKit) {
   'use strict';
 
   const { W, H, WALL, FLOOR } = M;
@@ -320,9 +320,31 @@
       a.telegraph.cells.some((p) => cell(p) === c))) return false;
     const all = areas(w);
     if (!all.length) return true;
+    const was = [e, hero].map((q) => ({ q, mired: q.mired, snared: q.snared, goo: w.goo[cell(q)] })); // примерка не должна никого высвободить
     w.exchange(e, hero);
     const fair = leaves(w, all);
     w.exchange(e, hero);
+    for (const { q, mired, snared, goo } of was) {
+      if (mired) q.mired = true;
+      if (snared) q.snared = true;
+      w.goo[cell(q)] = goo;
+    }
+    return fair;
+  }
+  /* Честно ли столкнуть героя на to: удар не накроет его там до его хода, и из объявленных областей он ещё успеет уйти. */
+  function fairShove(w, to) {
+    const { hero } = w.s;
+    const c = cell(to);
+    const all = areas(w);
+    if (!w.canShove(to, hero) || w.dropAt(c)) return true;
+    if (w.s.enemies.some((a) => a.telegraph && !w.done.has(a.id) && a.telegraph.in <= 1 && a.telegraph.cells.some((p) => cell(p) === c))) return false;
+    if (!all.length) return true;
+    const was = { x: hero.x, y: hero.y, mired: hero.mired };
+    w.who[cell(hero)] = null;
+    Object.assign(hero, { x: to.x, y: to.y, mired: false });
+    const fair = leaves(w, all);
+    Object.assign(hero, was);
+    w.who[cell(hero)] = hero;
     return fair;
   }
   /* Выгодно ли: герой окажется под ударом, в огне, у масла, в толпе или заперт в комнате. */
@@ -350,6 +372,7 @@
 
   /* Оказаться на клетке без ходьбы: прыжок, нора, перенос. */
   function appear(w, e, to, how) {
+    if (how === 'blink' && w.ward(e, !near(w, to, w.s.hero))) return true;
     const from = { x: e.x, y: e.y };
     w.place(e, to);
     w.emit({ kind: 'move', who: e.id, from, to: { x: to.x, y: to.y }, how });
@@ -409,7 +432,7 @@
     return best >= 0 && moveToward(w, e, [best]);
   }
 
-  const LONERS = new Set(['rats', 'shieldbearer', 'shaman', 'brute']); // живые: нежить и слизень не боятся
+  const LONERS = new Set(['rats', 'shieldbearer', 'shaman', 'brute', 'hookman', 'raider']); // живые: нежить и слизень не боятся
   const RESTING = new Set(['sleep', 'patrol', 'return', 'investigate', 'search']);
   /* Клетка ближайшей группы, до которой раненый добежит, не задев героя; -1 — некуда. */
   function helpAt(w, e, left) {
@@ -493,12 +516,15 @@
   // ---------- осведомлённость ----------
 
   function sees(w, e) {
+    if (e.baffled === w.s.turn) return false; // «Тихая тетива»: ещё не понял, откуда стреляли
     const d = dist(e, w.s.hero);
-    const extra = trait(e, 'warden') ? R.TRAITS.warden.sight : 0;
-    if (e.mode !== 'chase' && d > w.noticeRange + extra && !lit(w)) return false; // плащ теней
+    const shift = e.mode === 'chase' ? 0 : w.mind.notice; // «Уверенность» и «Тревога» (reading.js)
+    const extra = (trait(e, 'warden') ? R.TRAITS.warden.sight : 0) + shift;
+    if (shift < 0 && d > Math.max(1, R.AI.sight + extra, Movers.keenSight(e) + shift)) return false;
+    if (e.mode !== 'chase' && d > (w.noticeRange < 0 ? w.noticeRange + extra - shift : Math.max(1, w.noticeRange + extra)) && !lit(w)) return false; // плащ теней
     if (e.type === 'ghost') return d <= R.AI.sight + extra; // стены призраку не мешают
-    if (e.mode === 'sleep' && d > R.AI.sleepSight + extra) return false;
-    if (d > R.AI.sight) return d <= R.AI.sight + extra && w.clear(e, w.s.hero);
+    if (e.mode === 'sleep' && d > Math.max(1, R.AI.sleepSight + extra)) return false;
+    if (d > R.AI.sight) return d <= Math.max(R.AI.sight + extra, Movers.keenSight(e) + shift) && w.clear(e, w.s.hero);
     return w.heroSees(cell(e));
   }
 
@@ -540,7 +566,7 @@
   }
 
   function search(w, e) {
-    if (e.type === 'boss' && e.goal && --e.patience > 0) { // укрылся — выходит на линию за два шага
+    if (R.BOSSES.includes(e.type) && e.goal && --e.patience > 0) { // укрылся — выходит на линию за два шага
       e.goal = { x: w.s.hero.x, y: w.s.hero.y };
       e.hid = true;
       if (seekPosition(w, e)) {
@@ -609,7 +635,7 @@
 
   // ---------- личинки ----------
 
-  const WARDS = new Set(['skeleton_archer', 'shaman', 'rat_mother', 'garrick', 'boss']); // кого прикрывают
+  const WARDS = new Set(['skeleton_archer', 'shaman', 'rat_mother', 'garrick', ...R.BOSSES]); // кого прикрывают
   /* Занять ближайшее узкое место; занятое держит. false — рядом такого нет. */
   function plug(w, e) {
     const here = cell(e);
@@ -736,7 +762,7 @@
       if (e.cd === 0) { // в преграду тоже толкает: удар о неё ранит
         const deadly = w.canShove(behind, hero) && w.dangerAt(cell(behind));
         const swap = !deadly && canSwap(w, e) && swapPays(w, e);
-        if (deadly || swap || trap(w, e, behind) || w.chance(R.SHIELD.pushChance)) {
+        if ((swap || fairShove(w, behind)) && (deadly || swap || trap(w, e, behind) || w.chance(R.SHIELD.pushChance))) {
           e.cd = R.SHIELD.pushCooldown;
           return w.shoveHero(e, behind, swap);
         }
@@ -793,7 +819,7 @@
       dist(a, e) <= S.range && w.clear(e, a));
     if (R.SPECIALS.on && near(w, e, hero) && ready(e, 'swapCd') && !e.pinned) { // герой вплотную — подставляет ему бойца
       const land = terrain(w, e);
-      const guard = nearest(mates.filter((a) => fighting(a) && !SHOOTERS.has(a.type) && a.type !== 'boss' && !a.telegraph && !a.open &&
+      const guard = nearest(mates.filter((a) => fighting(a) && !SHOOTERS.has(a.type) && !R.BOSSES.includes(a.type) && !a.telegraph && !a.open &&
         !a.pinned && dist(a, hero) > 1 && w.tiles[cell(a)] === FLOOR && land(cell(a)) && terrain(w, a)(cell(e))), e);
       if (guard) {
         e.swapCd = S.swapCooldown;
@@ -1209,7 +1235,7 @@
   /* Смена места: без цепей от мечника отскакивает, а на цепях и лучнику простора не даёт — заходит с другого бока. */
   function shift(w, e) {
     const { hero } = w.s;
-    if (hero.kind === 'bow' || !e.free) {
+    if (hero.kind === 'bow' || (e.type === 'boss' && !e.free)) {
       const land = terrain(w, e);
       const f = field([cell(e)], (c) => land(c) && !w.who[c], w);
       const side = around(w, cell(hero)).filter((c) => f[c] > 0 && f[c] <= R.BOSS.bounce && !blast(w, e, c)).sort((a, b) => f[a] - f[b] || a - b);
@@ -1230,6 +1256,13 @@
     e.last = 'swap';
     if (w.swapHero(e) && !w.s.over && e.hp > 0) leap(w, e) || throwBrazier(w, e);
     return true;
+  }
+  /* Связка: сразу после удара объявляет следующий, другой. Уйти от него ход есть, как от любого. */
+  function combo(w, e) {
+    const B = R.BOSS;
+    if (w.s.over || w.moved || e.hp <= 0 || e.open || e.telegraph || e.mode !== 'chase' || !sees(w, e) || !w.chance(e.free ? B.freeCombo : B.combo)) return;
+    const next = near(w, e, w.s.hero) ? [spin, e.free ? leap : chainPull, throwBrazier] : [e.free ? leap : chainPull, throwBrazier];
+    next.some((move) => move(w, e));
   }
   /* Простых ударов у него нет: любой урон объявлен за ход. Ход без приёма — смена места или шаг. */
   function boss(w, e) {
@@ -1322,8 +1355,8 @@
       }
       if (inside(w, cells)) w.areaHit(e, R.BOSS.brazier, R.BOSS.areaDc, 'brazier_throw');
       if (w.s.over) return;
-      for (const p of cells) w.igniteOil(cell(p));
-      w.ignite(cells.map(cell).filter((c) => !w.solid(c)), R.BOSS.brazierFire);
+      for (const p of cells) w.igniteOil(cell(p), e.type);
+      w.ignite(cells.map(cell).filter((c) => !w.solid(c)), R.BOSS.brazierFire, e.type);
     },
     leap(w, e, cells, { at }) {
       const fits = landing(w, e);
@@ -1357,7 +1390,7 @@
       const hit = !!next && dist(next, hero) === 0;
       if (last) {
         w.moveEnemy(e, last, 'dash');
-        if (w.s.over || e.hp <= 0 || dist(e, last) > 0) return; // «Страж» или пригвоздили
+        if (w.s.over || e.hp <= 0 || dist(e, last) > 0) return; // пригвоздили
       }
       if (hit) {
         w.fought = true;
@@ -1401,7 +1434,7 @@
       if (w.s.over || e.hp <= 0) return;
       const to = cells[0];
       if (!near(w, e, hero)) {
-        if (!w.canShove(to) || w.dropAt(cell(to))) return;
+        if (!w.canShove(to) || w.dropAt(cell(to)) || w.firm(e)) return;
         w.emit({ kind: 'pull', who: e.id, target: 'hero', from: { x: hero.x, y: hero.y }, to: { x: to.x, y: to.y } });
         w.throwHero(to, 'pulled');
       }
@@ -1502,20 +1535,38 @@
     return spots.length ? w.pick(spots) : -1;
   }
 
+  // ---------- Пряха и Алхимик — в bosses.js ----------
+
+  const Bosses = BossKit.create({ DIRS8, near, around, dist, cell, point, corner, fan, dirTo, areas, leaves, seals, announce, square, approach, bounce,
+    stepAway, canSwap, swapPays, sheltered, landing, trample, tick, ready, appear, doors, muster, shift, blast, SMASHED, BREAKS });
+  Object.assign(STRIKES, Bosses.STRIKES);
+
+  // ---------- Крючник, Налётчица, «Зоркий» — в movers.js ----------
+
+  const Movers = MoverKit.create({ DIRS8, near, around, dist, cell, point, corner, dirTo, aligned, field, terrain, openSteps, approach, seals, areaAt,
+    announce, escapable, isChoke, trait });
+  Object.assign(STRIKES, Movers.STRIKES);
+  for (const id of Object.keys(Movers.STRIKES)) ROOTED.add(id);
+
   const KINDS = {
+    ...Bosses.KINDS, spiderling: melee, ...Movers.KINDS,
     larva, beetle: melee, rats, slime, skeleton_archer: archer, shieldbearer, shaman, brute, ghost,
     rat_mother: ratMother, garrick, boss, microbe,
   };
 
+  /* Перед обычным ходом вида: true — ход потрачен. Наполняет elites.js. */
+  const HOOKS = {};
+
   // ---------- ход ----------
 
   const PRESSING = new Set(['chain', 'spin', 'brazier_throw', 'knives', 'spit']); // после такого удара ещё и шагает к герою
-  const LUNGERS = new Set(['rats', 'shieldbearer', 'brute', 'rat_mother', 'garrick']);
-  const COVERS = new Set(['rats', 'slime', 'shieldbearer', 'brute']);
+  const LUNGERS = new Set(['rats', 'shieldbearer', 'brute', 'rat_mother', 'garrick', 'hookman']);
+  const COVERS = new Set(['rats', 'slime', 'shieldbearer', 'brute', 'hookman', 'raider']);
   /* Ход преследователя, который видит героя. */
   function fight(w, e) {
     if (e.shoves >= 2 && LUNGERS.has(e.type) && dist(e, w.s.hero) > 1 && lunge(w, e)) return;
     tick(e, 'swapCd');
+    if (Movers.snipe(w, e)) return;
     if (dist(e, w.s.hero) > R.AI.sight) { moveToward(w, e, [cell(w.s.hero)]); return; } // сторож видит дальше, чем виден сам
     if (swapper(w, e)) return;
     const here = cell(e);
@@ -1558,8 +1609,10 @@
       const { attack } = e.telegraph;
       w.resolveTelegraph(e);
       if (PRESSING.has(attack) && !w.s.over && !w.moved && e.hp > 0 && e.mode === 'chase' && dist(e, w.s.hero) > 1) approach(w, e);
+      if (e.type === 'boss') combo(w, e);
       return;
     }
+    if (Movers.resting(e)) return;
     if (e.open) { // промахнулся с размаха — открыт
       e.open = false;
       return;
@@ -1567,6 +1620,7 @@
     if (e.sack && (e.mode === 'flee' || e.mode === 'chase')) return sack(w, e);
     if (e.mode === 'flee') return garrickFlee(w, e);
     if (e.mode === 'deal') return garrickDeal(w, e);
+    if (HOOKS[e.type] && HOOKS[e.type](w, e)) return;
 
     const seen = sees(w, e);
     const hurt = e.hurt;
@@ -1597,5 +1651,6 @@
     calm(w, e);
   }
 
-  return { CHASM, DIRS, DIRS8, STEP, near, around, corner, gap, fan, aligned, turnGap, dist, cell, point, dirTo, smell, reached, field, terrain, isChoke, ambush, takeTurn, ROOTED, STRIKES, escapable, seals, trait, dodgeOf, hop, lit, MITES };
+  const kit = { announce, approach, moveToward, stepAway, bounce, archer, melee, calm, goHome, wander, tick, ready, blast }; // для elites.js
+  return { KINDS, HOOKS, LUNGERS, PRESSING, kit, CHASM, DIRS, DIRS8, STEP, near, around, corner, gap, fan, aligned, turnGap, dist, cell, point, dirTo, smell, reached, field, terrain, isChoke, ambush, takeTurn, ROOTED, STRIKES, escapable, fairShove, seals, trait, dodgeOf, hop, lit, MITES, Bosses, Movers };
 });

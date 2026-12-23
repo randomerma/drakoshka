@@ -1,5 +1,5 @@
 /* Вещи, удача и черты: имена, описания, что на герое сейчас действует, что выпадает. Числа — в rules.js.
- * Чистые функции, вход не меняют; исключение — раздел «Вещи в бою» внизу, его зовёт combat.js. Браузер: глобал Items (после rules, до ai). Node: require('./items.js').
+ * Чистые функции, вход не меняют; исключение — раздел «Вещи в бою» внизу, его зовёт combat.js. Браузер: глобал Items (после rules и feats, до ai). Node: require('./items.js').
  *
  * Вещь: { id, tier: 0..3, plus: 0..3 }; у сработавшего феникса ещё spent: true, у «Двуликого» в защите — on: true.
  * ITEMS[id] = { slot, name, kind, drop, use, charges, cursed }   drop: false — стартовая, из добычи не выпадает;
@@ -16,9 +16,9 @@
  * stats(hero)          → сумма действующих вещей (поля перечислены у функции)
  * roll(rng, hero, more), rollMany(rng, hero, count, more) — случайная вещь; rng: { next() → 0..1 } */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./rules.js'));
-  else root.Items = factory(root.Rules);
-})(typeof self !== 'undefined' ? self : this, function (R) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./rules.js'), require('./feats.js'));
+  else root.Items = factory(root.Rules, root.Feats);
+})(typeof self !== 'undefined' ? self : this, function (R, Feats) {
   'use strict';
 
   const SLOTS = { weapon: 'Оружие', offhand: 'Вторая рука', armor: 'Доспех', amulet: 'Амулет', ring: 'Кольцо' };
@@ -101,14 +101,15 @@
     tough: feat('any', 'Крепкий', `+${F.tough.hp} к здоровью за каждый уровень, прошлый и будущий`),
     lucky: feat('any', 'Везучий', `${F.lucky.rerolls} раза за этаж ваш неудачный бросок d20 сам перебрасывается`),
     healer: feat('any', 'Лекарь', 'Зелья всегда лечат по максимуму'),
-    arrowbane: feat('any', 'Гроза стрел', `+${F.arrowbane.ac} к защите от дальних атак`),
+    arrowbane: feat('any', 'Гроза стрел', `+${F.arrowbane.ac} к защите от стрел, бросков, языка мимика и цепи`),
     executioner: feat('any', 'Палач', `+${F.executioner.dmg} к урону по врагам, у которых меньше половины здоровья`),
     cleave: feat('sword', 'Размах', 'Убили вплотную: сразу удар по другому врагу рядом'),
-    sentinel: feat('sword', 'Страж', 'Враг, который сам отходит от вас, получает удар'),
+    sentinel: feat('sword', 'Страж', `Враг рядом сам уходит: удар первым (−${-F.sentinel.dmg} к броску и урону), попали — остался. Раз за ход`),
     shieldbreaker: feat('sword', 'Щитолом', 'Раз за ход попадание пробует оттолкнуть врага'),
     ricochet: feat('bow', 'Рикошет', 'Убили: стрела летит в ближайшего видимого врага'),
-    pointblank: feat('bow', 'В упор', 'Враг рядом не мешает стрелять, и по нему тоже бьёте из лука'),
+    pointblank: feat('bow', 'В упор', `Первый выстрел за ход: враг рядом не мешает; по нему самому тоже, но урон −${-F.pointblank.dmg}`),
     pinning: feat('bow', 'Пригвоздить', `Стрела лишает цель следующего шага, не чаще раза в ${F.pinning.every} хода. Босса не держит`),
+    ...Feats.FEATS,
   };
 
   const power = (it) => it.tier + it.plus;
@@ -295,12 +296,10 @@
   }
   /* Черты на выбор: подходящие герою, которых у него нет. */
   function rollFeats(rng, hero, count, skip = []) {
-    const pool = Object.keys(FEATS).filter((id) => (FEATS[id].kind === 'any' || FEATS[id].kind === hero.kind) &&
-      !hero.feats.includes(id) && !skip.includes(id));
-    const out = [];
-    while (out.length < count && pool.length) out.push(pool.splice(Math.floor(rng.next() * pool.length), 1)[0]);
-    return out;
+    return Feats.roll(FEATS, rng, hero, count, skip);
   }
+
+  const suitsFeat = (hero, id) => Feats.suits(FEATS, hero, id);
 
   // ---------- заряды ----------
 
@@ -326,8 +325,8 @@
   // ---------- Вещи в бою: w — мир из combat.js, его состояние здесь меняется ----------
 
   const UNDEAD = new Set(['skeleton_archer', 'ghost']);
-  const isBoss = (e) => e.type === 'boss' || (e.type === 'microbe' && !e.bit);
-  const isBig = (e) => isBoss(e) || e.type === 'rat_mother' || e.type === 'garrick';
+  const isBoss = (e) => R.BOSSES.includes(e.type) || (e.type === 'microbe' && !e.bit);
+  const isBig = (e) => isBoss(e) || e.type === 'rat_mother' || e.type === 'garrick' || !!R.ELITES.signature[e.type];
   const dist = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)); // как в бою: 8 направлений
   const cellOf = (w, p) => p.y * w.s.map.w + p.x;
   const inWall = (w, e) => w.tiles[cellOf(w, e)] === 0;
@@ -487,8 +486,19 @@
     const e = w.who[c];
     if (!e || e === hero || e.disguised) return 'no_target'; // мимика ничем не выдаём
     if (!e.id) return e.type === 'npc' ? 'npc' : 'dragon';
+    if (e.aloft) return 'aloft'; // Пряха на потолке
     if (inWall(w, e) && (d > 1 || e.type === 'ghost')) return 'no_sight';
     return n.ram && !w.movable(e) ? 'heavy' : null;
+  }
+
+  /* Герой пропал из виду: преследователи ищут его там, где видели. */
+  function slip(w, turns) {
+    const { hero, enemies } = w.s;
+    hero.unseen = Math.max(hero.unseen || 0, turns);
+    for (const e of enemies.filter((q) => q.mode === 'chase' && q.type !== 'mimic')) {
+      Object.assign(e, { mode: 'search', goal: { x: hero.x, y: hero.y }, stuck: 0, hurt: false, patience: R.AI.travelTurns, searchLeft: R.AI.searchTurns });
+      w.emit({ kind: 'lost', who: e.id });
+    }
   }
 
   /* Приёмы. Ответ — чем кончилось действие: true — ход потрачен, 'free' — нет, 'step' — потрачен, но можно шагнуть. */
@@ -512,9 +522,11 @@
       return w.shove(e, n.far, n.ram) ? 'step' : true; // шаг — только если толчок удался
     },
     blackarrow(w, n, it, e) {
-      w.fought = true;
       const p = w.profile(2); // выстрел из лука, даже вплотную
+      const after = Feats.hush(w, e, p);
+      if (!after) w.fought = true;
       if (!w.swing(e, { ...p, cause: it.id, dice: n.arrow, dmg: p.dmg + n.arrowDmg })) setCharge(w.s.hero, 'offhand', charge(w.s.hero, 'offhand').left + 1);
+      if (after) after();
       return true;
     },
     sporeshell(w, n) {
@@ -530,12 +542,7 @@
       return true;
     },
     smokering(w, n) {
-      const { hero, enemies } = w.s;
-      hero.unseen = n.smoke;
-      for (const e of enemies.filter((q) => q.mode === 'chase' && q.type !== 'mimic')) {
-        Object.assign(e, { mode: 'search', goal: { x: hero.x, y: hero.y }, stuck: 0, hurt: false, patience: R.AI.travelTurns, searchLeft: R.AI.searchTurns });
-        w.emit({ kind: 'lost', who: e.id });
-      }
+      slip(w, n.smoke);
       return true;
     },
   };
@@ -554,6 +561,6 @@
   return {
     charge, uses, rage, sharpen, crit, landed, hinder, guard, beforeTurn, afterTurn, newFloor, received, rooted, stumbles, refusal, use,
     ITEMS, TIERS, SLOTS, FEATS, MAX_PLUS, make, startGear, numbers, stats, describe, mimicGift, modes, meltGold, luck,
-    roll, rollMany, rollFeats, fits, mainOf, strOf, dexOf,
+    roll, rollMany, rollFeats, fits, mainOf, strOf, dexOf, suitsFeat, slip, isBoss, isBig,
   };
 });

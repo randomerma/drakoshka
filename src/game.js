@@ -7,10 +7,12 @@
   'use strict';
 
   const { MapGen, Content, Rules, Items, AI, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
+  const { Feats, Reading, Diary } = root;
   const { W, H, WALL, FLOOR, CHASM, idx, inside } = MapGen;
   const { OBJECTS, ENEMIES, MARKERS, TRAITS = {}, INNATE = {} } = Content;
   const TONGUED = !!(AI.STRIKES && AI.STRIKES.tongue); // умеет ли уже мимик бить языком
   const CALLING = !!(Rules.BOSS.call || Rules.BOSS.summon || TONGUED); // зовут ли уже боссы мелочь
+  Object.assign(Dice.PLUS, { feast: 'враг ест', unheard: 'не слышит вас' });
   const $ = (id) => document.getElementById(id);
   const canvas = $('view');
   const stage = $('stage');
@@ -32,7 +34,8 @@
   const HOLD_MS = 450;
   const STEP_MS = 110;
   const PHASE_MS = 1900;  // на столько рассчитан показ бросков стаи, ходьба и эффекты сверх этого
-  const CALLS = new Set(['summon', 'sack']); // зов мелочи: клетки показывают место появления, а не удар
+  const CALLS = new Set(['summon', 'sack', 'cocoons', 'flasks']); // зов мелочи: клетки показывают место появления, а не удар
+  const callOf = (what) => (CALLS.has(what) ? what : 'summon');
   const LATE_MS = 1000;   // после этого остаток вражеской фазы идёт свёрнуто
   const SPEEDS = { normal: ['Обычно', 1], fast: ['Быстро', 0.5], off: ['Без анимации', 0] };
 
@@ -57,6 +60,7 @@
    * на уже разведанной клетке, экран не показывает и в пути не учитывает. */
   let noted = new Map();
   const known = (e) => !e.disguised || noted.get(e.id) === cellOf(e);
+  let diary = Platform.readDiary();
   let tipped = new Set(); // клетки опрокинутых жаровен: в правилах это обычный щебень
   const same = (a, b) => a.x === b.x && a.y === b.y;
   const dist = Combat.dist;
@@ -74,10 +78,12 @@
       ...s, hero: { ...s.hero, gear: { ...s.hero.gear }, feats: s.hero.feats.slice(), charges: { ...s.hero.charges } },
       map: { ...s.map, secret: s.map.secret && { ...s.map.secret }, objects: s.map.objects.map((o) => (o.type === 'rubble' && tipped.has(cellOf(o)) ? { ...o, tipped: true } : { ...o })), dragon: s.map.dragon && { ...s.map.dragon } },
       enemies: s.enemies.map((e) => ({ ...e })), corpses: s.corpses.slice(), fires: s.fires.slice(), infection: s.infection.slice(),
-      swollen: (s.swollen || []).map((b) => ({ ...b })), goo: (s.goo || []).slice(), smoke: (s.smoke || []).slice(), // луж и в старых сохранениях дыма нет
+      swollen: (s.swollen || []).map((b) => ({ ...b })), goo: (s.goo || []).slice(), smoke: (s.smoke || []).slice(), acid: (s.acid || []).slice(), // луж и в старых сохранениях дыма нет
     };
   }
 
+  let marks = { foes: [], clues: [] }; // что подсказывают «Чуткий» и «Следопыт»
+  const clueAt = (c) => marks.clues.find((q) => same(q, c));
   let shut = new Uint8Array(W * H);
   let lightSign = '';
   const scene = {
@@ -88,7 +94,7 @@
       return { ...hero, ...(hero.unseen > 0 && hero.alpha === undefined ? { alpha: 0.5 } : {}), flip: heroLeft, pose: heroPose() };
     },
     get corpses() { return show.corpses; },
-    get beings() { return [...show.enemies.filter(known).map((e) => (e.type === 'larva' && active(e).length ? { ...e, tint: active(e)[0] } : e)), show.map.npc, show.map.dragon].filter(Boolean); },
+    get beings() { return [...show.enemies.filter((e) => known(e) && !e.aloft).map(dressed), show.map.npc, show.map.dragon].filter(Boolean); },
     get explored() { return explored; },
     get visible() { return visible; },
     get target() { return walk && walk.target; },
@@ -98,6 +104,15 @@
     opaque: (x, y) => shut[idx(x, y)] === 1,
     paintGround, paintOver,
   };
+
+  const keen = (e) => (e.traits || []).includes('keen');
+  const lookOf = (e) => (e.type === 'mimic' ? 'mimic_' + e.disguise : keen(e) ? 'keen_archer' : e.type);
+  /* Враг для рисования: окраска личинок, облик «Зоркого»; подвижные враги повёрнуты к герою. */
+  function dressed(e) {
+    if (e.type === 'larva') return active(e).length ? { ...e, tint: active(e)[0] } : e;
+    if (e.type === 'hookman' || e.type === 'raider' || keen(e)) return { ...e, look: lookOf(e), flip: e.x > show.hero.x };
+    return e;
+  }
 
   /* Что делает герой: [действие, доля]. Кадры только читают ход показа и сами ничего не ждут и не перерисовывают. */
   const HURT_MS = 260;
@@ -120,6 +135,7 @@
     visible = Combat.visible(show);
     visible.forEach((v, c) => { if (v) explored[c] = 1; });
     for (const e of show.enemies) if (e.disguised && sees(e)) noted.set(e.id, cellOf(e));
+    marks = Combat.marks(show);
     view.dirty = true;
   }
   /* Свет пересчитывается, только если изменились огни или преграды. */
@@ -234,7 +250,7 @@
   }
   /* Мгновенные перемещения: прыжок по дуге, рывок со следом, нырок под землю, перенос. */
   const SWAP_MS = 200;
-  const LEAPS = { leap: 240, dash: 150, burrow: 200, blink: 200 };
+  const LEAPS = { leap: 240, dash: 150, burrow: 200, blink: 200, drop: 240 };
   const DUST = { burrow: ['#7d6a55', '#4a3a2c', '#a08a6c'], blink: ['#aaa6b0', '#5d5964'], microbe: ['#9bdc4a', '#c25ad0'] };
   async function vault(b, { from, to, how }) {
     const puff = (p) => { if (sees(p)) effect(Fx.burst({ ...p }, how === 'blink' && b.type === 'microbe' ? DUST.microbe : DUST[how], 12, 0.8, 380)); };
@@ -260,9 +276,12 @@
       effect(Fx.burst({ ...to }, ['#8d8581', '#6b6462'], 16, 1.3));
       return shake(7);
     }
+    if (how === 'drop') return land(b);
     if (how === 'dash') {
-      effect(Fx.trail({ ...from }, { ...to }, '#ffe066'));
-      return slide(b, from, to, LEAPS.dash);
+      if (b.type === 'hookman') return slide(b, from, to, 60 + dist(from, to) * 35); // едет на канате
+      const fast = b.type === 'raider'; // подбег, удар и отбег — одно движение
+      effect(Fx.trail({ ...from }, { ...to }, fast ? '#ff8a70' : '#ffe066'));
+      return slide(b, from, to, fast ? 110 : LEAPS.dash);
     }
     /* Исчез на старом месте, появился на новом. */
     let there = false;
@@ -276,6 +295,20 @@
     });
     delete b.alpha;
     delete b.grow;
+  }
+  /* Пряха падает с потолка на свою клетку. */
+  async function land(b) {
+    const { landing = [] } = b;
+    delete b.landing;
+    await tween(LEAPS.drop, (t) => { b.lift = 3 * (1 - t * t); b.alpha = Math.min(1, 0.3 + t); });
+    delete b.lift;
+    delete b.alpha;
+    if (!sees(b)) return;
+    const at = { x: b.x, y: b.y };
+    if (landing.some(sees)) effect(Fx.flash(landing.filter(sees), '#d8b4f8', 260));
+    effect(Fx.ring(at, 1.7, '#e9dfd2', 380));
+    effect(Fx.burst(at, ['#8d8581', '#6b6462', '#f0ecff'], 16, 1.3));
+    shake(7);
   }
   function flash(b, color) {
     b.flash = color;
@@ -299,7 +332,9 @@
   };
   const typeName = (type) => (ENEMIES[type] || MARKERS[type] || OBJECTS[type]).name;
   const SOURCES = { acid: 'едкий взрыв', fire: 'огонь', spikes: 'шипы', fall: 'падение', infection: 'зараза', lightning: 'молния', chain: 'цепь', dragon_fire: 'огонь дракошки',
-    barrel: 'бочка', column: 'колонна', collide: 'столкновение', spin: 'круговой удар', leap: 'прыжок', charge: 'таран', knives: 'ножи', spit: 'плевок', brazier_throw: 'жаровня', brazier: 'жаровня', thorns: 'шипы щита', reflect: 'отражённая стрела', cold: 'холод', wound: 'рана', bloodpact: 'кровавый договор', tongue: 'язык', book: 'книга', books: 'книга', throwshield: 'летучий щит', blackarrow: 'чёрная стрела', splitbow: 'вторая цель', dagger: 'кинжал' };
+    barrel: 'бочка', column: 'колонна', collide: 'столкновение', spin: 'круговой удар', leap: 'прыжок', charge: 'таран', knives: 'ножи', spit: 'плевок', brazier_throw: 'жаровня', brazier: 'жаровня', thorns: 'шипы щита', reflect: 'отражённая стрела', cold: 'холод', wound: 'рана', bloodpact: 'кровавый договор', tongue: 'язык', book: 'книга', books: 'книга', throwshield: 'летучий щит', blackarrow: 'чёрная стрела', splitbow: 'вторая цель', dagger: 'кинжал',
+    snare: 'капкан', echo_strike: 'ответный удар', echo_push: 'ответный толчок', echo_shot: 'ответный выстрел', bone_throw: 'кость', torch: 'горящее масло', widow_fangs: 'клинки', anselm: 'Ансельм',
+    web: 'паутина', sting: 'жало', drop: 'прыжок с потолка', vial: 'склянка', flask_acid: 'кислота', flask_fire: 'огонь', flask_smoke: 'едкий дым', acid_pool: 'едкая лужа', brew: 'зелье' };
   const nameOf = (id) => {
     if (id === 'hero') return 'Вы';
     if (id === 'dragon') return 'Дракошка';
@@ -310,6 +345,7 @@
   const colors = {
     rats: ['#7d6a5e', '#b3261e'], skeleton_archer: ['#e6dfc8', '#a99a82'], slime: ['#7ac74a', '#4e8f30'], ghost: ['#dff2ff', '#93bfdc'],
     microbe: ['#c25ad0', '#9bdc4a'], larva: ['#e8dcbc', '#b8a67e'], cocoon: ['#d8ccb0', '#8a7f66'], beetle: ['#2c3444', '#4a566c', '#b3402e'],
+    mute_guard: ['#a9a594', '#6f6c60', '#d5d2c4'], spinner: ['#7a6570', '#b3261e', '#e0cdc4'], spiderling: ['#d8d0b8', '#b3261e'],
   };
   const gore = (type) => colors[type] || ['#b3261e', '#7a1512', '#d8ccb0'];
 
@@ -317,6 +353,7 @@
   let brisk = false;      // стая ходит: проверки героя показываем сразу итогом
   let swarm = false;      // вражеских бросков больше двух — показываем пачкой
   let fumbled = null;     // чей провал только что назван: событие stagger следом не повторяем
+  let poisoned = false;   // последний урон герою — жало: рана от него ядовитая
   let popped = -1;        // клетка только что погибшей едкой: там новое тельце, даже если одно уже лежит
   let thrown = false;     // замах — бросок щита: летит щит, а не стрела
   async function finishSwing(hit) {
@@ -335,6 +372,7 @@
         return fly(time);
       }
       if (a.what === 'book') effect(Fx.lob(a.from, to, ['#8c4a3a', '#e8dcbc'], { life: ms(time * 1.4), size: 0.36, high: 0.25 }));
+      else if (a.what === 'vial') effect(Fx.lob(a.from, to, ['#7fe04a', '#dff2ff'], { life: ms(time * 1.4), size: 0.32, high: 0.35 }));
       else effect(Fx.arrow(a.from, to, ms(time)));
       return fly(time);
     }
@@ -344,7 +382,81 @@
     if (hit) { flying.push(move); await pause(70); } else await move;
   }
 
+  /* Подпись кубика: чем читают и какие черты в ударе. */
+  const captioned = (ev) => (ev.check === 'read' ? { ...ev, purpose: Reading.STATS[ev.stat].toLowerCase() }
+    : ev.feats ? { ...ev, target: ev.target + ' (' + featNames(ev.feats) + ')' } : ev);
+  const featNames = (list) => list.map((id) => Items.FEATS[id].name.toLowerCase()).join(', ');
+  const effectOf = (e) => { const d = Reading.describeEffect(e); return { ...d, text: d.text[0].toLowerCase() + d.text.slice(1) }; };
+  /* Чем обернулась единица: по событию сразу после чтения. */
+  const mishapOf = (next) => (!next ? '' : next.cause === 'oath' ? 'oath' : next.cause === 'dream' ? 'dream' : next.kind === 'fire' || (next.kind === 'roll' && next.purpose === 'damage') ? 'fire' : '');
+
   const SHOW = {
+    /* Черта сработала. */
+    async feat_used(ev) {
+      const { hero } = show;
+      const b = being(ev.who);
+      if (ev.on !== undefined) {
+        hero.heavy = ev.on;
+        const state = Texts.STANCE[ev.on ? 'on' : 'off'];
+        const { name } = Items.FEATS[ev.feat];
+        say(hero, name, ev.on ? '#ffd27a' : '#c9bfc4', 0.36);
+        const { hit, dmg } = Rules.FEATS[ev.feat];
+        hint(name + ': ' + state + (ev.on ? ', попадание −' + Math.abs(hit) + ', урон +' + dmg : ''));
+        return log(name + ': ' + state);
+      }
+      const [word, text, foe] = Texts.FEAT_USED[ev.feat] || [];
+      if (!text || (foe && !noticed(ev.who))) return;
+      if (ev.feat === 'spellbreaker' && b) { b.telegraph = null; effect(Fx.burst({ x: b.x, y: b.y }, ['#ffd27a', '#c2a0ff'], 14, 1)); }
+      if (ev.feat === 'vanish') { hero.unseen = ev.turns; tags(); effect(Fx.burst({ x: hero.x, y: hero.y }, ['#aaa6b0', '#5d5964'], 18, 1.1)); }
+      if (word) say(foe ? { x: b.x, y: b.y + 1.3 } : hero, word, '#ffd27a', 0.38);
+      log(text + (ev.left === undefined ? '' : ', осталось ' + ev.left), 'good');
+      if (ev.feat === 'piercer' && !ev.hit) {
+        effect(Fx.arrow(ev.from, ev.to, ms(160)));
+        if (noticed(ev.who)) say(b, 'мимо', '#c9bfc4', 0.36);
+        return pause(160);
+      }
+      await pause(90);
+    },
+    /* Чтение: сами записки показывает карточка после хода. */
+    note_found(ev) {
+      const o = show.map.objects.find((q) => same(q, ev) && q.type === 'bookshelf');
+      if (o) o.note = ev.id;
+      say(ev, 'книга!', '#ffe49a', 0.4);
+      log('Между полок нашлась книга', 'good');
+    },
+    read(ev, next) {
+      const [o] = Reading.readable(show.map.objects).filter((q) => same(q, ev));
+      if (o) delete o.note;
+      const good = /crit|success/.test(ev.outcome);
+      log(Reading.BY_ID[ev.id].title + '. ' + Reading.OUTCOMES[ev.outcome], good ? 'good' : 'bad');
+      const trouble = ev.outcome === 'botch' && mishapOf(next);
+      if (trouble) log(Reading.MISHAPS[trouble], 'bad');
+      if (!good) Platform.buzz('hurt'); else Platform.buzz('good');
+    },
+    effect(ev) {
+      show.reading = run.reading;
+      const { name, good, text } = effectOf(ev);
+      say(show.hero, name, good ? '#9fe07a' : '#ff9c88', 0.38);
+      log(name + ': ' + text, good ? 'good' : 'bad');
+      tags();
+    },
+    effect_end(ev) { log(Reading.EFFECTS[ev.id].name + ': действие прошло'); },
+    gift(ev) {
+      effect(Fx.ring(show.hero, 1.6, '#ffd27a', 800));
+      log('Озарение: ' + Reading.GIFTS[ev.id].name.toLowerCase(), 'good');
+      Platform.buzz('good');
+      if (!ev.plan) { Object.assign(show.hero, { hp: ev.hp, maxHp: ev.maxHp }); return health(); }
+      const { cells, chests, lever, stairs } = ev.plan;
+      const open = new Set(cells.map(cellOf));
+      for (const c of open) explored[c] = 1;
+      for (const e of run.enemies) if (e.disguised && open.has(cellOf(e))) noted.set(e.id, cellOf(e)); // пропуск на плане выдал бы мимика
+      view.setState(scene);
+      relight(true);
+      view.updateLights();
+      effect(Fx.flash([...chests, lever, stairs].filter(Boolean), '#ffd27a', 2400), true);
+      hint('План этажа открыт: перетащите карту, чтобы осмотреть', 3500);
+      save(); // забег сохранён до показа, без открытой карты
+    },
     /* Критический провал: единица на кубике. */
     async fumble(ev) {
       const b = being(ev.who);
@@ -397,9 +509,9 @@
       if (own) {
         dice.setSpeed(speed === 'off' || brisk ? 'off' : hurry || ev.purpose !== 'attack' ? 'fast' : speed);
         $('pack').classList.remove('on');
-        await dice.play(ev);
+        await dice.play(captioned(ev));
         if (brisk) await pause(260);
-      } else if ((swarm && ev.purpose !== 'dodge') || ev.check === 'contest') { // итог состязания виден и на кубике героя
+      } else if (((swarm || darting(ev)) && ev.purpose !== 'dodge') || ev.check === 'contest') { // итог состязания виден и на кубике героя
         packRow(ev);
         await pause(ev.purpose === 'attack' ? 200 : 80);
       } else {
@@ -421,6 +533,18 @@
       if (ev.check === 'escape' && ev.outcome === 'success') log('Вы вырвались', 'good');
     },
 
+    /* «Зоркий» выстрелил из темноты: его клетка открыта до конца следующего хода героя. */
+    async glimpse(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      const now = run.enemies.find((e) => e.id === ev.who);
+      b.shown = now && now.shown !== undefined ? now.shown : run.turn + 1;
+      look();
+      effect(Fx.blast([{ x: ev.x, y: ev.y }], '#ffe14a', 700));
+      effect(Fx.ring({ x: ev.x, y: ev.y }, 1.6, '#ffe14a', 600));
+      log(nameOf(ev.who) + ': выдал себя выстрелом, стреляйте в ответ', 'good');
+      await pause(140);
+    },
     async attack(ev, next) {
       if (swing) await finishSwing(false);
       swing = ev;
@@ -437,6 +561,7 @@
       if (ev.target === 'hero') {
         flash(b, '#ff3a28');
         heroHurt = performance.now();
+        poisoned = ev.cause === 'sting';
         say(b, '−' + ev.amount, '#ff5a46', 0.55);
         shake(Math.min(9, 3 + ev.amount * 0.5));
         $('hurt').classList.add('on');
@@ -553,7 +678,7 @@
       const body = show.swollen.find((b) => same(b, ev));
       show.swollen = show.swollen.filter((b) => b !== body);
       const cells = body ? body.cells.filter(sees) : [];
-      if (cells.length) effect(Fx.flash(cells, '#d8f53a', 420));
+      if (cells.length) effect(Fx.blast(cells, '#d8f53a', 420));
       if (!sees(ev)) return;
       effect(Fx.ring({ x: ev.x, y: ev.y }, 1.6, '#b4f060', 380));
       effect(Fx.burst({ x: ev.x, y: ev.y }, ['#b4f060', '#7fc23a', '#e8dcbc'], 16, 1.3));
@@ -635,11 +760,12 @@
     corpse(ev) { show.corpses = [...show.corpses, { id: ev.id, x: ev.x, y: ev.y, type: ev.type }]; },
     corpse_gone(ev) {
       show.corpses = show.corpses.filter((k) => k.id !== ev.id);
-      if (sees(ev)) effect(Fx.burst(ev, ev.cause === 'burned' ? ['#ffb53d', '#e0561c'] : ['#c9b79c', '#5a1418'], 10, 0.6));
+      for (const e of show.enemies) if (e.dish === ev.id) e.dish = 0;
+      if (sees(ev)) effect(Fx.burst(ev, ev.cause === 'burned' ? ['#ffb53d', '#e0561c'] : ev.cause === 'raised' ? ['#ffc860', '#fff0a8'] : ['#c9b79c', '#5a1418'], 10, 0.6));
     },
     eat(ev) { if (noticed(ev.who)) { say(ev, 'хрум', '#d8b0a0', 0.32); effect(Fx.burst(ev, ['#b3261e', '#d8ccb0'], 5, 0.4, 350)); } },
 
-    notice(ev) { if (noticed(ev.who)) { say(being(ev.who), '!', '#ff5a3c', 0.8); log(nameOf(ev.who) + ': вас заметили', 'bad'); } },
+    notice(ev) { if (noticed(ev.who)) { say(being(ev.who), '!', '#ff5a3c', 0.8); log(nameOf(ev.who) + (being(ev.who).type === 'blind_widow' ? ': слышит вас' : ': вас заметили'), 'bad'); } },
     lost(ev) { if (noticed(ev.who)) say(being(ev.who), '?', '#ffd27a', 0.6); },
     hear(ev) { if (noticed(ev.who)) say(being(ev.who), '?', '#ffd27a', 0.6); },
     noise(ev) { effect(Fx.ring(ev, Math.min(4, ev.radius * 0.45), '#e9dfd2', ev.radius > 6 ? 900 : 600)); },
@@ -649,6 +775,13 @@
       else {
         const b = being(ev.who);
         if (b) b.telegraph = { attack: ev.attack, cells: ev.cells, in: ev.in, from: ev.from };
+      }
+      if (ev.attack === 'aim' && !noticed(ev.who)) {
+        const { sign, answer } = Texts.MOVES.aim;
+        log('В темноте загорелись глаза: кто-то ' + sign, 'bad');
+        hint('Кто-то ' + sign + '. ' + answer, 3500);
+        Platform.buzz('hit');
+        return pause(260);
       }
       if (!ev.cells.some(sees)) return;
       const inside = ev.cells.some((c) => same(c, show.hero)) && ev.who !== 'dragon' && !CALLS.has(ev.attack);
@@ -661,10 +794,12 @@
       const b = being(ev.who);
       if (!b) return;
       b.summon = { what: ev.what, at: ev.cells };
-      const sack = ev.what === 'sack';
+      const call = callOf(ev.what);
+      const sack = call === 'sack';
       if (noticed(ev.who)) {
-        log(nameOf(ev.who) + ': ' + moveOf(sack ? 'sack' : 'summon').sign, 'bad');
-        if (!sack) { effect(Fx.ring({ x: b.x, y: b.y }, 2.4, '#c9c4c9', 600)); say(b, 'звон цепей', '#e6dcd6', 0.42); }
+        log(nameOf(ev.who) + ': ' + moveOf(call).sign, 'bad');
+        if (call === 'flasks') effect(Fx.burst({ x: b.x, y: b.y }, ['#7fe04a', '#dff2ff'], 16, 1));
+        if (call === 'summon') { effect(Fx.ring({ x: b.x, y: b.y }, 2.4, '#c9c4c9', 600)); say(b, 'звон цепей', '#e6dcd6', 0.42); }
       }
       const seen = ev.cells.filter(sees);
       if (!sack || !seen.length) return pause(160);
@@ -685,6 +820,11 @@
       const mark = being(ev.who) && being(ev.who).telegraph;
       if (ev.who === 'dragon') show.dragonFire = null;
       else { const b = being(ev.who); if (b) b.telegraph = null; }
+      if (ev.attack === 'aim') { // дальше glimpse и сам выстрел; без них он сорван
+        if (next && next.who === ev.who && (next.kind === 'glimpse' || next.kind === 'attack')) return;
+        log('Глаза погасли: выстрел сорван', 'good');
+        return pause(60);
+      }
       const cells = ev.cells.filter(sees);
       if (!cells.length) return;
       const by = being(ev.who);
@@ -696,6 +836,13 @@
         if (by) effect(Fx.chain(by, ev.cells[ev.cells.length - 1]));
       } else if (ev.attack === 'tongue') {
         if (by) effect(Fx.tongue({ ...from }, ev.cells.reduce((a, c) => (dist(c, from) > dist(a, from) ? c : a))));
+      } else if (ev.attack === 'hook') {
+        const caught = ev.cells.some((c) => same(c, show.hero));
+        const flight = next && next.kind === 'move' && next.who === ev.who ? 60 + dist(next.from, next.to) * 35 : 0;
+        if (by) effect(Fx.hook(by, caught ? { x: show.hero.x, y: show.hero.y } : (flight && next.to) || ev.cells[ev.cells.length - 1], ms(150 + flight + 60)));
+        if (caught) log('Крюк зацепил вас', 'bad');
+        else { log('Крюк пролетел мимо', 'good'); say(show.hero, 'мимо', '#c9bfc4', 0.36); }
+        return pause(150);
       } else if (ev.attack === 'spin') {
         const wide = Math.max(1, ...ev.cells.map((c) => (from ? Math.max(Math.abs(c.x - from.x), Math.abs(c.y - from.y)) : 1)));
         if (from) for (let r = 1; r <= wide; r++) effect(Fx.whirl(from, r));
@@ -709,6 +856,25 @@
         return pause(90);
       } else if (ev.attack === 'knives') {
         if (from) effect(Fx.knives(from, cells, ms(170)));
+      } else if (ev.attack === 'keg_roll' || ev.attack === 'drop' || ev.attack === 'snares') { // дальше покажут качение, падение и сами капканы
+        if (by && ev.attack === 'drop') by.landing = ev.cells;
+        if (by && ev.attack === 'keg_roll' && noticed(ev.who)) flying.push(lunge(by, ev.cells[0]));
+        if (from && ev.attack === 'snares') for (const c of cells) effect(Fx.lob(from, c, ['#b9b2a8', '#6f6a62'], { life: ms(170), size: 0.34 }));
+        return pause(ev.attack === 'drop' ? 0 : 120);
+      } else if (/^(echo_|widow_fangs|sting|bone_throw)/.test(ev.attack)) {
+        const color = { widow_fangs: '#ff9cc4', sting: '#ff8a80', bone_throw: '#f4ecc8' }[ev.attack] || '#dcebd8';
+        effect(Fx.flash(cells, color, 260));
+        if (from && ev.attack === 'bone_throw') effect(Fx.lob(from, middle, ['#e8dcbc', '#b8a67e'], { life: ms(170), size: 0.4, high: 0.3 }));
+        else if (from && ev.attack === 'echo_shot') effect(Fx.arrow(from, ev.cells[ev.cells.length - 1], ms(170)));
+        else if (from) { cells.forEach((c) => effect(Fx.slash(from, c, color))); if (noticed(ev.who)) flying.push(lunge(by, middle)); }
+        return pause(150);
+      } else if (/^(web$|flask_)/.test(ev.attack)) {
+        const colors = { web: ['#f0ecff', '#a9a4b2'], flask_acid: ['#7fe04a', '#dff2ff'], flask_fire: ['#ff9a3d', '#dff2ff'], flask_smoke: ['#aaa6b0', '#dff2ff'] }[ev.attack];
+        if (from) effect(Fx.lob((mark && mark.from) || from, middle, colors, { life: ms(140), size: 0.42 }));
+        await pause(130);
+        effect(Fx.flash(cells, colors[0]));
+        cells.forEach((c) => effect(Fx.burst(c, colors, 6, 0.7)));
+        return pause(40);
       } else if (ev.attack === 'spit' || ev.attack === 'brazier_throw') {
         const fire = ev.attack === 'brazier_throw';
         if (from) effect(Fx.lob((fire && mark && mark.from) || from, middle, fire ? ['#6b6462', '#ffb53d'] : ['#7fc23a', '#c25ad0'], { life: ms(120), size: 0.42 }));
@@ -736,7 +902,7 @@
       for (const q of show.enemies) if (q.summon && q.summon.what === ev.cause) q.summon = null;
       if (!noticed(ev.who)) return;
       log(Texts.SPAWNS[ev.cause] || (ev.cause === 'split' ? nameOf(ev.who) + ': разделился' : 'Подмога: ' + nameOf(ev.who).toLowerCase()), 'bad');
-      const effectColors = /^(split|story)$/.test(ev.cause) ? gore(ev.type) : ['#8d8581', '#6b6462', '#a08a6c'];
+      const effectColors = ev.cause === 'raised' ? ['#ffc860', '#fff0a8'] : ev.cause === 'cocoons' ? ['#f0ecff', '#a9a4b2'] : ev.cause === 'flasks' ? gore('slime') : /^(split|story)$/.test(ev.cause) ? gore(ev.type) : ['#8d8581', '#6b6462', '#a08a6c'];
       effect(Fx.burst(ev, effectColors, 12, 0.8));
       const grown = tween(ev.cause === 'story' ? 500 : 180, (t) => { e.grow = 0.2 + t * 0.8; if (t === 1) delete e.grow; });
       if (ev.cause === 'story') return grown;
@@ -804,6 +970,16 @@
       if (!b) return;
       b.telegraph = null;
       b.free = true;
+      if (ev.id === 'cocoons_burst' || ev.id === 'potion') {
+        const potion = ev.id === 'potion';
+        const colors = potion ? ['#7fe04a', '#dff2ff', '#b4f060'] : ['#f0ecff', '#a9a4b2', '#b3261e'];
+        say(b, potion ? 'выпил зелье!' : 'в ярости!', potion ? '#b4f060' : '#ff5a3c', 0.5);
+        log(potion ? 'Алхимик выпил зелье: бросает чаще, но слабеет' : 'Пряха в ярости: коконы вот-вот лопнут', 'bad');
+        effect(Fx.ring({ x: b.x, y: b.y }, 2, colors[0], 800));
+        effect(Fx.burst({ x: b.x, y: b.y }, colors, 22, 1.5, 700));
+        shake(6);
+        return pause(350);
+      }
       say(b, 'Цепи порваны!', '#ff5a3c', 0.5);
       log('Босс порвал цепи: быстрее, но броня слабее', 'bad');
       effect(Fx.burst(b, ['#c9c4c9', '#6f6a72'], 22, 1.5, 700));
@@ -816,13 +992,154 @@
       say(show.hero, '−1 зелье', '#ff9c88', 0.36);
     },
     escape(ev) { if (noticed(ev.who)) log('Гаррик сбежал' + (ev.count ? ' с зельем' : ''), 'bad'); drop(ev.who); },
-    offer(ev) { if (noticed(ev.who)) { say(being(ev.who), 'Сдаюсь!', '#ffd27a', 0.42); log('Гаррик сдаётся и предлагает сделку'); } },
+    offer(ev) {
+      if (ev.price !== 'potion') return SHOW.surrender(ev);
+      const b = being(ev.who);
+      if (!b) return;
+      b.mode = 'deal';
+      if (noticed(ev.who)) { say(b, 'дай зелье!', '#ff9cb4', 0.42); log('Ансельм просит зелье. Подойдите, чтобы ответить'); }
+    },
+    surrender(ev) { if (noticed(ev.who)) { say(being(ev.who), 'Сдаюсь!', '#ffd27a', 0.42); log('Гаррик сдаётся и предлагает сделку'); } },
     async deal(ev) {
       if (!ev.accepted) return log('Сделка сорвана', 'bad');
+      if (ev.price === 'potion') { // уход покажет событие leave
+        show.hero.potions--;
+        say(show.hero, '−1 зелье', '#ff9cb4', 0.36);
+        return pause(150);
+      }
       const b = being(ev.who);
       if (b) await tween(250, (t) => { b.alpha = 1 - t; });
       drop(ev.who);
       log('Гаррик откупился и ушёл', 'good');
+    },
+
+    async leave(ev) {
+      const b = being(ev.who);
+      if (b && noticed(ev.who)) {
+        log(nameOf(ev.who) + ' взял зелье и ушёл', 'good');
+        await tween(350, (t) => { b.alpha = 1 - t; });
+      }
+      drop(ev.who);
+    },
+
+    // ----- капканы, Страж, близнецы, Ансельм, Рум -----
+    snare_set(ev) {
+      const { blocks, opaque } = OBJECTS.snare_trap;
+      show.map.objects = [...bare(ev.cells), ...ev.cells.map((c) => ({ type: 'snare_trap', x: c.x, y: c.y, blocks, opaque, by: ev.who }))];
+      const cells = ev.cells.filter(sees);
+      cells.forEach((c) => effect(Fx.burst(c, ['#b9b2a8', '#6f6a62'], 6, 0.5)));
+      if (cells.length) log('Капканы легли на пол', 'bad');
+    },
+    async snare(ev) {
+      const own = ev.who === 'hero';
+      const b = being(ev.who);
+      await settle();
+      show.map.objects = show.map.objects.filter((o) => !(same(o, ev) && o.type === 'snare_trap'));
+      if (b) b.snared = true;
+      if (own) tags();
+      if (!sees(ev)) return;
+      effect(Fx.burst(ev, ['#e8e0d0', '#8d8581'], 12, 0.7));
+      say(ev, 'щёлк!', own ? '#ff9c88' : '#ffe27a', 0.42);
+      log(own ? 'Вы попали в капкан' : nameOf(ev.who) + ': в капкане', own ? 'bad' : 'good');
+      await pause(120);
+    },
+    snare_off(ev) {
+      const out = new Set(ev.cells.map(cellOf));
+      show.map.objects = show.map.objects.filter((o) => !(o.type === 'snare_trap' && out.has(cellOf(o))));
+      const cells = ev.cells.filter(sees);
+      cells.forEach((c) => effect(Fx.burst(c, ['#b9b2a8', '#6f6a62'], 8, 0.6)));
+      if (cells.length) log(cells.length > 1 ? 'Капканы захлопнулись' : 'Капкан сломан', 'good');
+    },
+    echo(ev) {
+      if (!noticed(ev.who)) return;
+      say(being(ev.who), 'замер', '#dcebd8', 0.4);
+      log(nameOf(ev.who) + ': замер вслед за вами');
+    },
+    async vigil(ev) {
+      const b = being(ev.who);
+      if (b) b.vigil = { body: ev.corpse, left: ev.in };
+      if (sees(ev)) effect(Fx.ring({ x: ev.x, y: ev.y }, 1, '#ffc860', 600));
+      log('Ходов до подъёма близнеца: ' + ev.in + '. Сожгите тело', 'bad');
+      await pause(150);
+    },
+    vigil_off(ev) {
+      const b = being(ev.who);
+      if (b) b.vigil = null;
+      log('Тела больше нет: близнец не встанет', 'good');
+    },
+    feast(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      b.dish = ev.corpse;
+      if (!noticed(ev.who)) return;
+      say(b, 'ест', '#8ff08a', 0.42);
+      log(nameOf(ev.who) + ': взялся за труп, бейте', 'good');
+    },
+    async grow(ev) {
+      const b = being(ev.who);
+      if (!b) return;
+      Object.assign(b, { grown: ev.size, maxHp: ev.maxHp, dish: 0 });
+      if (!noticed(ev.who)) return;
+      say({ x: b.x, y: b.y + 1.3 }, 'вырос', '#ffab4a', 0.42); // ниже числа лечения
+      log(nameOf(ev.who) + ': вырос, бьёт больнее', 'bad');
+      effect(Fx.ring({ x: b.x, y: b.y }, 1.2, '#ffab4a'));
+      await pause(150);
+    },
+    async keg(ev) {
+      const { blocks, opaque } = OBJECTS.oil_barrel;
+      const o = { type: 'oil_barrel', x: ev.x, y: ev.y, blocks, opaque };
+      show.map.objects = [...bare([ev]), o];
+      const b = being(ev.who);
+      if (b) b.kegs = ev.left;
+      if (!sees(ev)) return;
+      log('Рум ставит бочку, осталось: ' + ev.left, 'bad');
+      await tween(140, (t) => { o.lift = 0.6 * (1 - t); });
+      delete o.lift;
+    },
+
+    // ----- Пряха и Алхимик -----
+    async climb(ev, next) {
+      const b = being(ev.who);
+      if (!b) return;
+      if (ev.up) {
+        if (noticed(ev.who)) await tween(LEAPS.drop, (t) => { b.lift = t * t * 3; b.alpha = 1 - t * 0.9; });
+        delete b.lift;
+        delete b.alpha;
+        b.aloft = true;
+        return;
+      }
+      b.aloft = false;
+      if (next && next.kind === 'move' && next.how === 'drop') return; // упадёт в другом месте: покажет сам переход
+      if (noticed(ev.who)) await land(b);
+    },
+    web(ev) {
+      const { blocks, opaque } = OBJECTS.web_floor;
+      show.map.objects = [...bare(ev.cells), ...ev.cells.map((c) => ({ type: 'web_floor', x: c.x, y: c.y, blocks, opaque }))];
+      if (ev.cells.some(sees)) log('Пол затянуло паутиной');
+    },
+    web_out(ev) {
+      const out = new Set(ev.cells.map(cellOf));
+      show.map.objects = show.map.objects.filter((o) => !(o.type === 'web_floor' && out.has(cellOf(o))));
+      const cells = ev.cells.filter(sees);
+      if (!cells.length || ev.cause === 'age') return;
+      cells.forEach((c) => effect(Fx.burst(c, ev.cause === 'burned' ? ['#ffb53d', '#e0561c'] : ['#f0ecff', '#a9a4b2'], 8, 0.6)));
+      log(ev.cause === 'burned' ? 'Паутина горит' : 'Паутина порвана');
+    },
+    acid(ev) {
+      const fresh = new Set(ev.cells.map(cellOf));
+      show.acid = [...show.acid.filter((c) => !fresh.has(cellOf(c))), ...ev.cells];
+      if (ev.cells.some(sees)) log('Осталась едкая лужа', 'bad');
+    },
+    acid_out(ev) { const out = new Set(ev.cells.map(cellOf)); show.acid = show.acid.filter((c) => !out.has(cellOf(c))); },
+    async splash(ev) {
+      const cells = ev.cells.filter(sees);
+      if (!cells.length && !sees(ev.from)) return;
+      log('Стеллаж разбит, колбы разлетелись');
+      cells.forEach((c) => effect(Fx.lob({ ...ev.from }, c, ['#7fe04a', '#dff2ff'], { life: ms(170), size: 0.3, high: 0.5 })));
+      await pause(160);
+      effect(Fx.flash(cells, '#7fe04a'));
+      cells.forEach((c) => effect(Fx.burst(c, ['#7fe04a', '#dff2ff', '#b4f060'], 7, 0.7)));
+      shake(4);
     },
 
     loot(ev) {
@@ -900,8 +1217,10 @@
       if (!b) return;
       b.open = true;
       if (!noticed(ev.who)) return;
-      say(b, 'бейте!', '#8ff08a', 0.42);
-      log(nameOf(ev.who) + ': не успевает закрыться, бейте', 'good');
+      const tired = b.type === 'raider';
+      if (tired) b.winded = true;
+      say(b, tired ? 'догоняйте!' : 'бейте!', '#8ff08a', 0.42);
+      log(nameOf(ev.who) + (tired ? ': переводит дух, догоняйте' : ': не успевает закрыться, бейте'), 'good');
     },
     smoke(ev) {
       const known = new Set(show.smoke.map(cellOf));
@@ -936,8 +1255,8 @@
     wound(ev) {
       if (ev.who === 'hero') {
         Object.assign(show.hero, { woundLeft: ev.turns });
-        say(show.hero, 'рана', '#ff8a70', 0.36);
-        log('Рана кровоточит, ходов: ' + ev.turns, 'bad');
+        say(show.hero, poisoned ? 'яд' : 'рана', poisoned ? '#b4f060' : '#ff8a70', 0.36);
+        log((poisoned ? 'Яд жжёт, ходов: ' : 'Рана кровоточит, ходов: ') + ev.turns, 'bad');
         return tags();
       }
       const b = being(ev.who); if (b) b.woundLeft = ev.turns; if (noticed(ev.who)) say(b, 'рана', '#ff8a70', 0.36); },
@@ -1044,12 +1363,14 @@
     },
     break(ev) {
       if (ev.what === 'oil_barrel') show.map.objects = show.map.objects.filter((o) => !(same(o, ev) && o.type === 'oil_barrel'));
-      else alter(ev, ev.what === 'column' ? 'column_broken' : 'rubble');
+      else if (ev.what === 'web_cocoon') show.map.objects = show.map.objects.filter((o) => !(same(o, ev) && o.type === 'web_cocoon'));
+      else alter(ev, ev.what === 'column' ? 'column_broken' : ev.what === 'flask_shelf' ? 'broken_flasks' : 'rubble');
       look();
       relight();
       if (!sees(ev)) return;
-      effect(Fx.burst(ev, ev.what === 'column' ? ['#847c79', '#aaa29d'] : ['#8a5a30', '#6a4322'], 16, 1));
+      effect(Fx.burst(ev, ev.what === 'column' ? ['#847c79', '#aaa29d'] : ev.what === 'web_cocoon' ? ['#f0ecff', '#a9a4b2'] : ['#8a5a30', '#6a4322'], 16, 1));
       if (ev.what === 'column') { shake(6); log('Колонна рухнула с грохотом'); }
+      if (ev.what === 'web_cocoon') log('Кокон лопнул');
       if (ev.what === 'burrow') log('Нора завалена', 'good');
       if (ev.what === 'oil_barrel') log('Бочка разбита');
     },
@@ -1124,10 +1445,11 @@
         const b = being(ev.who);
         if (!b) return;
         b.mired = true;
-        if (noticed(ev.who)) say(b, ev.who === 'hero' ? 'увязли!' : 'вязнет', '#d8b860', 0.4);
+        const { snared } = b;
+        if (noticed(ev.who)) say(b, snared ? 'капкан держит' : ev.who === 'hero' ? 'увязли!' : 'вязнет', '#d8b860', 0.4);
         if (ev.who !== 'hero') return;
         tags();
-        log(Texts.MESSAGES.stuck, 'bad');
+        log(snared ? Texts.MESSAGES.snared : Texts.MESSAGES.stuck, 'bad');
         return pause(120);
       }
       if (/^mimic_/.test(ev.id)) {
@@ -1154,6 +1476,7 @@
       if (ev.id === 'cloud_out') return log(ev.what === 'spores' ? 'Споры осели' : 'Дым рассеялся, вас снова видно');
       if (ev.id === 'resisted') { say(show.hero, 'защита', '#9fe07a', 0.38); return log('Амулет снял весь урон', 'good'); }
       if (ev.id === 'shove_blocked' && ev.what) return log(OBJECTS[ev.what].name + ': дальше не сдвинуть');
+      if (ev.id === 'deal_expired' && being(ev.who) && being(ev.who).type === 'anselm') { being(ev.who).mode = 'chase'; return log(Texts.MESSAGES.plea_expired, 'bad'); }
       if (Texts.MESSAGES[ev.id]) log(Texts.MESSAGES[ev.id], ev.id === 'boss_dead' || ev.id === 'surge' ? 'good' : '');
       if (ev.id === 'chest_empty' || ev.id === 'nothing_found') say(show.hero, 'пусто', '#c9bfc4', 0.36);
       if (ev.id === 'surge') effect(Fx.ring(show.hero, 1.2, '#8fd0ff', 700));
@@ -1174,6 +1497,8 @@
     await tween(180, (t) => { b.grow = 0.6 + t * 0.4; });
     delete b.grow;
   }
+  /* Предметы без мелочи под ногами на этих клетках: её место займёт новое. */
+  const bare = (cells) => show.map.objects.filter((o) => !(OBJECTS[o.type].decor && cells.some((c) => same(c, o))));
   const alter = (p, type) => {
     const o = show.map.objects.find((q) => same(q, p) && OBJECTS[q.type].decor !== true);
     if (o) Object.assign(o, { type, blocks: OBJECTS[type].blocks, opaque: OBJECTS[type].opaque });
@@ -1199,9 +1524,10 @@
   const loose = (e) => LOOSE.has(e.kind) || (e.kind === 'swap' && e.target !== 'hero' && e.success);
   /* В толпе одни бьют, пока другие идут: ждём, только если идёт сам участник события. */
   const apart = (e) => /^(attack|roll|damage|heal|stagger|collide)$/.test(e.kind) && ![e.who, e.whoId, e.target, e.targetId].some((id) => moved.has(being(id)));
+  const darting = (e) => e.side === 'enemy' && !!being(e.whoId) && being(e.whoId).type === 'raider'; // её бросок не останавливает рывок
   const isDice = (e) => e.kind === 'roll' && !e.path; // бочка тоже приходит как roll
   /* Сколько займёт приём врага на экране сверх бросков и ходьбы. */
-  const trickTime = (e) => (typeof e.who !== 'number' ? 0 : e.kind === 'telegraph' ? 160 : e.kind === 'summon' ? 190 : e.kind === 'strike' ? 200 : e.kind === 'move' ? LEAPS[e.how] || 0 : e.kind === 'swap' && e.target === 'hero' ? SWAP_MS : /^(cocoon|hatch)$/.test(e.kind) ? 180 : 0);
+  const trickTime = (e) => (typeof e.who !== 'number' ? 0 : e.kind === 'telegraph' ? 160 : e.kind === 'summon' ? 190 : e.kind === 'climb' ? LEAPS.drop : /^(keg|splash|grow|vigil)$/.test(e.kind) ? 150 : e.kind === 'strike' ? 200 : e.kind === 'move' ? LEAPS[e.how] || 0 : e.kind === 'swap' && e.target === 'hero' ? SWAP_MS : /^(cocoon|hatch)$/.test(e.kind) ? 180 : 0);
   async function play(events, id) {
     const foeRolls = events.filter((e) => isDice(e) && e.side === 'enemy' && e.purpose !== 'dodge' && (noticed(e.whoId) || e.targetId === 'hero'));
     swarm = foeRolls.length > 2;
@@ -1214,7 +1540,7 @@
     fumbled = null;
     brisk = false;
     let foeStart = 0;
-    if (swarm) $('pack').replaceChildren();
+    if (swarm || foeRolls.some(darting)) $('pack').replaceChildren();
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       const foe = typeof ev.who === 'number' || ev.side === 'enemy';
@@ -1246,7 +1572,9 @@
     const result = Combat.act(run, action);
     const { events } = result;
     run = result.state;
+    remember(before, events);
     busy = true;
+    $('read').hidden = true;
     hurry = false;
     quiet = !events.some(isDice);
     closeCard();
@@ -1269,6 +1597,14 @@
     return events;
   }
 
+  /* Дневник пишется сразу, вместе с сохранением забега; точка на «?» появится после показа хода. */
+  function remember(before, events) {
+    const next = Diary.record(diary, { before, after: run, events, was: before && Combat.visible(before), now: Combat.visible(run) });
+    if (next === diary) return;
+    diary = next;
+    Platform.writeDiary(diary);
+  }
+
   function save() {
     if (run.over) return Platform.clearSave();
     const known = show && show.floor === run.floor ? explored.slice() : new Uint8Array(W * H);
@@ -1282,6 +1618,7 @@
   function afterwards(events) {
     const has = (kind) => events.find((e) => e.kind === kind);
     if (run.over) return setTimeout(showEnding, speed === 'off' ? 150 : 700, game);
+    if (has('read')) return noteCard(events);
     if (run.choices.length) return showChoice();
     const story = has('story');
     if (has('item')) return tell('medicine', Texts.STORY.medicine);
@@ -1293,6 +1630,25 @@
       talk();
     }
     listen();
+  }
+  /* Прочитанная записка: текст, исход и что от него осталось. */
+  function noteCard(events) {
+    const i = events.findIndex((e) => e.kind === 'read');
+    const { id, outcome } = events[i];
+    const { title, text, form } = Reading.BY_ID[id];
+    const got = events.find((e) => e.kind === 'effect');
+    const trouble = outcome === 'botch' && mishapOf(events[i + 1]);
+    const about = got && effectOf(got);
+    const line = about ? about.name + ': ' + about.text + ', ходов: ' + about.left : trouble ? Reading.MISHAPS[trouble] : '';
+    const good = /crit|success/.test(outcome);
+    dice.hide();
+    const at = run.map.objects.find((o) => same(o, events[i]));
+    card({
+      sprite: at && at.type === 'bookshelf' ? 'bookshelf' : 'table_note', title, note: Reading.FORMS[form], text,
+      extra: [el('p', { className: 'result' + (good ? ' good' : '') }, el('b', { textContent: Reading.OUTCOMES[outcome] }), line)],
+      choices: run.choices.length ? [['Дальше', () => {}, true]] : [],
+    });
+    afterCard = () => { if (run.choices.length) showChoice(); };
   }
   /* На пятом этаже у трещины слышен плач: один раз за этаж. */
   let heard = 0;
@@ -1317,20 +1673,20 @@
   };
   function passable(x, y) {
     if (!inside(x, y) || !explored[idx(x, y)]) return false;
-    if (door(x, y)) return !foeAt({ x, y });
+    if (door(x, y)) return !foeAt({ x, y }) && !clueAt({ x, y });
     if (show.map.tiles[idx(x, y)] !== FLOOR || show.map.objects.some((o) => o.x === x && o.y === y && o.blocks)) return false;
     return !scene.beings.some((e) => e.x === x && e.y === y && (e.disguised || !e.id || sees(e)));
   }
   function risky(x, y) {
     const here = (p) => p.x === x && p.y === y;
-    return show.map.objects.some((o) => here(o) && OBJECTS[o.type].trap) || show.fires.some(here) || show.infection.some(here) || show.goo.some(here) || show.swollen.some((b) => b.cells.some(here)) ||
+    return show.map.objects.some((o) => here(o) && (OBJECTS[o.type].trap || o.type === 'web_floor')) || show.acid.some(here) || show.fires.some(here) || show.infection.some(here) || show.goo.some(here) || show.swollen.some((b) => b.cells.some(here)) ||
       show.enemies.some((e) => e.telegraph && !CALLS.has(e.telegraph.attack) && e.telegraph.cells.some(here));
   }
 
   const PASSING = new Set(['stuck', 'luck', 'lucky', 'pinned', 'resisted', 'stumble', 'cloud_out']); // сообщения, которые не прерывают ходьбу
   const STOP = new Set(['attack', 'telegraph', 'swell', 'summon', 'item', 'story', 'loot', 'open', 'reveal', 'grab', 'levelup', 'offer_choice', 'floor', 'end', 'fall', 'push', 'invalid', 'message', 'offer', 'steal']);
   const alarmed = (events) => events.some((e) => (e.kind === 'damage' && e.target === 'hero') ||
-    (e.kind === 'notice' && noticed(e.who)) || (STOP.has(e.kind) && e.item !== 'gold' && !PASSING.has(e.id) && (typeof e.who !== 'number' || noticed(e.who) || e.target === 'hero')));
+    (e.kind === 'notice' && noticed(e.who)) || (STOP.has(e.kind) && e.item !== 'gold' && !PASSING.has(e.id) && (typeof e.who !== 'number' || noticed(e.who) || e.target === 'hero' || e.attack === 'aim')));
   const awake = (e) => spotted(e) && e.mode !== 'sleep';
 
   /* Путь по восьми сторонам; при равной длине прямые шаги лучше косых. Срез угла решают правила (AI.corner),
@@ -1400,7 +1756,7 @@
     if (later && !busy) later();
   }
 
-  const BREAKABLE = /^(crate|urn|oil_barrel)$/;
+  const BREAKABLE = /^(crate|urn|oil_barrel|web_cocoon|flask_shelf)$/;
   const secretOf = () => show.map.secret;
   const isLever = (c) => !!secretOf() && same(secretOf().lever, c);
   /* Видимая трещина у закрытого входа. */
@@ -1414,6 +1770,7 @@
   function approach(c) {
     const o = show.map.objects.find((q) => same(q, c) && q.blocks);
     if (o && o.type === 'campfire') return hint(o.used ? Texts.REASONS.campfire_used : 'Костёр: можно отдохнуть');
+    if (o && noteAt(c)) return; // кнопка «Прочитать» уже перед глазами
     if (o && BREAKABLE.test(o.type)) return hint(OBJECTS[o.type].name + '. Нажмите ещё раз, чтобы разбить');
     return touch(c);
   }
@@ -1426,7 +1783,10 @@
     if (npc && same(npc, c)) return talk();
     if (dragon && same(dragon, c)) return hint(MARKERS[dragon.type].name);
     if (isLever(c)) return pullLever(c);
+    if (noteAt(c)) return perform({ type: 'read', x: c.x, y: c.y });
+    if (clueAt(c) && clueAt(c).what === 'mimic') return perform({ type: 'attack', x: c.x, y: c.y });
     if (crackAt(c)) return hint(show.floor === MapGen.MAX_FLOOR ? Texts.CRYING : 'Трещина в стене');
+    if (clueAt(c)) return hint(Texts.CLUES.crack);
     if (tiles[cellOf(c)] === WALL && !door(c.x, c.y)) return null;
     if (objects.some((o) => same(o, c) && BREAKABLE.test(o.type))) return perform({ type: 'attack', x: c.x, y: c.y });
     if (objects.some((o) => same(o, c) && o.type === 'pit')) return askPit(c);
@@ -1460,6 +1820,7 @@
       if (!Combat.canAttack(run, c.x, c.y)) return foeCard(foe);
       return foe.mode === 'deal' ? askDeal(foe) : perform({ type: 'attack', x: c.x, y: c.y });
     }
+    if (clueAt(c) && !crackAt(c)) return hint(Texts.CLUES[clueAt(c).what]);
     if (!explored[cellOf(c)]) return hint('Эта часть этажа ещё не разведана');
     const tile = show.map.tiles[cellOf(c)];
     if (tile === CHASM) return hint('Пропасть. Не пройти, но стрелы пролетают');
@@ -1490,6 +1851,7 @@
     wait: ['#######..', '.#...#...', '..###....', '...#.....', '..#.#....', '.#.#.#...', '#######..'],
     rest: ['....#....', '...##....', '...###.#.', '.#.#####.', '.#######.', '.##.####.', '..#..##..', '#########'],
     descend: ['##.......', '.#.......', '.###.....', '...#.....', '...###...', '.....#...', '.....####'],
+    stance: ['.......##', '......##.', '.#...##..', '.##.##...', '..###....', '..##.....', '.#.##....', '#........'],
     speed: ['#...#....', '##..##...', '###.###..', '#######..', '###.###..', '##..##...', '#...#....'],
   };
   function icon(rows) {
@@ -1511,8 +1873,8 @@
     if (stairs && same(stairs, run.hero)) return 'stairs';
     return run.exitOpen && exit && same(exit, run.hero) ? 'exit' : null;
   }
-  const PUSHED = Combat.DIRS8 ? /^(crate|oil_barrel|brazier|column)$/ : /^(crate|oil_barrel)$/;
-  const pushCells = () => around().filter((p) => foeAt(p) || show.swollen.some((b) => same(b, p)) || show.map.objects.some((o) => same(o, p) && PUSHED.test(o.type)));
+  const PUSHED = Combat.DIRS8 ? /^(crate|oil_barrel|brazier|column|flask_shelf)$/ : /^(crate|oil_barrel)$/;
+  const pushCells = () => around().filter((p) => (foeAt(p) && !foeAt(p).aloft) || show.swollen.some((b) => same(b, p)) || show.map.objects.some((o) => same(o, p) && PUSHED.test(o.type)));
 
   /* Почему нельзя: спрашиваем сами правила пробным ходом, забег при этом не меняется. */
   function refusal(type) {
@@ -1544,6 +1906,7 @@
     if (!run || run.over) return;
     if (busy) { if (walk) walk = null; else rush(); return; }
     walk = null;
+    if (type === 'read') return readNear();
     const bad = refusal(type);
     if (bad) { setAiming(null); return hint(Texts.REASONS[bad] || 'Сейчас нельзя'); }
     if (type === 'push') return setAiming(aiming && aiming.type === 'push' ? null : { type: 'push', cells: pushCells() });
@@ -1614,6 +1977,39 @@
     if (!cells.length) return hint(u.name + ': подходящей цели не видно');
     return setAiming({ type: 'use', slot, name: u.name, cells });
   }
+  /* Записка: на столе лежит сразу, в шкафу её находят обыском. */
+  const noteAt = (c) => Reading.readable(show.map.objects).find((o) => same(o, c));
+  const noteNear = () => Reading.readable(show.map.objects).find((o) => near(o));
+  function readNear() {
+    const o = noteNear();
+    if (!o) return hint(Texts.REASONS.nothing_to_read);
+    setAiming(null);
+    return perform({ type: 'read', x: o.x, y: o.y });
+  }
+  const readButton = el('button', { id: 'read', type: 'button', hidden: true, onclick: (e) => { if (e.detail) readButton.blur(); act('read'); } });
+  $('hint').before(readButton);
+  function offerRead() {
+    const o = run.over || run.choices.length ? null : noteNear();
+    const can = !!o && !Combat.act(run, { type: 'read', x: o.x, y: o.y }).events.some((e) => e.kind === 'invalid');
+    readButton.hidden = !can;
+    if (!can) return;
+    const { label, note } = Reading.prompt(run.hero, run.floor, o.note);
+    readButton.replaceChildren(picture(o.type === 'table' ? 'table_note' : 'bookshelf'), el('span', {}, el('b', { textContent: 'Прочитать' }), el('small', { textContent: label }), el('small', { textContent: note })));
+  }
+  /* Кнопка «Стойка» для «Тяжёлого замаха» и «Меткого глаза». */
+  function stanceButton(few) {
+    const t = Feats.toggle(run.hero);
+    if (!t) return [];
+    const state = Texts.STANCE[t.on ? 'on' : 'off'];
+    const b = el('button', { type: 'button', className: t.on ? 'on' : '', onclick: (e) => { if (e.detail) b.blur(); act('stance'); } },
+      el('span', { className: 'pic' }, icon(ICONS.stance)), el('span', { className: 'name' }, 'Стойка', el('small', { textContent: few ? t.name + ': ' + state : state })));
+    b.dataset.slot = 'stance';
+    b.setAttribute('aria-pressed', String(t.on));
+    b.setAttribute('aria-label', 'Стойка, ' + t.name + ': ' + state);
+    b.setAttribute('aria-disabled', String(!!refusal('stance')));
+    if (document.activeElement && document.activeElement.dataset.slot === 'stance') setTimeout(() => b.isConnected && b.focus({ preventScroll: true }));
+    return [b];
+  }
   const usesRow = el('div', { id: 'uses', hidden: true });
   usesRow.setAttribute('role', 'group');
   usesRow.setAttribute('aria-label', 'Вещи');
@@ -1621,14 +2017,16 @@
   function useButtons() {
     const list = usesOf(run.hero);
     const held = document.activeElement && document.activeElement.dataset.slot;
-    usesRow.hidden = !list.length;
-    usesRow.classList.toggle('many', list.length > 3);
-    usesRow.style.setProperty('--n', list.length);
+    const stance = stanceButton(list.length < 2);
+    const total = list.length + stance.length;
+    usesRow.hidden = !total;
+    usesRow.classList.toggle('many', total > 3);
+    usesRow.style.setProperty('--n', total);
     usesRow.replaceChildren(...list.map((u) => {
       const chosen = !!aiming && aiming.slot === u.slot;
       const toggle = u.use === 'toggle';
       const count = limited(u) ? '×' + u.left : '';
-      const note = chosen ? 'Отмена' : toggle ? modeName(u) : u.active && list.length < 4 ? 'Действует' : '';
+      const note = chosen ? 'Отмена' : toggle ? modeName(u) : u.active && total < 4 ? 'Действует' : '';
       const b = el('button', { type: 'button', onclick: (e) => { if (e.detail) b.blur(); useItem(u.slot); } },
         el('span', { className: 'pic' }, itemPicture(run.hero.gear[u.slot]), ...(count ? [el('b', { textContent: count })] : [])),
         el('span', { className: 'name' }, u.name, ...(note ? [el('small', { textContent: note })] : [])));
@@ -1639,7 +2037,7 @@
       b.setAttribute('aria-disabled', String(!!useRefusal(u)));
       if (held === u.slot) setTimeout(() => b.isConnected && b.focus({ preventScroll: true }));
       return b;
-    }));
+    }), ...stance);
   }
 
   function nextSpeed() {
@@ -1687,9 +2085,12 @@
     if (aiming && aiming.type === 'use') list.push(['Цель для вещи: ' + aiming.name, '']);
     if (show.hero.freeStep) list.push(['Можно сделать шаг', '']);
     if (show.hero.surge) list.push(['Всплеск: ход без ответа', '']);
+    if (Feats.has(show.hero, 'charger') && show.hero.run && show.hero.run.n >= Rules.FEATS.charger.cells) list.push(['Разбег готов', '']);
+    for (const q of (show.reading ? show.reading.effects : []).map(Reading.describeEffect)) list.push([q.name + ': ' + q.left, q.good ? '' : 'bad']);
     if (show.hero.pact) list.push(['Следующее попадание сильнее', '']);
     if (show.hero.unseen > 0) list.push(['Вас не видят, ходов: ' + show.hero.unseen, '']);
     if (show.hero.spores > 0) list.push(['Споры вокруг вас, ходов: ' + show.hero.spores, '']);
+    if (show.hero.snared && !show.hero.mired) list.push(['Вы в капкане: первый шаг уйдёт, чтобы выбраться', 'bad']);
     if (show.hero.mired) list.push(['Вы увязли: следующий шаг выйдет', 'bad']);
     if (show.hero.woundLeft > 0) list.push(['Рана, ходов: ' + show.hero.woundLeft, 'bad']);
     if (show.hero.scared > 0) list.push(['Страх: атаки с помехой, ходов: ' + show.hero.scared, 'bad']);
@@ -1702,6 +2103,8 @@
   const aimOf = (e) => (Combat.aim && !run.over ? Combat.aim(run, e.x, e.y) : null);
   function refresh() {
     hud();
+    mark($('menu'));
+    offerRead();
     const step = !run.over && !!run.hero.freeStep;
     steps = step ? stepCells() : [];
     buttons.wait.text.textContent = step ? 'Остаться' : 'Ждать';
@@ -1827,6 +2230,8 @@
     const [choice] = run.choices;
     const { hero } = run;
     const isItem = choice.kind === 'item';
+    const isGift = choice.kind === 'gift';
+    const table = isGift ? Reading.GIFTS : Items.FEATS;
     const single = choice.options.length === 1;
     let picked = single ? 0 : -1;
     choiceTime = performance.now();
@@ -1839,14 +2244,14 @@
       perform(isItem ? { type: 'choose', index: picked, mode } : { type: 'choose', index: picked });
     };
     const list = choice.options.map((option, i) => {
-      const inside = isItem ? itemRow(option, hero) : [el('b', { textContent: Items.FEATS[option].name }), Items.FEATS[option].text];
+      const inside = isItem ? itemRow(option, hero) : [el('b', { textContent: table[option].name }), table[option].text];
       const b = el('button', { type: 'button', className: isItem ? '' : 'feat', onclick: () => { picked = i; mark(); } }, ...[inside].flat());
       b.setAttribute('role', 'radio');
       return b;
     });
     function mark() {
       list.forEach((b, i) => b.setAttribute('aria-checked', String(i === picked)));
-      if (!isItem) return row.replaceChildren(el('button', { type: 'button', className: 'primary', textContent: 'Взять черту', disabled: picked < 0, onclick: () => decide() }));
+      if (!isItem) return row.replaceChildren(el('button', { type: 'button', className: 'primary', textContent: isGift ? 'Взять' : 'Взять черту', disabled: picked < 0, onclick: () => decide() }));
       const item = choice.options[picked];
       const slot = item && Items.ITEMS[item.id].slot;
       const now = item && hero.gear[slot];
@@ -1862,11 +2267,11 @@
       if (isCursed(now) && !modes.includes('equip')) worn.append(el('p', { className: 'why', textContent: Texts.CURSE.locked }));
     }
     mark();
-    const title = isItem ? FROM[choice.from] || 'Находка' : 'Уровень ' + choice.level;
+    const title = isItem ? FROM[choice.from] || 'Находка' : isGift ? 'Озарение' : 'Уровень ' + choice.level;
     const options = el('div', { className: 'options' }, ...list);
     options.setAttribute('role', 'radiogroup');
     $('choice').replaceChildren(el('div', {}, el('header', {}, el('h2', { textContent: title }),
-      el('p', { textContent: isItem ? (single ? 'Что сделать с вещью?' : 'Одна вещь из трёх') : 'Выберите одну черту' })),
+      el('p', { textContent: isItem ? (single ? 'Что сделать с вещью?' : 'Одна вещь из трёх') : isGift ? 'Выберите один дар' : 'Выберите одну черту' })),
     options, el('footer', {}, ...(isItem ? [worn] : []), row)));
     $('choice').hidden = false;
     $('app').inert = true;
@@ -1874,7 +2279,14 @@
   }
   function closeChoice() { $('choice').hidden = true; $('choice').replaceChildren(); $('app').inert = false; }
 
-  function closeCard() { $('card').hidden = true; asking = false; }
+  let afterCard = null; // что открыть, когда карточку закроют
+  function closeCard() {
+    $('card').hidden = true;
+    asking = false;
+    const next = afterCard;
+    afterCard = null;
+    if (next) next();
+  }
   $('card').addEventListener('click', () => { if (!asking) closeCard(); });
 
   /* Проглоченная мимиком вещь: имя, ступень и что она ему даёт. */
@@ -1891,10 +2303,16 @@
     return p;
   }
   function foeCard(e) {
-    const more = [e.type === 'cocoon' ? 'ходов до жука: ' + e.cd : Texts.MODES[e.mode]];
+    const more = [e.type === 'cocoon' ? 'ходов до жука: ' + e.cd : e.mode === 'deal' && e.type === 'anselm' ? 'просит зелье' : e.aloft ? 'на потолке' : Texts.MODES[e.mode]];
     if (e.mired) more.push('в вязкой луже');
+    if (e.snared) more.push('в капкане');
+    if (e.dish) more.push('ест труп');
+    if (e.grown) more.push('вырос, раз: ' + e.grown);
+    if (e.vigil) more.push('поднимет тело, ходов: ' + e.vigil.left);
+    if (e.kegs !== undefined) more.push('бочек осталось: ' + e.kegs);
+    if (e.free && e.type === 'alchemist') more.push('выпил зелье');
     if (e.buff > 0) more.push('усилен');
-    if (e.open) more.push('открыт для удара');
+    if (e.open) more.push(e.type === 'raider' ? 'открыта для удара, ваших ходов: ' + restOf(e) : 'открыт для удара');
     if (e.bare) more.push('броня сорвана');
     if (e.steadied) more.push('толчок теперь пройдёт');
     if (e.shut) more.push('захлопнулся: стрелы почти не берут');
@@ -1907,13 +2325,13 @@
     if (e.woundLeft > 0) more.push('истекает кровью');
     if (run.hero.mark === e.id) more.push('помечен');
     if (e.staggered) more.push('сбит с толку: следующая атака с помехой');
-    const t = e.telegraph || (e.summon && { attack: e.summon.what === 'sack' ? 'sack' : 'summon', in: 1 });
+    const t = e.telegraph || (e.summon && { attack: callOf(e.summon.what), in: 1 });
     const rows = active(e).map((id) => traitRow(TRAITS[id].name, TRAITS[id], id));
     if (INNATE[e.type]) rows.unshift(traitRow('', INNATE[e.type]));
     if (e.swallowed) { const { name, gives } = loadOf(e); rows.push(traitRow('Проглотил: ' + name, { about: gives, answer: '' })); }
     card({
       warn: t ? moveOf(t.attack).name + (CALLS.has(t.attack) ? ', ходов до появления: ' : ', ходов до удара: ') + t.in + '. ' + moveOf(t.attack).answer : '',
-      sprite: e.type === 'mimic' ? 'mimic_' + e.disguise : e.type, title: titled(e), extra: rows, note: more.filter(Boolean).join(', '),
+      sprite: lookOf(e), title: titled(e), extra: rows, note: more.filter(Boolean).join(', '),
       life: 'Здоровье ' + e.hp + ' из ' + e.maxHp, chance: chanceOf(e), text: (TONGUED && e.type === 'mimic' && Texts.MIMICS[e.disguise]) || Texts.ABOUT[e.type],
     });
   }
@@ -1923,8 +2341,10 @@
     if (!a) return null;
     const why = (codes, words) => (codes || []).map((c) => words[c]).filter(Boolean).join(', ');
     const shot = run.hero.kind === 'bow' && dist(e, run.hero) > 1;
+    const extra = a.feats ? featNames(a.feats) : '';
     const text = a.adv < 0 ? why(a.minus, Dice.MINUS) + ': помеха' : a.adv > 0 ? why(a.plus, Dice.PLUS) + ': преимущество' : shot ? 'выстрел чистый' : '';
-    return text ? [text[0].toUpperCase() + text.slice(1), a.adv < 0] : null;
+    const all = [text, extra].filter(Boolean).join('. С чертой: ');
+    return all ? [all[0].toUpperCase() + all.slice(1), a.adv < 0] : null;
   }
   const moveOf = (attack) => Texts.MOVES[attack] || { name: 'Удар', sign: 'готовит удар', answer: 'Уйдите с отмеченных клеток' };
   function askPit(c) {
@@ -1936,6 +2356,12 @@
     card({ sprite: 'exit', title, text, choices: [['Выйти', () => perform({ type: 'descend' }), true], ['Остаться', () => {}]] });
   }
   function askDeal(e) {
+    if (e.type === 'anselm') {
+      const [name, words] = Texts.STORY[run.hero.potions > 0 ? 'plea' : 'plea_empty'];
+      const hit = () => perform({ type: 'attack', x: e.x, y: e.y });
+      const give = !near(e) ? [['Подойти', () => goTo({ x: e.x, y: e.y }), true]] : run.hero.potions > 0 ? [['Отдать зелье', () => perform({ type: 'move', x: e.x, y: e.y }), true]] : [];
+      return card({ sprite: 'anselm', title: name, text: words, choices: [...give, [near(e) ? 'Ударить' : 'Выстрелить', hit]] });
+    }
     const [title, text] = Texts.STORY.offer;
     if (!near(e)) {
       return card({ sprite: 'garrick', title, text, choices: [['Подойти', () => goTo({ x: e.x, y: e.y }), true], ['Выстрелить', () => perform({ type: 'attack', x: e.x, y: e.y })]] });
@@ -1948,14 +2374,16 @@
   let hold = null; // { cell, start }
   let paintTime = 0;
 
+  /* Сколько ещё ходов героя Налётчица открыта. */
+  const restOf = (e) => (e.type === 'raider' ? (e.winded ? 2 : 1) : 0);
   /* Отмеченные удары, которые видит герой. */
   function threats() {
     const list = show.enemies.filter((e) => e.telegraph).map((e) => {
       const { cells } = e.telegraph;
       const away = cells.length > 1 && dist(e, cells[0]) > dist(e, cells[cells.length - 1]); // стрелки рывка идут от врага
-      return { ...e.telegraph, area: away ? cells.slice().reverse() : cells };
+      return { ...e.telegraph, by: e, area: away ? cells.slice().reverse() : cells };
     });
-    for (const e of show.enemies) if (e.summon) list.push({ attack: e.summon.what === 'sack' ? 'sack' : 'summon', cells: e.summon.at, area: e.summon.at, in: 1 });
+    for (const e of show.enemies) if (e.summon) list.push({ attack: callOf(e.summon.what), cells: e.summon.at, area: e.summon.at, in: 1 });
     if (show.swollen.length) { // общие клетки нескольких телец отмечаем один раз
       const cells = [...new Map(show.swollen.flatMap((b) => b.cells).map((c) => [cellOf(c), c])).values()];
       list.push({ attack: 'swell', cells, area: cells, in: 1 });
@@ -1966,7 +2394,12 @@
   function paintGround(g, box) {
     for (const c of show.infection) if (explored[cellOf(c)]) Fx.infection(g, box, c, paintTime);
     for (const c of show.goo) if (explored[cellOf(c)]) Fx.goo(g, box, c, paintTime);
-    for (const t of threats()) Fx.telegraph(g, box, t, paintTime);
+    for (const c of show.acid) if (explored[cellOf(c)]) Fx.acid(g, box, c, paintTime);
+    for (const e of show.enemies) if (e.type === 'alchemist' && e.free && spotted(e)) Fx.aura(g, box, e, '127,224,74', paintTime);
+    for (const t of threats()) {
+      Fx.telegraph(g, box, t, paintTime);
+      if (t.attack === 'web' && t.cells.length && spotted(t.by)) Fx.strand(g, box, t.by, t.cells[Math.floor(t.cells.length / 2)]);
+    }
     paintSwollen(g, box, true);
   }
   /* Тельце лежит под ногами: на нём могут стоять. Свободное рисуем поверх темноты, чтобы не терялось. */
@@ -1981,6 +2414,8 @@
     const veil = new Set([...show.enemies.filter(spotted), show.hero].map(cellOf)); // над фигурами дым реже
     for (const c of show.smoke) if (sees(c)) Fx.smoke(g, box, c, paintTime, veil.has(cellOf(c)));
     if (show.hero.unseen > 0) Fx.smoke(g, box, show.hero, paintTime, true);
+    for (const p of marks.foes) if (!sees(p)) Fx.heard(g, box, p, paintTime);
+    for (const p of marks.clues) Fx.clue(g, box, p);
     const marked = new Set();
     /* Знак особенности есть у каждой личинки, а большой круг света — только у ближайшей светящейся. */
     const heads = new Map();
@@ -1994,10 +2429,23 @@
       Fx.countdown(g, box, t, (c) => marked.has(cellOf(c)));
       for (const c of t.cells) marked.add(cellOf(c));
     }
+    for (const e of show.enemies) { // «Зоркий» целится: луч и глаза поверх темноты, самого не видно
+      const t = e.telegraph;
+      if (!t || t.attack !== 'aim' || !t.cells.length) continue;
+      const from = t.from || e;
+      Fx.sight(g, box, from, t.cells, paintTime);
+      if (sees(from)) continue;
+      const edge = Fx.pointerAt(box, from, canvas.width, canvas.height);
+      const at = edge ? { x: (edge.px - box.ox) / box.s - 0.5, y: (edge.py - box.oy) / box.s - 0.5 } : from;
+      const back = edge && Math.hypot(show.hero.x - at.x, show.hero.y - at.y);
+      Fx.eyes(g, box, edge ? { x: at.x + (show.hero.x - at.x) / back * 0.8, y: at.y + (show.hero.y - at.y) / back * 0.8 } : from, paintTime);
+      if (edge) Fx.pointer(g, box, from, canvas.width, canvas.height, '#ffe14a');
+    }
     const using = aiming && aiming.type === 'use' ? aiming : null;
     const aimed = (e) => (using ? using.cells.some((c) => same(c, e)) : targets.has(e.id));
     for (const e of show.enemies) {
       if (!spotted(e) || e.fallen || e.alpha !== undefined || e.lift) continue;
+      if (e.aloft) { Fx.thread(g, box, e, paintTime); continue; }
       const grub = e.type === 'larva';
       if (e.hp < e.maxHp || (e.mode === 'chase' && !grub)) Fx.health(g, box, e);
       if (e.type === 'shieldbearer') Fx.shield(g, box, e);
@@ -2005,15 +2453,21 @@
       if (show.hero.mark === e.id) Fx.mark(g, box, e);
       const hard = !using && targets.get(e.id);
       if (aimed(e) && !busy) { Fx.aim(g, box, e, hard); if (hard) Fx.hinder(g, box, e); }
-      if (e.open) Fx.opening(g, box, e, paintTime);
+      if (e.open || e.dish) Fx.opening(g, box, e, paintTime, e.open ? restOf(e) : 0);
       else if (e.staggered) Fx.stars(g, box, e, paintTime);
       else if (e.type === 'cocoon') Fx.ripening(g, box, e, e.cd, paintTime);
       else if (e.fear > 0) Fx.badge(g, box, e, '!!', '#c2a0ff');
       else if (e.mode === 'sleep') Fx.badge(g, box, e, 'z', '#a9c4e8');
       else if (e.mode === 'search' || e.mode === 'investigate') Fx.badge(g, box, e, '?', '#ffd27a');
+      else if (e.type === 'blind_widow' && e.mode !== 'chase') Fx.badge(g, box, e, '?', '#ffd27a'); // пока не слышит
+      else if (e.mode === 'deal' && e.type === 'anselm') Fx.plea(g, box, e);
       else if (e.mode === 'deal') Fx.badge(g, box, e, '$', '#ffd27a');
       else if (e.buff > 0) Fx.badge(g, box, e, '+', '#ffab4a');
       if ((e.mode === 'chase' && !grub) || aimed(e)) Fx.pointer(g, box, e, canvas.width, canvas.height, aimed(e) ? (hard ? '#ff9a7c' : '#ffd27a') : undefined);
+    }
+    for (const e of show.enemies) {
+      const body = e.vigil && show.corpses.find((k) => k.id === e.vigil.body);
+      if (body && sees(body)) Fx.rising(g, box, body, e.vigil.left, paintTime);
     }
     if (!busy) for (const c of steps) Fx.choice(g, box, c, paintTime);
     if (show.hero.staggered) Fx.stars(g, box, show.hero, paintTime);
@@ -2201,7 +2655,7 @@
   const ARROWS = { ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1], ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0],
     Numpad8: [0, -1], Numpad2: [0, 1], Numpad4: [-1, 0], Numpad6: [1, 0], ...(Combat.DIRS8 ? { Numpad7: [-1, -1], Numpad9: [1, -1], Numpad1: [-1, 1], Numpad3: [1, 1],
       Home: [-1, -1], PageUp: [1, -1], End: [-1, 1], PageDown: [1, 1], KeyY: [-1, -1], KeyU: [1, -1], KeyB: [-1, 1], KeyN: [1, 1] } : {}) };
-  const HOTKEYS = { Space: 'wait', Numpad5: 'wait', KeyE: 'push', Digit1: 'secondWind', Digit2: 'actionSurge', Digit3: 'potion', KeyR: 'rest', Enter: 'descend' };
+  const HOTKEYS = { Space: 'wait', Numpad5: 'wait', KeyE: 'push', Digit1: 'secondWind', Digit2: 'actionSurge', Digit3: 'potion', KeyQ: 'stance', KeyF: 'read', KeyR: 'rest', Enter: 'descend' };
   root.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code === 'Escape') {
@@ -2226,6 +2680,7 @@
     if (type) { if (!e.repeat || type === 'wait') act(type); return; }
     if (asking && e.repeat) return;
     closeCard();
+    if (!$('choice').hidden) return; // за карточкой записки открылся выбор дара
     following = true;
     const c = { x: show.hero.x + move[0], y: show.hero.y + move[1] };
     if (aiming) return aimAt(c);
@@ -2257,6 +2712,7 @@
       });
       list.push(again);
     }
+    list.push(journalButton());
     list.push(bigButton('Управление', openSheet));
     const best = Platform.readBest();
     overlay('title', [
@@ -2276,7 +2732,7 @@
     if (id !== game || !run.over) return;
     const { result, ending, cause, floor } = run.over;
     const note = el('p', { className: 'muted', textContent: 'Этаж ' + floor + ', уровень ' + run.hero.level + ', ходов: ' + run.over.turn });
-    const again = el('div', { className: 'buttons' }, bigButton('Новый забег', showKinds, true));
+    const again = el('div', { className: 'buttons' }, bigButton('Новый забег', showKinds, true), journalButton());
     const score = scoreTable();
     closeCard();
     Platform.buzz(result === 'win' ? 'good' : 'bad');
@@ -2302,6 +2758,7 @@
   function openSheet() {
     const close = el('button', { type: 'button', textContent: 'Закрыть', onclick: closeSheet });
     const body = el('div', {}, el('header', {}, el('h2', { textContent: 'Справка' }), close));
+    body.append(el('div', { className: 'buttons' }, diaryButton()));
     body.append(el('h3', { textContent: 'Управление' }), el('dl', {}, ...Texts.CONTROLS.flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })])));
     body.append(el('h3', { textContent: 'Бой' }), el('p', {
       textContent: 'Каждый ваш ход враги отвечают. Ходить и бить можно в восемь сторон, но угол стены наискось не срезать. Удар: бросок к20 с прибавкой против брони. Единица на кубике: провал, у врагов тоже, чаще всего следующая атака с помехой. Подсвеченные клетки с цифрой: туда придётся удар через столько ходов, уйдите с них. Зелёная стрелка над врагом: он открыт, бейте с преимуществом. Светлая полоса у щитоносца: сторона щита, бейте с другой. Красная стрелка у края: враг за пределами экрана. Жёлтая: до него достаёт выстрел.',
@@ -2331,6 +2788,45 @@
       body.append(el('footer', {}, again));
     }
     openPage('Справка', body, close);
+  }
+  const dot = () => { const d = el('span', { className: 'dot' }); d.setAttribute('role', 'img'); d.setAttribute('aria-label', 'есть новое'); return d; };
+  const mark = (b) => { b.querySelector('.dot')?.remove(); if (Diary.hasNew(diary)) b.append(dot()); };
+  const diaryButton = () => { const b = bigButton('Дневник', () => openDiary()); mark(b); return b; };
+
+  /* На экранах титула и конца забега: точку снимет openDiary. */
+  const journalButton = () => { const b = diaryButton(); b.dataset.diary = '1'; return b; };
+
+  function openDiary(id = 'story') {
+    const all = Diary.sections(diary);
+    const close = el('button', { type: 'button', textContent: 'Закрыть', onclick: closeSheet });
+    const tabs = el('div', { className: 'tabs' }, ...all.map((s) => {
+      const b = el('button', { type: 'button', onclick: () => openDiary(s.id) }, s.title, ...(s.isNew && s.id !== id ? [dot()] : []), el('small', { textContent: s.note.replace(' из ', '/') }));
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(s.id === id));
+      return b;
+    }));
+    tabs.setAttribute('role', 'tablist');
+    const p = (textContent, className = '') => el('p', { textContent, className });
+    const news = (r) => (r.isNew ? [dot()] : []);
+    const noteRow = (r, n) => (r.known
+      ? el('li', { className: 'note' }, el('b', { textContent: (id === 'story' ? n + 1 + '. ' : '') + r.title }), ...news(r), p(r.text))
+      : el('li', { className: 'note blank' }, n + 1 + '. ' + Texts.DIARY.blank));
+    const foeRow = (r) => {
+      const box = el('div', {}, el('b', { textContent: r.name }), ...news(r), el('small', { textContent: r.floors + (r.state === 'hidden' ? '' : `. Побеждено: ${r.beaten}. Погубил вас: ${r.lost}`) }));
+      if (r.line) box.append(p(r.line));
+      if (r.moves) box.append(p(r.moves), p(r.answer, 'answer'));
+      else if (r.state === 'met') box.append(p(Texts.DIARY.locked, 'muted'));
+      return el('li', { className: r.state }, picture(r.sprite), box);
+    };
+    const now = all.find((s) => s.id === id);
+    const isNotes = id === 'story' || id === 'notes';
+    const list = now.rows.length ? el('ul', { className: 'diary' }, ...now.rows.map(isNotes ? noteRow : foeRow)) : p(Texts.DIARY.empty, 'muted');
+    openPage('Дневник', el('div', {}, el('header', {}, el('h2', { textContent: 'Дневник' }), close), tabs, list), close);
+    diary = Diary.seen(diary, id);
+    Platform.writeDiary(diary);
+    mark($('menu'));
+    const old = $('overlay').querySelector('[data-diary]');
+    if (old) mark(old);
   }
   function openPage(name, body, close) {
     $('sheet').setAttribute('aria-label', name);
@@ -2382,6 +2878,7 @@
     game++;
     for (const t of [...tweens]) t.end();
     run = state;
+    remember(null, []);
     talked = saidOn;
     busy = false;
     walk = queued = swing = hold = heroAct = null;
@@ -2397,6 +2894,7 @@
     $('fade').classList.remove('on');
     $('pack').classList.remove('on');
     $('hint').classList.remove('on');
+    afterCard = null;
     closeCard();
     closeChoice();
     $('heroButton').replaceChildren(heroPicture(run.hero));
@@ -2407,7 +2905,7 @@
     if (run.choices.length) showChoice();
   }
   function begin(seed, kind = 'sword') {
-    enter(Combat.createRun(seed || String(Math.floor(100000 + Math.random() * 900000)), { kind }), new Uint8Array(W * H), []);
+    enter(Combat.createRun(seed || String(Math.floor(100000 + Math.random() * 900000)), { kind, known: Diary.known(diary) }), new Uint8Array(W * H), []);
     save();
     log('Вы спускаетесь в подземелье');
     if (kind === 'bow' && Combat.aim) log('Дальше 3 клеток выстрел с помехой: подходите ближе');
