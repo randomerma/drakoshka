@@ -2773,13 +2773,24 @@
   const marks = (state) => Feats.marks(state, visible(state));
 
   /* Сохранённый забег: числа вещей с тех пор могли измениться, поэтому защита и здоровье считаются заново. */
-  function adopt(state) {
+  function adopt(saved) {
+    const state = dropFeats(saved);
     const { hero } = state;
     const g = Items.stats(hero);
     const perLevel = R.HERO.hpPerLevel + R.HERO.con;
     const maxHp = R.HERO.baseHp + R.HERO.con + (hero.level - 1) * perLevel + (has(hero, 'tough') ? hero.level * R.FEATS.tough.hp : 0) + g.hp + (hero.vigor || 0);
     const hp = Math.min(maxHp, hero.hp + Math.max(0, maxHp - hero.maxHp));
     return { ...state, choices: owedFeats(state), hero: { ...hero, ac: g.ac, maxHp, hp } };
+  }
+  /* Выключенную черту забираем: взятую заменит новый выбор (owedFeats), предложенную — другая из того же набора. */
+  function dropFeats(state) {
+    const off = (id) => !!R.FEATS[id] && R.FEATS[id].on === false;
+    const { hero, choices } = state;
+    if (!hero.feats.some(off) && !choices.some((c) => c.kind === 'feat' && c.options.some(off))) return state;
+    const next = { ...hero, feats: hero.feats.filter((id) => !off(id)) };
+    return { ...state, hero: next, choices: choices.map((c) => (c.kind !== 'feat' || !c.options.some(off) ? c : {
+      ...c, options: Items.rollFeats(M.createRng(state.seed + '|feat|' + c.level), next, 3),
+    })) };
   }
   /* Уровни черт сдвинулись: если герой уже прошёл уровень, а черты за него не получал, выбор встаёт в очередь. */
   function owedFeats(state) {

@@ -351,7 +351,7 @@
     hamstring: {},
     deadeye: { hit: -4, dmg: 7 },
     skulker: { dmg: 9 },
-    piercer: { on: true, dice: 2 }, // под вопросом: сравнить с ricochet (tools/feat-balance.js)
+    piercer: { on: false, dice: 2 }, // убрана по слову владельца: почти повторяла ricochet
     rebound: { every: 4 },
   };
 
