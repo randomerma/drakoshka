@@ -18,6 +18,7 @@
     nothing_to_read: 'Читать здесь нечего', watched: 'Рядом враги, не до чтения',
     not_adjacent: 'Дотянуться можно только до соседней клетки',
     corner: 'Мешает угол: наискось не достать', step_only: 'Сначала сделайте шаг или останьтесь на месте',
+    sweep_only: 'Размах: ударьте отмеченного врага или закончите', sweep_step: 'Шаг в этом ходу уже сделан',
     lever_used: 'Рычаг уже опущен', searched: 'Здесь уже искали', choice: 'Сначала сделайте выбор',
     out_of_range: 'Слишком далеко', no_sight: 'Цель не видна', no_target: 'Там никого нет', bad_choice: 'Так выбрать нельзя',
     enemy: 'Здесь враг', npc: 'Встречный вам не враг', dragon: 'Дракошку трогать нельзя',
@@ -69,6 +70,7 @@
     hamstring: ['подрезан', 'Подрезать: враг не может отойти', 'foe'], skulker: ['тихо', 'Тихая тетива: вас не услышали'],
     piercer: ['', 'Навылет: стрела летит дальше'], rebound: ['отскок', 'Отскок: можно сделать шаг'],
   };
+  const SWEEP = 'Размах: выберите цель';
   const STANCE = { off: 'выключено', on: 'включено' };
   const CLUES = { crack: 'Следопыт: здесь скрытый вход', mimic: 'Следопыт: это не дверь, а мимик' };
   const DIARY = {
@@ -274,5 +276,5 @@
     exit: ['exit', 'Выход', 'Встаньте на него, чтобы закончить забег'],
   };
 
-  root.Texts = { INTRO, KINDS, CRYING, FOUND, REASONS, MESSAGES, USE_REASONS, FEAT_USED, STANCE, CLUES, DIARY, FUMBLES, CURSE, TOGGLES, USES, MOVES, SPAWNS, NPC, ABOUT, MIMICS, MODES, DEATHS, ENDINGS, STORY, SOUNDS, CONTROLS, FAR, SHOVE, LEGEND, dice };
+  root.Texts = { INTRO, KINDS, CRYING, FOUND, REASONS, MESSAGES, USE_REASONS, FEAT_USED, SWEEP, STANCE, CLUES, DIARY, FUMBLES, CURSE, TOGGLES, USES, MOVES, SPAWNS, NPC, ABOUT, MIMICS, MODES, DEATHS, ENDINGS, STORY, SOUNDS, CONTROLS, FAR, SHOVE, LEGEND, dice };
 })(window);

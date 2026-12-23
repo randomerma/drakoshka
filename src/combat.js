@@ -11,6 +11,8 @@
  * marks(state) → { foes: [{ id, x, y }], clues: [{ what: crack|mimic, x, y }] } — что отметить чертам watchful и delver (feats.js);
  * canStep(state, from, to) — шагнёт ли герой с клетки from на соседнюю to: угол открыт, пол свободен (яма — нет, ей нужен confirm);
  * isNear(state, a, b) — соседи ли клетки для удара, толчка и обыска: рядом по 8 направлениям и угол не закрыт;
+ * sweep(state) → null или { targets: [{ id, x, y, via, risky }] } — кого можно ударить «Размахом»: via — клетка, куда герой сперва шагнёт
+ * (null — враг уже вплотную), risky — там огонь, ловушка или объявленный удар, а другой клетки нет;
  * heroStats(state) → { str, dex, con, proficiency, ac, hit, damage: [n, граней, прибавка], range, attacks } для экрана героя.
  *
  * ДЕЙСТВИЯ { type, ... } — координаты клетки этажа, соседство по восьми сторонам.
@@ -27,6 +29,10 @@
  *                       принимаются только move на клетку, куда можно встать (яма — с confirm), и wait — остаться;
  *                       прочее — invalid, reason step_only. Враги ходят после шага. Шага нет, если состязание проиграно,
  *                       цель не сдвинуть, шагать некуда или держат
+ *             После убийства вплотную с чертой cleave («Размах») игра ждёт выбора цели (hero.sweep), враги не ходят. Принимаются:
+ *                       attack по цели из sweep(state).targets — до дальней герой сам делает шаг и бьёт; move на свободную клетку рядом, пока
+ *                       шаг хода цел; wait — закончить. Прочее — invalid: sweep_only, sweep_step (шаг истрачен), cursed. Убил — новый выбор,
+ *                       не убил или целей нет — ход кончился
  *   choose {index, mode} ответ на state.choices[0]; для вещи mode: equip | upgrade | gold (см. Items.modes).
  *                       Хода не тратит. Пока choices не пуст, остальное — invalid, reason choice
  *   wait, potion, secondWind, rest (рядом с костром), descend (на лестнице; на открытом выходе — конец забега)
@@ -42,6 +48,7 @@
  *         ac (с вещами, но без прибавок против дальних атак), secondWind — счётчик (с 8 уровня 2 на отдых),
  *         rerolls — остаток перебросов «Везучего» на этаже, staggered — следующая атака с помехой,
  *         freeStep — ждём шаг после толчка (если есть и choices, сперва выбор)
+ *         sweep — null или { step }: «Размах» ждёт цель, step — цел ли ещё единственный шаг хода (если есть и choices, сперва выбор)
  *         charges { слот: остаток } — нет записи, значит полные; mark — номер помеченного врага (vendetta) или null;
  *         pact — следующее попадание усилено (bloodpact); spores, unseen — сколько ходов ещё держатся споры и дым кольца;
  *         veilAt — с какого хода снова действует wavercloak; steps — счёт шагов turtleshell в бою (lag − 1 — следующий пропадёт)
@@ -99,6 +106,7 @@
  *             effect_end { id }, gift { id, plan?, hp?, maxHp? }; в choices — { kind: gift, options: [id] }; state.reading; hero.vigor — здоровье от дара
  *   feat_used { feat, who?, ... }                черта сработала; у бросков атаки героя feats: [id] — какие черты в нём действуют
  *   free_step { }                                после удачного толчка можно сделать шаг
+ *   sweep     { step }                           «Размах»: можно выбрать следующую цель, step — цел ли шаг
  *   shift     { what: crate, from, to, fell }    ящик сдвинут; fell — упал в яму и исчез
  *   tip       { x, y, cells }                    жаровню опрокинули: угли на cells (дальше damage, fire); на её месте щебень
  *   topple    { from, cells }                    колонна упала на cells (дальше damage); на её месте обломок (break column)
@@ -258,6 +266,7 @@
       this.strikers = new Set();
       this.fought = false;
       this.moved = false; // сменился этаж
+      this.sweeping = null; // «Размах» убил: { step } — цел ли шаг хода
       this.guarded = false; // «Страж» уже ударил
       this.halted = null; // кого он остановил
       this.scared = null; // кто бежит от ужаса
@@ -1005,17 +1014,49 @@
       if (e.hp <= 0 && Feats.pierce(this, e, this.shot, armorOf, mainOf(hero))) return;
       if (e.hp <= 0) {
         const first = (list) => list.sort((a, b) => dist(a, hero) - dist(b, hero) || a.hp - b.hp || a.id - b.id)[0];
-        const around = () => first(s.enemies.filter((a) => this.fair(a) && near(this, a, hero)));
-        const cleave = p.style === 'melee' && has(hero, 'cleave');
-        const next = cleave ? around() : p.style === 'shoot' && has(hero, 'ricochet') ? first(s.enemies.filter((a) => this.fair(a) && this.heroSees(cell(a)))) : null;
+        if (p.style === 'melee' && has(hero, 'cleave')) this.sweeping = { step: true }; // дальше выбирает герой, см. act
+        const next = p.style === 'shoot' && has(hero, 'ricochet') ? first(s.enemies.filter((a) => this.fair(a) && this.heroSees(cell(a)))) : null;
         if (next) this.swing(next, { ...p, crowded: false });
-        // «Размах» цепочкой: добил и этим ударом — сразу следующий, пока есть кого и пока убивает
-        for (let last = next; cleave && last && last.hp <= 0 && !s.over;) {
-          last = around();
-          if (last) this.swing(last, { ...p, crowded: false });
-        }
       } else if (hit && standing() && has(hero, 'shieldbreaker') && !HEAVY.has(e.type)) this.shove(e);
       else if (missed && standing() && p.style === 'melee') AI.hop(this, e);
+    }
+    /* «Размах»: может ли герой ещё шагнуть в этом ходу. */
+    canSweepStep(chain) { return chain.step && this.s.hero.heldBy === null && !Items.rooted(this); }
+    /* Кого ударить «Размахом»: вплотную (via: null) или после одного шага на via. Если шаг заведомо пропадёт — увяз, капкан, Панцирь, — только вплотную. */
+    sweepTargets(chain) {
+      const { s } = this;
+      const { hero } = s;
+      const at = cell(hero);
+      const foes = s.enemies.filter((e) => this.fair(e));
+      const out = foes.filter((e) => near(this, e, hero)).map((e) => ({ id: e.id, ...xy(e), via: null, risky: false }));
+      if (!this.canSweepStep(chain) || (this.goo[at] && !hero.mired) || Items.trips(this)) return out;
+      const blast = new Set([...s.enemies.filter((e) => e.telegraph).map((e) => e.telegraph), ...s.swollen].flatMap((t) => t.cells.map(cell)));
+      const harm = (c) => (this.fire[c] || this.isTrap(c) || blast.has(c) || this.infected[c] ? 2 : this.goo[c] ? 1 : 0);
+      const straight = (c) => (point(c).x === hero.x || point(c).y === hero.y ? 0 : 1);
+      // дверь-мимик выглядит обычной дверью: шаг в неё предлагаем так же, там он и укусит
+      const cells = around(this, at).filter((c) => !this.isPit(c) && (this.canStand(c) || (this.who[c] && this.who[c].disguised === 'door')))
+        .sort((a, b) => harm(a) - harm(b) || straight(a) - straight(b) || a - b);
+      for (const e of foes) {
+        if (near(this, e, hero) || dist(e, hero) > 2 || !this.heroSees(cell(e))) continue;
+        const c = cells.find((q) => near(this, point(q), e));
+        if (c !== undefined) out.push({ id: e.id, ...xy(e), via: point(c), risky: harm(c) > 1 });
+      }
+      return out;
+    }
+    /* Удар «Размаха»: к дальней цели герой сперва шагает по обычным правилам; не дошёл — удара нет. */
+    sweepAt(chain, { id, via }) {
+      const { s } = this;
+      const e = s.enemies.find((q) => q.id === id);
+      const step = chain.step && !via;
+      if (via) {
+        ACTIONS.move(this, via);
+        if (s.over || this.moved) return;
+        this.sweeping = { step };
+        if (e.hp <= 0 || !this.fair(e) || !near(this, e, s.hero)) return;
+      }
+      this.sweeping = null;
+      this.swing(e, this.melee());
+      if (e.hp <= 0) this.sweeping = { step };
     }
     /* Почему до дальней клетки не достать; null — достанет. */
     outOfReach(p) {
@@ -2180,7 +2221,7 @@
       hero: {
         kind, x: 0, y: 0, hp: max, maxHp: max, level: 1, xp: 0, ac: 0, hitDice: 1,
         secondWind: 1, actionSurge: 0, surge: false, potions: R.HERO.potions, heldBy: null, mired: false,
-        gold: 0, gear: Items.startGear(kind), feats: [], rerolls: 0, staggered: false, freeStep: false,
+        gold: 0, gear: Items.startGear(kind), feats: [], rerolls: 0, staggered: false, freeStep: false, sweep: null,
         charges: {}, mark: null, pact: false, spores: 0, unseen: 0, veilAt: 0, steps: 0, wound: 0, woundLeft: 0, woundBy: null, scared: 0,
       },
       choices: [], foes: 0, itemFound: false, exitOpen: false,
@@ -2588,11 +2629,34 @@
       }
       hero.freeStep = false;
     }
+    const chain = hero.sweep;
+    let target = null;
+    if (chain && action.type !== 'choose') {
+      const no = (reason) => ({ state, events: [{ kind: 'invalid', reason }] });
+      if (action.type === 'attack') target = w.sweepTargets(chain).find((q) => q.x === action.x && q.y === action.y);
+      if (action.type === 'move' && adjacent(w, action) && (w.canStand(cell(action)) || (w.who[cell(action)] || {}).disguised === 'door')) {
+        if (!w.canSweepStep(chain)) return no(!chain.step ? 'sweep_step' : hero.heldBy !== null ? 'sweep_only' : 'cursed');
+      } else if (!target && action.type !== 'wait') return no('sweep_only');
+      hero.sweep = null;
+      w.fought = true; // шум боя — один, в конце хода
+    }
     const from = xy(hero);
-    const spent = run(w, action);
+    const spent = target ? w.sweepAt(chain, target) || true : run(w, action);
     if (!spent) return { state, events: w.events };
     if (spent !== FREE) Feats.track(w, action, from);
-    if (spent !== FREE) Elites.note(w, action, state.hero.freeStep);
+    if (spent !== FREE) Elites.note(w, action, state.hero.freeStep || chain);
+    if (chain && action.type === 'move') w.sweeping = { step: false };
+    if (spent !== FREE && w.sweeping && !w.s.over && !w.moved && w.sweepTargets(w.sweeping).length) {
+      hero.sweep = w.sweeping;
+      w.emit({ kind: 'sweep', step: w.canSweepStep(w.sweeping) });
+      return { state: w.s, events: w.events };
+    }
+    // После карточки бить некого — цепочка кончается сама.
+    const spentUp = spent === FREE && action.type === 'choose' && chain && !w.s.choices.length && !w.sweepTargets(chain).length;
+    if (spentUp) {
+      hero.sweep = null;
+      w.fought = true;
+    }
     if (spent === STEP_LEFT && !w.s.over && hero.heldBy === null && !Items.rooted(w) && around(w, cell(hero)).some((c) => w.canStand(c))) {
       hero.freeStep = true;
       if (action.type === 'attack') Feats.sprang(w);
@@ -2600,7 +2664,7 @@
       w.fightNoise(); // шум — от места толчка
       return { state: w.s, events: w.events };
     }
-    if (spent !== FREE && !w.s.over && !w.moved) {
+    if ((spent !== FREE || spentUp) && !w.s.over && !w.moved) {
       w.storyStep();
       if (w.s.hero.surge) w.s.hero.surge = false;
       else if (!w.s.over) {
@@ -2622,6 +2686,7 @@
 
   function canAttack(state, x, y) {
     if (state.over || state.choices.length || !M.inside(x, y)) return false;
+    if (state.hero.sweep) return sweep(state).targets.some((q) => q.x === x && q.y === y);
     const e = state.enemies.find((q) => q.x === x && q.y === y);
     if (!e || e.disguised || e.aloft) return false;
     const w = new World(state);
@@ -2630,9 +2695,17 @@
   /* Как пойдёт удар или выстрел по видимому врагу на x, y: { adv: -1 помеха | 0 | 1 преимущество, minus?, plus? }; null — не достать. */
   function aim(state, x, y) {
     if (!canAttack(state, x, y)) return null;
+    const via = state.hero.sweep && sweep(state).targets.find((q) => q.x === x && q.y === y).via;
+    if (via) return aim({ ...state, hero: { ...state.hero, ...via, sweep: { step: false } } }, x, y); // удар будет оттуда
     const w = new World(state);
     const e = w.who[cell({ x, y })];
     return w.aim(e, Feats.sharpen(w, e, Items.sharpen({ s: { ...state, hero: { ...state.hero } }, gear: w.gear, emit() {} }, e, w.profile(AI.gap(w, e, state.hero)))));
+  }
+  /* Выбор «Размаха»; null — сейчас его нет. */
+  function sweep(state) {
+    const { hero } = state;
+    if (!hero.sweep || state.over || state.choices.length) return null;
+    return { targets: new World(state).sweepTargets(hero.sweep) };
   }
   const isNear = (state, a, b) => near(new World(state), a, b);
   function canStep(state, from, to) {
@@ -2643,12 +2716,12 @@
 
   /* Примет ли действие use; x, y нужны только вещам с use: target. */
   function canUse(state, slot, x, y) {
-    if (state.over || state.choices.length || state.hero.freeStep) return false;
+    if (state.over || state.choices.length || state.hero.freeStep || state.hero.sweep) return false;
     return Items.refusal(new World(state), slot, { x, y }) === null;
   }
 
   function canProbe(state, x, y) {
-    if (state.over || state.choices.length || state.hero.freeStep || !M.inside(x, y) || dist({ x, y }, state.hero) < 2) return false;
+    if (state.over || state.choices.length || state.hero.freeStep || state.hero.sweep || !M.inside(x, y) || dist({ x, y }, state.hero) < 2) return false;
     const w = new World(state);
     return w.suspect(cell({ x, y })) && w.outOfReach({ x, y }) === 'no_target';
   }
@@ -2697,5 +2770,5 @@
     };
   }
 
-  return { createRun, act, visible, canAttack, aim, canStep, isNear, canUse, canProbe, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

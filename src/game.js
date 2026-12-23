@@ -1337,6 +1337,7 @@
     },
     flee(ev) { if (noticed(ev.who)) { say(being(ev.who), 'на помощь!', '#ffd27a', 0.38); log(nameOf(ev.who) + ': бежит за подмогой', 'bad'); } },
     free_step() { show.hero.freeStep = true; },
+    sweep(ev) { show.hero.sweep = { step: ev.step }; },
     offer_choice() {}, // карточка откроется, когда показ хода закончится
 
     /* Бочка катится по клеткам path; что с ней стало, скажут следующие события. */
@@ -1897,9 +1898,21 @@
     return perform({ type: 'move', ...path[0] });
   }
 
+  /* «Размах»: касание цели — удар (до дальней герой дойдёт сам), свободной клетки рядом — шаг, себя — закончить. */
+  const sweepAt = (c) => sweeps.find((q) => same(q, c));
+  function sweepTo(c) {
+    if (sweepAt(c)) return perform({ type: 'attack', x: c.x, y: c.y });
+    if (performance.now() - sweepTime < 300) return null; // касание, которым торопили кубики, шаг не тратит
+    if (same(c, show.hero)) return act('wait');
+    if (near(c) && pitAt(c) && run.hero.sweep.step) return askPit(c);
+    if (near(c) && passable(c.x, c.y) && !foeAt(c)) return perform({ type: 'move', x: c.x, y: c.y });
+    return hint(Texts.REASONS.sweep_only);
+  }
+
   function tap(c) {
     if (!run || run.over || !inside(c.x, c.y)) return;
     if (run.hero.freeStep) return stepTo(c);
+    if (run.hero.sweep) return sweepTo(c);
     if (aiming) return aimAt(c);
     if (same(c, show.hero)) {
       if (wayOut()) act('descend');
@@ -1923,6 +1936,7 @@
 
   function strikeAt(c) {
     if (!run || run.over || busy) return;
+    if (run.hero.sweep) return sweepAt(c) ? sweepTo(c) : hint(Texts.REASONS.sweep_only);
     /* Сундук, дверь или шкаф издали проверяют стрелой. Мимик это или нет, до выстрела не выдаём. */
     const probe = !!Combat.canProbe && Combat.canProbe(run, c.x, c.y);
     if (!near(c) && !probe && !(foeAt(c) && Combat.canAttack(run, c.x, c.y))) {
@@ -1973,6 +1987,7 @@
     if (type === 'wait') return null;
     if (run.choices.length) return 'choice';
     if (run.hero.freeStep) return 'step_only';
+    if (run.hero.sweep) return 'sweep_only';
     if (type === 'push') return pushCells().length ? null : 'no_push';
     if (type === 'descend') return wayOut() ? null : run.exitOpen ? 'no_exit' : run.map.stairs ? 'no_stairs' : 'exit_shut';
     const bad = Combat.act(run, { type }).events.find((e) => e.kind === 'invalid');
@@ -2045,6 +2060,7 @@
     if (run.over) return 'over';
     if (run.choices.length) return 'choice';
     if (run.hero.freeStep) return 'step_only';
+    if (run.hero.sweep) return 'sweep_only';
     if (limited(u) && !(u.left > 0)) return 'no_charges';
     if (u.use === 'target') return null;
     if (u.use === 'self' && u.active) return 'active';
@@ -2175,6 +2191,7 @@
     if (show.story.medicine && show.story.dragon !== 'cured') list.push(['Лекарство у вас', 'pink']);
     if (aiming && aiming.type === 'use') list.push(['Цель для вещи: ' + aiming.name, '']);
     if (show.hero.freeStep) list.push(['Можно сделать шаг', '']);
+    if (show.hero.sweep) list.push([Texts.SWEEP, '']);
     if (show.hero.surge) list.push(['Всплеск: ход без ответа', '']);
     if (Feats.has(show.hero, 'charger') && show.hero.run && show.hero.run.n >= Rules.FEATS.charger.cells) list.push(['Разбег готов', '']);
     for (const q of (show.reading ? show.reading.effects : []).map(Reading.describeEffect)) list.push([q.name + ': ' + q.left, q.good ? '' : 'bad']);
@@ -2190,6 +2207,8 @@
     $('tags').replaceChildren(...list.map(([text, className]) => el('span', { textContent: text, className })));
   }
   let steps = [];           // куда можно шагнуть после толчка
+  let sweeps = [];          // цели «Размаха»: via — куда герой для этого встанет
+  let sweepTime = 0;        // когда выбор появился
   let targets = new Map(); // до кого достают выстрел и копьё: номер → с помехой ли
   const aimOf = (e) => (Combat.aim && !run.over ? Combat.aim(run, e.x, e.y) : null);
   function refresh() {
@@ -2198,16 +2217,23 @@
     offerRead();
     const step = !run.over && !!run.hero.freeStep;
     steps = step ? stepCells() : [];
-    buttons.wait.text.textContent = step ? 'Остаться' : 'Ждать';
+    const sweep = Combat.sweep(run);
+    sweeps = sweep ? sweep.targets.map((q) => { const a = aimOf(q); return { ...q, hard: !!a && a.adv < 0 }; }) : [];
+    buttons.wait.text.textContent = step ? 'Остаться' : run.hero.sweep ? 'Закончить' : 'Ждать';
+    if (sweep) {
+      sweepTime = performance.now();
+      dice.hide(); // догорающая панель закрыла бы цели
+      hint(Texts.SWEEP, 4000);
+    }
     if (step && quiet && !run.choices.length) hint('Можно сделать шаг', 4000);
-    targets = new Map(run.over || step ? [] : show.enemies.filter((e) => spotted(e) && !near(e) && Combat.canAttack(run, e.x, e.y)).map((e) => { const a = aimOf(e); return [e.id, !!a && a.adv < 0]; }));
+    targets = new Map(run.over || step || run.hero.sweep ? [] : show.enemies.filter((e) => spotted(e) && !near(e) && Combat.canAttack(run, e.x, e.y)).map((e) => { const a = aimOf(e); return [e.id, !!a && a.adv < 0]; }));
     useButtons();
     buttons.descend.text.textContent = run.map.exit ? 'Выйти' : 'Спуститься';
     for (const [type, { b, text }] of Object.entries(buttons)) {
       if (type === 'speed') continue;
       const bad = refusal(type);
       b.setAttribute('aria-disabled', String(!!bad));
-      b.classList.toggle('ready', !bad && (type === 'rest' || type === 'descend' || (type === 'wait' && step)));
+      b.classList.toggle('ready', !bad && (type === 'rest' || type === 'descend' || (type === 'wait' && (step || sweep))));
       if (type === 'potion') text.textContent = 'Зелье ×' + run.hero.potions;
       if (type === 'secondWind') text.textContent = 'Второе дыхание' + (run.hero.level >= Rules.HERO.windLevel ? ' ×' + run.hero.secondWind : '');
     }
@@ -2498,6 +2524,15 @@
     const taken = new Set([...show.enemies.filter(spotted), show.hero].map(cellOf));
     for (const b of show.swollen) if (sees(b) && taken.has(cellOf(b)) === under) Fx.swollen(g, box, b, MapRender.tinted(view.sprites.larva, 'acid'), paintTime);
   }
+  /* Цели «Размаха»: вплотную — залитая рамка; через шаг — уголки, пунктир и клетка, куда встанет герой (красная — там опасно). */
+  function paintSweep(g, box) {
+    const via = new Map(sweeps.filter((q) => q.via).map((q) => [cellOf(q.via), q]));
+    for (const q of via.values()) Fx.choice(g, box, q.via, paintTime, q.risky ? '226,82,63' : '127,224,208');
+    for (const q of sweeps) {
+      if (q.via) { Fx.lead(g, box, q.via, q); Fx.aim(g, box, q); } else Fx.choice(g, box, q, paintTime);
+      if (q.hard) Fx.hinder(g, box, q);
+    }
+  }
   function paintOver(g, box) {
     const now = performance.now();
     paintSwollen(g, box, false);
@@ -2561,6 +2596,7 @@
       if (body && sees(body)) Fx.rising(g, box, body, e.vigil.left, paintTime);
     }
     if (!busy) for (const c of steps) Fx.choice(g, box, c, paintTime);
+    if (!busy) paintSweep(g, box);
     if (show.hero.staggered) Fx.stars(g, box, show.hero, paintTime);
     if (using) for (const c of using.cells) Fx.choice(g, box, c, paintTime, '127,224,208');
     else if (aiming) for (const c of aiming.cells) Fx.choice(g, box, c, paintTime);
@@ -2707,7 +2743,7 @@
     const p = toDevice(e);
     const cell = view.screenToCell(p.x, p.y);
     if (!busy && !(aiming && aiming.type === 'push') && lookAt(p)) return;
-    if (busy) { queued = () => tap(cell); if (walk) walk = null; else afterBusy(); } else tap(cell);
+    if (busy) { queued = () => { if (!run.hero.sweep || sweepAt(cell)) tap(cell); }; if (walk) walk = null; else afterBusy(); } else tap(cell);
   }
   /* Тап по стрелке у края: камера показывает врага за пределами экрана. */
   function lookAt(p) {
@@ -2769,7 +2805,7 @@
       return;
     }
     if (use) { if (!e.repeat) useItem(use.slot); return; }
-    if (type) { if (!e.repeat || type === 'wait') act(type); return; }
+    if (type) { if (!e.repeat || (type === 'wait' && !run.hero.sweep)) act(type); return; }
     if (asking && e.repeat) return;
     closeCard();
     if (!$('choice').hidden) return; // за карточкой записки открылся выбор дара
@@ -2777,6 +2813,7 @@
     const c = { x: show.hero.x + move[0], y: show.hero.y + move[1] };
     if (aiming) return aimAt(c);
     if (run.hero.freeStep) return e.repeat ? undefined : stepTo(c);
+    if (run.hero.sweep) return e.repeat ? undefined : sweepTo(c);
     if (e.repeat && show.map.objects.some((o) => same(o, c) && o.blocks)) return; // удержание стрелки мебель не ломает
     if (!near(c)) return hint(Texts.REASONS.corner);
     touch(c);

@@ -699,6 +699,24 @@
     }
   }
 
+  /* «Размах» через шаг: пунктир от клетки, куда встанет герой, к цели. */
+  function lead(g, { s, ox, oy, px }, from, to) {
+    const n = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+    const [dx, dy] = [(to.x - from.x) / n, (to.y - from.y) / n];
+    g.save();
+    g.lineCap = 'butt';
+    g.setLineDash([s * 0.14, s * 0.1]);
+    for (const [w, color] of [[px * 4, '#0d0a0d'], [px * 2, '#ffd27a']]) {
+      g.lineWidth = w;
+      g.strokeStyle = color;
+      g.beginPath();
+      g.moveTo(ox + (from.x + 0.5 + dx * 0.2) * s, oy + (from.y + 0.5 + dy * 0.2) * s);
+      g.lineTo(ox + (to.x + 0.5 - dx * 0.3) * s, oy + (to.y + 0.5 - dy * 0.3) * s);
+      g.stroke();
+    }
+    g.restore();
+  }
+
   const HARD = ['..###..', '..###..', '..###..', '#######', '.#####.', '..###..', '...#...'];
   const hinder = (g, { s, ox, oy }, e) => glyph(g, HARD, ox + (e.x + (e.dx || 0) + 0.7) * s, oy + (e.y + (e.dy || 0) + 0.5) * s, s * 0.26, '#ff7a5c');
 
@@ -1034,7 +1052,7 @@
 
   root.Fx = {
     acid, aura, thread, strand, rising, plea,
-    telegraph, countdown, sight, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, hinder, pointer, pointerAt,
+    telegraph, countdown, sight, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, lead, hinder, pointer, pointerAt,
     text, ring, burst, slash, coins, arrow, bolt, chain, tongue, hook, blast, lob, knives, whirl, pillar, trail, flash,
   };
 })(window);

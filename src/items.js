@@ -103,7 +103,7 @@
     healer: feat('any', 'Лекарь', 'Зелья всегда лечат по максимуму'),
     arrowbane: feat('any', 'Гроза стрел', `+${F.arrowbane.ac} к защите от стрел, бросков, языка мимика и цепи`),
     executioner: feat('any', 'Палач', `+${F.executioner.dmg} к урону по врагам, у которых меньше половины здоровья`),
-    cleave: feat('sword', 'Размах', 'Убили вплотную: сразу удар по другому врагу рядом. Убили и его — ещё удар, и так цепочкой'),
+    cleave: feat('sword', 'Размах', 'Убили вплотную: ударьте ещё одного, и так, пока убиваете. Раз за ход можно шагнуть к цели'),
     sentinel: feat('sword', 'Страж', `Враг рядом сам уходит: удар первым (−${-F.sentinel.dmg} к броску и урону), попали — остался. Раз за ход`),
     shieldbreaker: feat('sword', 'Щитолом', 'Раз за ход попадание пробует оттолкнуть врага'),
     ricochet: feat('bow', 'Рикошет', 'Убили: стрела летит в ближайшего видимого врага'),
@@ -464,6 +464,9 @@
     return true;
   }
 
+  /* Пропадёт ли следующий шаг из-за «Панциря черепахи»; счёт не меняет. */
+  const trips = (w) => !!w.gear.lag && ((w.s.hero.steps || 0) + 1) % w.gear.lag === 0 && inFight(w);
+
   const scared = (w) => w.s.enemies.filter((e) => !e.disguised && !isBoss(e) && e.type !== 'cocoon' && e.mode !== 'deal' && e.mode !== 'sleep' &&
     !inWall(w, e) && w.heroSees(cellOf(w, e)));
 
@@ -559,7 +562,7 @@
   }
 
   return {
-    charge, uses, rage, sharpen, crit, landed, hinder, guard, beforeTurn, afterTurn, newFloor, received, rooted, stumbles, refusal, use,
+    charge, uses, rage, sharpen, crit, landed, hinder, guard, beforeTurn, afterTurn, newFloor, received, rooted, stumbles, trips, refusal, use,
     ITEMS, TIERS, SLOTS, FEATS, MAX_PLUS, make, startGear, numbers, stats, describe, mimicGift, modes, meltGold, luck,
     roll, rollMany, rollFeats, fits, mainOf, strOf, dexOf, suitsFeat, slip, isBoss, isBig,
   };
