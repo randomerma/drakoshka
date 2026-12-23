@@ -1005,9 +1005,15 @@
       if (e.hp <= 0 && Feats.pierce(this, e, this.shot, armorOf, mainOf(hero))) return;
       if (e.hp <= 0) {
         const first = (list) => list.sort((a, b) => dist(a, hero) - dist(b, hero) || a.hp - b.hp || a.id - b.id)[0];
-        const next = p.style === 'melee' && has(hero, 'cleave') ? first(s.enemies.filter((a) => this.fair(a) && near(this, a, hero)))
-          : p.style === 'shoot' && has(hero, 'ricochet') ? first(s.enemies.filter((a) => this.fair(a) && this.heroSees(cell(a)))) : null;
+        const around = () => first(s.enemies.filter((a) => this.fair(a) && near(this, a, hero)));
+        const cleave = p.style === 'melee' && has(hero, 'cleave');
+        const next = cleave ? around() : p.style === 'shoot' && has(hero, 'ricochet') ? first(s.enemies.filter((a) => this.fair(a) && this.heroSees(cell(a)))) : null;
         if (next) this.swing(next, { ...p, crowded: false });
+        // «Размах» цепочкой: добил и этим ударом — сразу следующий, пока есть кого и пока убивает
+        for (let last = next; cleave && last && last.hp <= 0 && !s.over;) {
+          last = around();
+          if (last) this.swing(last, { ...p, crowded: false });
+        }
       } else if (hit && standing() && has(hero, 'shieldbreaker') && !HEAVY.has(e.type)) this.shove(e);
       else if (missed && standing() && p.style === 'melee') AI.hop(this, e);
     }
