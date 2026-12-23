@@ -1,9 +1,9 @@
 /* Генератор этажа рогалика: чистая логика, без DOM и без Math.random.
  * Браузер: глобал MapGen. Node: require('./mapgen.js'). */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./content.js'));
-  else root.MapGen = factory(root.Content);
-})(typeof self !== 'undefined' ? self : this, function (Content) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./content.js'), require('./rooms.js'));
+  else root.MapGen = factory(root.Content, root.Rooms);
+})(typeof self !== 'undefined' ? self : this, function (Content, Rooms) {
   'use strict';
 
   const W = 24;
@@ -22,11 +22,13 @@
   const MIN_EXIT_FROM_BOSS = 3;
   const KEPT_DEAD_ENDS = 2;
   const MAX_ATTEMPTS = 2000;
+  const PLAN_PATIENCE = 60;    // столько неудачных раскладок — и планы берутся следующие в очереди
   const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
   const DIRS8 = [...DIRS, [1, -1], [1, 1], [-1, 1], [-1, -1]];
   const STEPS = [-W, 1, W, -1]; // те же направления в номерах клеток
 
-  const { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SWARM_BUDGET, SWARMS, SQUADS, TRAITS, TRAIT_ODDS, KEEN, ELITES, KEYS, THEMES, LAIRS } = Content;
+  const { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SWARM_BUDGET, SWARMS, SQUADS, TRAITS, TRAIT_ODDS, KEEN, ELITES, KEYS, PLAN_KEYS, PLAN_RULES, THEMES, LAIRS } = Content;
+  const { PLANS } = Rooms;
 
   const idx = (x, y) => y * W + x;
   const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
@@ -73,12 +75,140 @@
     const elites = { 2: order[0] };
     elites[rng.pick([3, 4])] = order[1];
     const npcFloors = rng.shuffle([1, 2, 3, 4]).slice(0, rng.int(2, 3)).sort();
-    const riftFloors = rng.shuffle([1, 2, 3, 4]).slice(0, rng.int(2, 3)).sort();
+    const riftFloors = rng.shuffle([1, 2, 3, 4]).slice(0, rng.int(1, 2)).sort();
     return { elites, npcFloors, riftFloors, boss: bossOf(seed) };
   }
 
   /* Кто из финальных боссов ждёт на 5 этаже. Свой поток случайных чисел: остальной план забега от него не зависит. */
   const bossOf = (seed) => createRng(String(seed) + '|boss').pick(Object.keys(LAIRS));
+
+  // ---------- комнаты-планы ----------
+
+  const areaOf = (p) => p.rows.length * p.rows[0].length;
+  /* Похожи, если общих меток не меньше половины всех. */
+  const alike = (a, b) => {
+    const common = a.tags.filter((t) => b.tags.includes(t)).length;
+    return common * 2 >= a.tags.length + b.tags.length - common;
+  };
+
+  /* Какие планы ждут на каком этаже: у каждого плана в забеге один этаж, поэтому дважды он не встретится.
+   * Очереди равной длины: сперва планы, которым подходит меньше этажей. Соседи в очереди и на соседних этажах непохожи. */
+  function planQueues(seed) {
+    const rng = createRng(seed + '|rooms');
+    const fits = PLANS.map((p) => ({ p, floors: [1, 2, 3, 4, 5].filter((f) => f >= p.floors[0] && f <= p.floors[1] && areaOf(p) <= PLAN_RULES.largest[f]) }));
+    const queues = [null, [], [], [], [], []];
+    const out = new Set(); // похожие на другой план этого забега
+    for (const { p } of rng.shuffle(fits)) if (!out.has(p.id)) for (const id of p.twins || []) out.add(id);
+    for (const { p, floors } of rng.shuffle(fits.filter((q) => !out.has(q.p.id))).sort((a, b) => a.floors.length - b.floors.length)) {
+      const to = rng.shuffle(floors).sort((a, b) => queues[a].length - queues[b].length)[0];
+      if (to) queues[to].push(p);
+    }
+    let last = [];
+    return queues.map((queue) => {
+      if (!queue) return null;
+      const rest = rng.shuffle(queue);
+      const out = [];
+      while (rest.length) {
+        const next = rest.slice(0, 5).find((p) => !last.some((q) => alike(p, q))) || rest[0]; // заглядываем недалеко, иначе редкие метки вытеснят остальные
+        rest.splice(rest.indexOf(next), 1);
+        out.push(next);
+        last = [...last, next].slice(-3);
+      }
+      last = out.slice(0, 3); // с этим будут сравнивать следующий этаж
+      return out;
+    });
+  }
+
+  /* Планы этажа и кто в них живёт. Опасность берётся из запаса этажа, крысы и личинки глубже второго — из запаса мелочи.
+   * Состав не лезет в запас или предел вида — берётся другой, затем часть мест, затем другой план. skip — сколько первых в очереди пропустить. */
+  function pickPlans(rng, floor, queue, withRift, skip) {
+    const [least, most] = PLAN_RULES.count[floor];
+    const wanted = rng.int(least, most);
+    const purse = { main: DANGER_BUDGET[floor], swarm: SWARM_BUDGET[floor], used: {}, packs: {} };
+    if (withRift) { purse.main -= ENEMIES.skeleton_archer.cost; purse.used.skeleton_archer = 1; }
+    let area = withRift ? PLAN_RULES.rift : PLAN_RULES.area[floor];
+    let chests = PLAN_RULES.chests;
+    const out = [];
+    const order = queue.map((_, i) => queue[(i + skip) % queue.length]);
+    for (const strict of [true, false]) {
+      for (const plan of order) {
+        if (out.length >= (strict ? wanted : least)) break;
+        const size = (plan.rows.length + 3) * (plan.rows[0].length + 3);
+        const loot = plan.rows.join('').split('C').length - 1;
+        if (size > area || loot > chests || out.some((o) => o.plan === plan || (strict && alike(o.plan, plan)))) continue;
+        const foes = settlers(rng, floor, plan, purse, Math.max(0, least - out.length - 1) * 2);
+        if (!foes) continue;
+        out.push({ plan, foes });
+        area -= size;
+        chests -= loot;
+      }
+    }
+    return out;
+  }
+
+  /* Состав для плана: [{ at: место, type, swarm }] и списание из запаса purse. keep — сколько оставить следующим планам. */
+  function settlers(rng, floor, plan, purse, keep) {
+    const take = (list, partly) => {
+      const p = { ...purse, used: { ...purse.used }, packs: { ...purse.packs } };
+      const got = [];
+      for (const [at, type] of list) {
+        const { cost, floors, max, maxOn } = ENEMIES[type];
+        const herd = SWARMS[type];
+        const own = !herd || (herd.core && between(herd.core, floor));
+        let from = null;
+        if (between(floors, floor) && (!herd || (p.packs[type] || 0) < herd.max[floor])) {
+          if (own && cost <= p.main - keep && (p.used[type] || 0) < (maxOn?.[floor] ?? max)) from = 'main';
+          else if (herd && cost <= p.swarm) from = 'swarm';
+        }
+        if (!from) { if (partly) continue; return null; }
+        p[from] -= cost;
+        if (from === 'main') p.used[type] = (p.used[type] || 0) + 1;
+        if (herd) p.packs[type] = (p.packs[type] || 0) + 1;
+        got.push({ at, type, swarm: from === 'swarm' });
+      }
+      return got.length ? { got, p } : null;
+    };
+    const sets = rng.shuffle(plan.foes.filter((s) => !s.floors || between(s.floors, floor))).map((s) => Object.entries(s).filter(([k]) => k !== 'floors'));
+    if (rng.chance(SQUADS.favor)) {
+      const paired = (s) => SQUADS.pairs[0].every((t) => s.some(([, type]) => type === t));
+      sets.sort((a, b) => paired(b) - paired(a));
+    }
+    const whole = sets.map((s) => take(s, false)).filter(Boolean);
+    if (floor === MAX_FLOOR) whole.sort((a, b) => a.p.main - b.p.main); // комнат мало: план берёт на себя побольше
+    const best = whole[0] ||
+      sets.map((s) => take(s, true)).filter(Boolean).sort((a, b) => b.got.length - a.got.length)[0];
+    if (!best) return null;
+    Object.assign(purse, best.p);
+    return best.got;
+  }
+
+  /* Входы плана, связанные между собой шагами по 4 сторонам в обход предметов: через них комнату можно пройти насквозь. */
+  const gates = new Map();
+  function gatesOf(plan) {
+    if (gates.has(plan)) return gates.get(plan);
+    const { rows } = plan;
+    const w = rows[0].length;
+    const pass = (x, y) => y >= 0 && y < rows.length && x >= 0 && x < w && /[.+1-6*rnwm]/.test(rows[y][x]);
+    let best = [];
+    const seen = new Set();
+    rows.forEach((row, y) => [...row].forEach((k, x) => {
+      if (k !== '+' || seen.has(y * w + x)) return;
+      const line = [[x, y]];
+      seen.add(y * w + x);
+      const mine = [];
+      for (const [i, j] of line) {
+        if (rows[j][i] === '+') mine.push(j * w + i);
+        for (const [dx, dy] of DIRS) {
+          if (!pass(i + dx, j + dy) || seen.has((j + dy) * w + i + dx)) continue;
+          seen.add((j + dy) * w + i + dx);
+          line.push([i + dx, j + dy]);
+        }
+      }
+      if (mine.length > best.length) best = mine;
+    }));
+    gates.set(plan, new Set(best));
+    return gates.get(plan);
+  }
 
   // ---------- поиск по сетке ----------
 
@@ -126,10 +256,15 @@
   }
 
   /* Ненормальное место для предмета: обычные сундуки, двери и шкафы так не стоят никогда,
-   * мимик под их видом — всегда. type — 'chest' | 'door' | 'bookshelf'. */
+   * мимик под их видом — всегда. В комнате-плане он одиночка посреди пола, рядом кости. type — 'chest' | 'door' | 'bookshelf'. */
   function isSuspicious(map, type, x, y) {
     const tile = (i, j) => (inside(i, j) ? map.tiles[idx(i, j)] : WALL);
     const inRoom = map.rooms.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+    if (type !== 'door' && map.rooms.some((r) => r.plan && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)) { // посреди пола, рядом кости
+      if (tile(x, y) !== FLOOR || !map.objects) return false;
+      const beside = (kind) => map.objects.some((o) => o.type === kind && Math.abs(o.x - x) + Math.abs(o.y - y) === 1);
+      return DIRS8.every(([dx, dy]) => tile(x + dx, y + dy) !== WALL) && beside('bones') && !beside(type);
+    }
     if (type === 'chest') { // посреди коридора
       return tile(x, y) === FLOOR && !inRoom && !map.openings.some((o) => o.x === x && o.y === y);
     }
@@ -234,7 +369,7 @@
 
   // ---------- комнаты и коридоры ----------
 
-  function createLayout(rng, floor, withRift) {
+  function createLayout(rng, floor, withRift, picks) {
     const tiles = new Uint8Array(W * H);
     const owner = new Int8Array(W * H).fill(-1); // номер комнаты
     const ring = new Uint8Array(W * H);          // стены вокруг комнат
@@ -264,8 +399,13 @@
 
     if (floor === MAX_FLOOR) addArena();
     const rift = withRift ? addRift() : null;
+    const apart = new Uint8Array(W * H); // пол плана, до которого не дойти: острова
+    if (picks.length) {
+      for (const pick of rng.shuffle(picks)) addPlan(pick);
+      if (rooms.filter((r) => r.plan).length < Math.min(picks.length, PLAN_RULES.count[floor][0])) return null;
+    }
 
-    const target = floor === MAX_FLOOR ? 7 : rng.int(8, 10);
+    const target = floor === MAX_FLOOR ? 8 : rng.int(8, 10);
     for (let t = 0; t < 600 && rooms.length < target; t++) {
       const big = rng.chance(0.25);
       const w = big ? rng.int(6, 8) : rng.int(4, 6);
@@ -274,7 +414,47 @@
       const y = rng.int(1, H - 1 - h);
       if (fits(x, y, w, h)) addRoom(x, y, w, h, 'room');
     }
-    if (rooms.length < (floor === MAX_FLOOR ? 6 : 8)) return null;
+    if (rooms.length < enough()) return null;
+
+    /* Сколько комнат нужно этажу: на пятом кроме арены, темницы, старта, привала и планов — ещё и на врагов из остатка запаса. */
+    function enough() {
+      if (floor !== MAX_FLOOR) return picks.length ? 7 : 8;
+      const settled = rooms.filter((r) => r.plan);
+      const spent = settled.flatMap((r) => r.foes).reduce((sum, e) => sum + (e.swarm ? 0 : ENEMIES[e.type].cost), 0);
+      return 4 + settled.length + Math.ceil((DANGER_BUDGET[floor] - spent) / 9);
+    }
+
+    /* Комната по плану: поворот, отражение и место случайные. */
+    function addPlan({ plan, foes }) {
+      for (let t = 0; t < 40; t++) {
+        const turn = rng.int(0, 3);
+        const flip = rng.chance(0.5);
+        const [w, h] = turn % 2 ? [plan.rows.length, plan.rows[0].length] : [plan.rows[0].length, plan.rows.length];
+        if (w > W - 2) continue;
+        const x = rng.int(1, W - 1 - w);
+        const y = rng.int(1, H - 1 - h);
+        if (!fits(x, y, w, h)) continue;
+        const room = addRoom(x, y, w, h, 'room');
+        const { cells } = transformStamp(plan.rows, turn, flip);
+        const open = gatesOf(plan);
+        Object.assign(room, { plan, turn, flip, foes, spots: {}, items: [], gates: new Set() });
+        cells.forEach((c, i) => {
+          const p = { x: x + c.x, y: y + c.y };
+          const n = idx(p.x, p.y);
+          const type = PLAN_KEYS[c.key];
+          if (c.key === '#') tiles[n] = WALL;
+          else if (c.key === '~' || (type === 'pit' && !between(OBJECTS.pit.floors, floor))) tiles[n] = CHASM;
+          else if (type) room.items.push({ type, ...p });
+          else if (c.key > '0' && c.key < '7') room.spots[c.key] = p;
+          if (open.has(i)) room.gates.add(n);
+        });
+        const [gate] = room.gates;
+        const walk = distances(gate % W, Math.floor(gate / W), (i, j) => tiles[idx(i, j)] === FLOOR && owner[idx(i, j)] === room.id);
+        for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) if (tiles[idx(i, j)] === FLOOR && walk[idx(i, j)] < 0) apart[idx(i, j)] = 1;
+        return;
+      }
+    }
+
 
     /* Комната-разлом: пропасть от стены до стены делит её на два берега глубиной от 3 клеток.
      * Для коридоров берега — две отдельные комнаты, напрямую их не соединяют. */
@@ -337,6 +517,18 @@
       return Math.abs(p.x - q.x) + Math.abs(p.y - q.y);
     };
 
+    /* Сторона плана, где есть вход; первой — обращённая к соседу. */
+    function gateSide(room, dx, dy, attempt) {
+      const has = (side) => [...room.gates].some((c) => {
+        const x = c % W;
+        const y = (c - x) / W;
+        return side === 0 ? y === room.y : side === 1 ? x === room.x + room.w - 1 : side === 2 ? y === room.y + room.h - 1 : x === room.x;
+      });
+      const toward = (side) => DIRS[side][0] * dx + DIRS[side][1] * dy;
+      const sides = [0, 1, 2, 3].filter(has).sort((a, b) => toward(b) - toward(a) || a - b);
+      return sides[attempt % sides.length];
+    }
+
     function pickOpening(room, other, attempt) {
       const p = center(room);
       const q = center(other);
@@ -345,8 +537,8 @@
       // Сторона, обращённая к соседу; на повторных попытках — вторая по близости.
       const horizontalFirst = Math.abs(dx) - (room.w + other.w) / 2 >
                               Math.abs(dy) - (room.h + other.h) / 2;
-      const useX = attempt % 2 === 0 ? horizontalFirst : !horizontalFirst;
-      const side = useX ? (dx > 0 ? 1 : 3) : (dy > 0 ? 2 : 0);
+      const useX = room.plan ? gateSide(room, dx, dy, attempt) % 2 === 1 : attempt % 2 === 0 ? horizontalFirst : !horizontalFirst;
+      const side = room.plan ? gateSide(room, dx, dy, attempt) : useX ? (dx > 0 ? 1 : 3) : (dy > 0 ? 2 : 0);
       const same = openings.filter((o) => o.rooms[0] === room.id && o.side === side);
       const reusable = same.filter((o) => o.outer);
       if (reusable.length && rng.chance(0.5)) return rng.pick(reusable);
@@ -362,7 +554,7 @@
         const ox = x + nx;
         const oy = y + ny;
         if (ox < 1 || oy < 1 || ox > W - 2 || oy > H - 2) continue;
-        if (ring[idx(ox, oy)] || owner[idx(ox, oy)] >= 0) continue;
+        if (ring[idx(ox, oy)] || owner[idx(ox, oy)] >= 0 || (room.plan && !room.gates.has(idx(ix, iy)))) continue;
         if (same.some((o) => Math.abs(o.x - x) + Math.abs(o.y - y) <= 1)) continue;
         found.push({
           x, y, side, horizontal: useX, rooms: [room.id],
@@ -477,7 +669,7 @@
     /* Этаж 3: пара тупиковых комнат со входом сверху или снизу остаётся без петель —
      * одна станет тайником. Сперва те, вход в которые виден снаружи. */
     const deadEnds = floor !== MEDICINE_FLOOR ? [] : linkable
-      .filter((r) => r.role === 'room')
+      .filter((r) => r.role === 'room' && !r.plan)
       .map((room) => ({ room, ways: openings.filter((o) => o.rooms[0] === room.id) }))
       .filter(({ ways }) => ways.length === 1 && !ways[0].horizontal)
       .sort((a, b) => (b.ways[0].side === 2) - (a.ways[0].side === 2))
@@ -512,7 +704,7 @@
       for (const p of o.inner) reserved[idx(p.x, p.y)] = 1;
     }
     shapeRooms();
-    return { tiles, rooms, openings, corridor, reserved, loops, rift };
+    return { tiles, rooms, openings, corridor, reserved, loops, rift, apart };
 
     /* Срезанные углы и опоры арены, чтобы комнаты не были одинаковыми коробками. */
     function shapeRooms() {
@@ -521,7 +713,7 @@
         for (const [x, y] of cells) tiles[idx(x, y)] = WALL;
       };
       for (const r of rooms) {
-        if (r.role === 'lair' || r.rift || r.w < 5 || r.h < 5) continue;
+        if (r.role === 'lair' || r.rift || r.plan || r.w < 5 || r.h < 5) continue;
         const x2 = r.x + r.w - 1;
         const y2 = r.y + r.h - 1;
         const corners = [[r.x, r.y, 1, 1], [x2, r.y, -1, 1], [r.x, y2, 1, -1], [x2, y2, -1, -1]];
@@ -566,7 +758,8 @@
   }
 
   function populate(rng, floor, plan, layout, swarmRng) {
-    const { tiles, rooms, openings, reserved, corridor, loops, rift } = layout;
+    const { tiles, rooms, openings, reserved, corridor, loops, rift, apart } = layout;
+    const planned = rooms.filter((r) => r.plan);
     const isFloor = (x, y) => inside(x, y) && tiles[idx(x, y)] === FLOOR;
     const isWall = (x, y) => !inside(x, y) || tiles[idx(x, y)] === WALL;
     const taken = new Uint8Array(W * H);   // клетка занята чем угодно
@@ -612,13 +805,13 @@
     const lair = rooms.find((r) => r.role === 'lair');
     const arena = rooms.find((r) => r.role === 'arena');
     if (lair) centers[lair.id] = { x: lair.x + (lair.w >> 1), y: lair.back };
-    const fields = rooms.map((r) => (r.role === 'room' && !r.rift ? distances(centers[r.id].x, centers[r.id].y, isFloor) : null));
+    const fields = rooms.map((r) => (r.role === 'room' && !r.rift && !r.plan ? distances(centers[r.id].x, centers[r.id].y, isFloor) : null));
     const farthest = (skip) => {
       let top = null;
       for (const a of rooms) {
         if (!fields[a.id] || a === skip) continue;
         for (const b of rooms) {
-          if (floor === MAX_FLOOR ? b !== lair : b.id <= a.id || b.rift || b === skip) continue;
+          if (floor === MAX_FLOOR ? b !== lair : b.id <= a.id || b.rift || b.plan || b === skip) continue;
           const d = fields[a.id][idx(centers[b.id].x, centers[b.id].y)];
           if (!top || d > top.d) top = { a, b, d };
         }
@@ -656,7 +849,7 @@
     reserved[idx(start.x, start.y)] = 1;
 
     const fromStart = distances(start.x, start.y, isFloor);
-    let totalFloor = tiles.reduce((n, t) => n + (t === FLOOR ? 1 : 0), 0);
+    let totalFloor = tiles.reduce((n, t, c) => n + (t === FLOOR && !apart[c] ? 1 : 0), 0);
     if (fromStart.reduce((n, d) => n + (d >= 0 ? 1 : 0), 0) !== totalFloor) return null;
     const dragon = lair ? { type: 'dragon_sick', ...centers[lair.id] } : null;
     const goal = arena ? pickExit() : centers[goalRoom.id];
@@ -782,8 +975,30 @@
     // Цель считается преградой, чтобы лестницу и выход всегда можно было обойти.
     if (!occupy([{ x: goal.x, y: goal.y, solid: true, reach: true }])) return null;
 
-    const ordinary = rooms.filter((r) => r.role === 'room' && r !== startRoom && !r.rift && r !== secret?.room);
+    const inPlan = new Uint8Array(W * H);
+    for (const r of planned) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) inPlan[idx(x, y)] = 1;
+    /* Внутри плана проход могут закрывать ящики и враги — так задумано. Снаружи всё обязано остаться доступным, в обход и без мостов. */
+    function settle(solid) {
+      for (const p of solid) blocked[idx(p.x, p.y)] = 1;
+      const reached = countReached();
+      const ok = tiles.every((t, c) => t !== FLOOR || blocked[c] || mark[c] === round || inPlan[c] || (secret && contains(secret.room, { x: c % W, y: Math.floor(c / W) }))) &&
+        mustReach.every(accessible);
+      if (!ok) for (const p of solid) blocked[idx(p.x, p.y)] = 0;
+      else {
+        blockedCount += solid.length;
+        totalFloor = reached + blockedCount;
+      }
+      return ok;
+    }
+    for (const r of planned) {
+      const items = r.items.map((i) => asItem(i.type, i.x, i.y));
+      if (!settle(items.filter((i) => i.solid))) return null;
+      for (const i of items) { taken[idx(i.x, i.y)] = 1; record(i); }
+    }
+
+    const ordinary = rooms.filter((r) => r.role === 'room' && r !== startRoom && !r.rift && !r.plan && r !== secret?.room);
     const inner = ordinary.filter((r) => r !== goalRoom);
+    if (!inner.length) return null;
 
     if (medicine) {
       occupy([{ x: medicine.x, y: medicine.y }]);
@@ -854,13 +1069,14 @@
     // ----- тематические комнаты -----
     const elite = plan.elites[floor];
     const hostile = ordinary.filter((r) => r !== campRoom);
+    if (hostile.length < (floor === MAX_FLOOR ? 1 : 2)) return null; // планы заняли почти все комнаты
     const usedThemes = new Set();
     let den = null;
     if (elite === 'rat_mother') {
       den = rng.shuffle(hostile).find((r) => applyTheme('rat_den', r));
       if (!den) return null;
     }
-    const wantedThemes = Math.min(rng.int(3, 5), hostile.length - 1);
+    const wantedThemes = Math.min(rng.int(3, 5), hostile.length - (floor === MAX_FLOOR && planned.length ? 0 : 1)); // на 5 этаже простой остаётся комната с костром
     for (const room of rng.shuffle(hostile)) {
       if (usedThemes.size >= wantedThemes) break;
       if (room.theme) continue;
@@ -872,7 +1088,7 @@
       }
     }
 
-    if (usedThemes.size < 2) return null; // безликий этаж не берём
+    if ((!usedThemes.size && floor !== MAX_FLOOR) || usedThemes.size + planned.length < 2) return null; // безликий этаж не берём
 
     function applyTheme(id, room) {
       const theme = THEMES[id];
@@ -965,7 +1181,8 @@
       const from = objects.length;
       stamp.some((rows) => putStamp(rows, 'wall', home));
       for (const [type, min, max] of scatter) for (let n = rng.int(min, max); n > 0; n--) putObject(type, home);
-      const others = inner.filter((r) => r !== home && r !== campRoom);
+      let others = inner.filter((r) => r !== home && r !== campRoom);
+      if (!others.length) others = hostile.filter((r) => r !== home); // планы заняли этаж: годится и комната с лестницей
       for (const [type, n] of abroad) for (let k = 0; k < n && others.length; k++) rng.shuffle(others).some((r) => putObject(type, r));
       return objects.slice(from).map((o) => ({ x: o.x, y: o.y }));
     }
@@ -1011,6 +1228,55 @@
       used[type] = (used[type] || 0) + 1;
       left -= ENEMIES[type].cost;
     };
+    let herds = 0; // цена мелочи в планах
+    if (!planned.every(settlePlan)) return null;
+
+    /* Враги плана — на свои места. Пара из списка связок — отряд. */
+    function settlePlan(room) {
+      const safe = (p) => {
+        const d = fromStart[idx(p.x, p.y)];
+        return (d < 0 ? Math.abs(p.x - start.x) + Math.abs(p.y - start.y) : d) >= MIN_ENEMY_DISTANCE;
+      };
+      const here = [];
+      for (const { at, type, swarm } of room.foes) {
+        const p = room.spots[at];
+        if (!safe(p) || taken[idx(p.x, p.y)]) return false;
+        let group = [p];
+        if (SWARMS[type]) {
+          const [lo, hi] = SWARMS[type].size[floor];
+          const size = rng.int(lo, hi);
+          for (let q = 0; q < group.length; q++) {
+            for (const [dx, dy] of rng.shuffle(DIRS)) {
+              const n = { x: group[q].x + dx, y: group[q].y + dy };
+              if (group.length < size && contains(room, n) && available(n.x, n.y) && safe(n) && !Object.values(room.spots).some((s) => s.x === n.x && s.y === n.y) &&
+                !group.some((g) => g.x === n.x && g.y === n.y)) group.push(n);
+            }
+          }
+          if (group.length < lo) return false;
+          packs++;
+          group = group.map((g) => ({ ...g, pack: packs, ...(swarm ? { swarm } : {}) }));
+          if (type === 'larva') { const traits = [rng.pick(Object.keys(TRAITS).filter((id) => TRAITS[id].only === 'larva'))]; for (const g of group) g.traits = traits.slice(); }
+        }
+        if (type === 'mimic') {
+          const has = (t) => room.items.some((i) => i.type === t);
+          p.disguise = has('bookshelf') && !has('chest') ? 'bookshelf' : 'chest';
+          if (!isSuspicious({ tiles, rooms, openings, objects }, p.disguise, p.x, p.y)) return false; // притвориться нечем
+        }
+        if (!swarm && !settle(group)) return false;
+        for (const g of group) taken[idx(g.x, g.y)] = 1;
+        here.push(...group.map((g) => ({ type, ...g })));
+        if (swarm) herds += ENEMIES[type].cost;
+        else spend(type);
+      }
+      for (const [a, b] of SQUADS.pairs) {
+        const one = here.find((e) => e.type === a && !e.squad);
+        const two = one && here.find((e) => e.type === b && !e.squad && Math.max(Math.abs(e.x - one.x), Math.abs(e.y - one.y)) <= PLAN_RULES.near);
+        if (two) one.squad = two.squad = ++squads;
+      }
+      enemies.push(...here);
+      return true;
+    }
+
     if (rift && between(ENEMIES.skeleton_archer.floors, floor)) { // разлом без стрелка — просто дыра
       if (!placeSniper('skeleton_archer')) return null;
       spend('skeleton_archer');
@@ -1021,9 +1287,9 @@
       if (!options.length) break;
       if (rng.chance(SQUADS.chance) && placeSquad()) continue;
       const type = rng.pick(options);
-      if (type === 'mimic' || (rift && RIFT_ENEMIES.includes(type) && (type === 'skeleton_archer' || rng.chance(0.4)))) {
+      if (type === 'mimic' || (rift && RIFT_ENEMIES.includes(type) && type !== 'skeleton_archer' && rng.chance(0.4))) { // лучник у разлома уже есть, прочие живут в других комнатах
         if (type === 'mimic' ? placeMimic() : placeSniper(type)) spend(type);
-        else if (type === 'mimic' || type === 'skeleton_archer') options = options.filter((t) => t !== type);
+        else if (type === 'mimic') options = options.filter((t) => t !== type);
         continue;
       }
       const open = rng.shuffle(hostile.filter((r) => groups.get(r) < capacity(r) &&
@@ -1038,13 +1304,14 @@
       spend(type);
     }
     if (left > 1) return null;
+    if (enemies.length + [boss, npc, dragon].filter(Boolean).length > SWARMS.limit) return null; // мелочь из планов
 
     /* Двое, которым есть что делать вместе, — в одну комнату и рядом. */
     function placeSquad() {
-      const pairs = SQUADS.pairs.filter((pair) => pair.every((t) => options.includes(t) && !(rift && t === 'skeleton_archer')) && // у разлома лучники на том берегу
+      const pairs = SQUADS.pairs.filter((pair) => pair.every((t) => options.includes(t)) &&
         pair.reduce((sum, t) => sum + ENEMIES[t].cost, 0) <= left);
       if (!pairs.length) return false;
-      const pair = rng.pick(pairs);
+      const pair = pairs[0] === SQUADS.pairs[0] && rng.chance(SQUADS.favor) ? pairs[0] : rng.pick(pairs);
       const homes = rng.shuffle(hostile.filter((r) => (groups.get(r) === 0 || groups.get(r) + 2 <= capacity(r)) &&
         (!r.theme || pair.every((t) => THEMES[r.theme].enemies.includes(t))))).sort((a, b) => groups.get(a) - groups.get(b));
       const room = homes.find((r) => placeGroup(pair[0], r));
@@ -1128,7 +1395,7 @@
       const rng = swarmRng;
       const groupsOf = (t) => new Set(enemies.filter((e) => e.type === t).map((e) => e.pack)).size;
       const total = () => enemies.length + [boss, npc, dragon].filter(Boolean).length;
-      let left = SWARM_BUDGET[floor];
+      let left = SWARM_BUDGET[floor] - herds;
       let kinds = ['rats', 'larva'];
       const strays = Object.keys(TRAITS).filter((id) => TRAITS[id].only === 'larva');
       for (let turn = 0; ; turn++) {
@@ -1151,7 +1418,7 @@
 
     // ----- обстановка обычных комнат и коридоров -----
     const common = Object.keys(OBJECTS).filter((t) => OBJECTS[t].weight > 0 && between(OBJECTS[t].floors, floor));
-    const plain = rooms.filter((r) => r.role === 'room' && !r.theme && !r.rift && r !== secret?.room);
+    const plain = rooms.filter((r) => r.role === 'room' && !r.theme && !r.rift && !r.plan && r !== secret?.room);
     for (const room of plain) {
       const types = room === startRoom ? common.filter((t) => !OBJECTS[t].hazard) : common;
       const amount = Math.max(2, Math.round((room.w * room.h) / 9)) + rng.int(0, 1);
@@ -1192,7 +1459,7 @@
     /* Рычаг — на фасаде в другой комнате, под ним остаётся свободная клетка. */
     function placeLever() {
       const { entry } = secret;
-      const spots = rooms.filter((r) => r !== startRoom && r !== secret.room).map((r) => cellsOf(r).filter((p) =>
+      const spots = rooms.filter((r) => r !== startRoom && r !== secret.room && !r.plan).map((r) => cellsOf(r).filter((p) =>
         isWall(p.x, p.y - 1) && free(p.x, p.y) && Math.max(Math.abs(p.x - entry.x), Math.abs(p.y - 1 - entry.y)) > 1))
         .filter((cells) => cells.length);
       if (!spots.length) return null;
@@ -1208,8 +1475,29 @@
       objects.push({ type: 'door', x: o.x, y: o.y, blocks: false, opaque: true, horizontal: o.horizontal });
     }
 
+    if (!noteSpot()) return null;
+
     const swarm = placeSwarms();
     if (floor >= MAX_FLOOR - 1 && !dress(LAIRS[plan.boss], createRng(plan.dress))) return null;
+
+    /* Есть ли где лежать записке: стол, к которому подойдёшь, или пустые 3x3 под новый (см. Reading.place). */
+    function noteSpot() {
+      countReached();
+      const seen = (c) => mark[c] === round;
+      const things = new Set(objects.map((o) => idx(o.x, o.y)));
+      const solid = new Set(objects.filter((o) => o.blocks || o.type === 'spike_trap').map((o) => idx(o.x, o.y)));
+      return rooms.some((r) => {
+        if (r.role !== 'room' || r.rift || r === secret?.room) return false;
+        if (objects.some((o) => o.type === 'table' && contains(r, o) && STEPS.some((s) => seen(idx(o.x, o.y) + s)))) return true;
+        for (let y = r.y + 1; y < r.y + r.h - 1; y++) {
+          for (let x = r.x + 1; x < r.x + r.w - 1; x++) {
+            if (available(x, y) && seen(idx(x, y)) && !things.has(idx(x, y)) &&
+              DIRS8.every(([dx, dy]) => isFloor(x + dx, y + dy) && !solid.has(idx(x + dx, y + dy)))) return true;
+          }
+        }
+        return false;
+      });
+    }
 
     /* Обстановка босса в арене и его след этажом выше. Идёт последней и со своими случайными числами. */
     function dress(lair, rng) {
@@ -1226,6 +1514,9 @@
       }
       return true;
     }
+    const walls = markWalls(decorateWalls());
+    const signs = elite ? ELITES[elite] : {};
+    if (!trace.length && (signs.stamp || signs.room || signs.floor || signs.marks)) return null; // об элите ничто не предупредит
     return {
       w: W, h: H, floor, tiles, start, goal, objects,
       stairs: lair ? null : goal, exit: lair ? { x: goal.x, y: goal.y } : null, dragon,
@@ -1234,13 +1525,13 @@
       rooms: rooms.map((r) => ({
         id: r.id, x: r.x, y: r.y, w: r.w, h: r.h, role: r.role, theme: r.theme || null,
         start: r === startRoom, camp: r === campRoom, medicine: !!medicine && r === secret.room, rift: !!r.rift,
-        secret: r === secret?.room,
+        secret: r === secret?.room, ...(r.plan ? { plan: r.plan.id, turn: r.turn, flip: r.flip } : {}),
       })),
       rift: rift ? {
         room: rift.room.id, chasm: rift.chasm, covers,
         near: banks.near.map(({ x, y }) => ({ x, y })), far: banks.far.map(({ x, y }) => ({ x, y })),
       } : null,
-      walls: markWalls(decorateWalls()),
+      walls,
       trace: trace.length ? { elite, cells: trace } : null,
       openings: passages.map((o) => ({ x: o.x, y: o.y, horizontal: o.horizontal })),
       danger: { budget, spent: budget - left, swarm },
@@ -1314,15 +1605,18 @@
     if (rat) for (const e of map.enemies) if (e.type === 'rats' && e.pack === rat.pack) e.sick = true;
   }
 
-  /* options.boss — кто ждёт на 5 этаже, вместо выбранного по seed (для проверок). */
+  /* options — для проверок: boss — кто ждёт на 5 этаже вместо выбранного по seed; plans — id планов вместо очереди забега. */
   function generate(seed, floor, options = {}) {
     const s = String(seed);
     const f = Number(floor);
     if (!Number.isInteger(f) || f < 1 || f > MAX_FLOOR) throw new RangeError('Этаж должен быть от 1 до 5');
     const plan = Object.assign(runPlan(s), { dress: s + '|' + f + '|dress' }, options.boss && { boss: options.boss });
+    const queue = options.plans ? options.plans.map((id) => PLANS.find((p) => p.id === id)) : planQueues(s)[f];
+    let picks = [];
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      if (attempt % PLAN_PATIENCE === 0) picks = pickPlans(createRng(s + '|' + f + '|plans'), f, queue, plan.riftFloors.includes(f), attempt / PLAN_PATIENCE);
       const rng = createRng(s + '|' + f + '|' + attempt);
-      const layout = createLayout(rng, f, plan.riftFloors.includes(f));
+      const layout = createLayout(rng, f, plan.riftFloors.includes(f), picks);
       const map = layout && populate(rng, f, plan, layout, createRng(s + '|' + f + '|swarm'));
       if (map) {
         giveTraits(map, s, f);

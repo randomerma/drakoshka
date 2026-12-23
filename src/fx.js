@@ -21,7 +21,7 @@
     flask_acid: ['120,220,50', '#b4f060', 'bubbles', 'flask'], flask_fire: ['255,125,20', '#ffb04a', 'flames', 'flask'], flask_smoke: ['170,165,185', '#dcd8e8', 'puffs', 'flask'],
     cocoons: ['60,40,70', '#d0a8e8', 'hole', 'web'], flasks: ['60,40,70', '#b4f060', 'hole', 'flask'],
     swell: ['190,215,20', '#eaff5a', 'bubbles', 'pop'],
-    hook: ['150,175,200', '#dbe8f4', 'cable', 'hook'], aim: ['255,225,74', '#ffe14a', 'ray', 'eye'],
+    hook: ['150,175,200', '#dbe8f4', 'cable', 'hook'], pounce: ['255,110,85', '#ffa08c', 'rings', 'leap'], aim: ['255,225,74', '#ffe14a', 'ray', 'eye'],
     summon: ['60,40,70', '#d0a8e8', 'hole', 'paw'], sack: ['60,40,70', '#d0a8e8', 'hole', 'paw'],
   };
   const lookOf = (attack) => TELEGRAPH[attack] || TELEGRAPH.smash;
@@ -230,6 +230,38 @@
     g.restore();
   }
 
+  /* Дуга прыжка: от прыгуна к отмеченной клетке, точки бегут к ней. */
+  function arc(g, box, from, to, time) {
+    const { s, px } = box;
+    const [x0, y0] = center(box, from);
+    const [x1, y1] = center(box, to);
+    const top = Math.min(y0, y1) - s * (0.5 + Math.hypot(to.x - from.x, to.y - from.y) * 0.22);
+    const at = (t) => [x0 + (x1 - x0) * t, (1 - t) ** 2 * (y0 - s * 0.3) + 2 * t * (1 - t) * top + t * t * y1];
+    const n = Math.max(6, Math.round(Math.hypot(x1 - x0, y1 - y0) / s * 3.5));
+    const run = time ? (time / 260) % 1 : 0;
+    for (const [grow, color] of [[px * 1.2, '#0d0a0d'], [0, '#ffa08c']]) {
+      g.fillStyle = color;
+      for (let i = 0; i < n; i++) {
+        const t = (i + run) / n;
+        if (t > 0.93) continue;
+        const [x, y] = at(t);
+        g.beginPath();
+        g.arc(x, y, px * 1.5 + grow, 0, TAU);
+        g.fill();
+      }
+      const [bx, by] = at(0.9);
+      const a = Math.atan2(y1 - by, x1 - bx);
+      g.save();
+      g.translate(x1, y1);
+      g.rotate(a);
+      g.beginPath();
+      g.moveTo(s * 0.1 + grow, 0);
+      g.lineTo(-s * 0.17 - grow, -s * 0.15 - grow);
+      g.lineTo(-s * 0.17 - grow, s * 0.15 + grow);
+      g.fill();
+      g.restore();
+    }
+  }
   /* Луч прицела от стрелка до конца линии: тонкий пунктир бежит к герою. */
   function sight(g, box, from, cells, time) {
     const { px, s } = box;
@@ -1052,7 +1084,7 @@
 
   root.Fx = {
     acid, aura, thread, strand, rising, plea,
-    telegraph, countdown, sight, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, lead, hinder, pointer, pointerAt,
+    telegraph, countdown, sight, arc, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, lead, hinder, pointer, pointerAt,
     text, ring, burst, slash, coins, arrow, bolt, chain, tongue, hook, blast, lob, knives, whirl, pillar, trail, flash,
   };
 })(window);

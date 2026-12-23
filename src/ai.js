@@ -1355,6 +1355,7 @@
       }
       if (inside(w, cells)) w.areaHit(e, R.BOSS.brazier, R.BOSS.areaDc, 'brazier_throw');
       if (w.s.over) return;
+      for (const p of cells) if (w.obj[cell(p)] && w.obj[cell(p)].type === 'crate') w.smashObject(w.obj[cell(p)], false); // угли сжигают ящики
       for (const p of cells) w.igniteOil(cell(p), e.type);
       w.ignite(cells.map(cell).filter((c) => !w.solid(c)), R.BOSS.brazierFire, e.type);
     },
@@ -1543,7 +1544,7 @@
 
   // ---------- Крючник, Налётчица, «Зоркий» — в movers.js ----------
 
-  const Movers = MoverKit.create({ DIRS8, near, around, dist, cell, point, corner, dirTo, aligned, field, terrain, openSteps, approach, seals, areaAt,
+  const Movers = MoverKit.create({ DIRS8, near, around, dist, cell, point, corner, dirTo, aligned, field, terrain, approach, moveToward, seals, areaAt,
     announce, escapable, isChoke, trait });
   Object.assign(STRIKES, Movers.STRIKES);
   for (const id of Object.keys(Movers.STRIKES)) ROOTED.add(id);
@@ -1644,6 +1645,7 @@
       const quick = e.mode === 'search' && seen;
       notice(w, e);
       if (quick) fight(w, e); // ищущий настороже и хода не теряет
+      else if (seen) Movers.greet(w, e);
       return;
     }
     if (e.type === 'rats' && followScent(w, e)) return;

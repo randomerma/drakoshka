@@ -635,6 +635,36 @@
     return canvas;
   }
 
+  /* Мост — упавшая колонна: тот же рисунок, положенный набок и вытянутый на n клеток, основание слева, верхушка справа. */
+  const spans = new Map();
+  function spanOf(img, n, leaning) {
+    if (!spans.has(img)) spans.set(img, {});
+    const made = spans.get(img);
+    if (made[n]) return made[n];
+    const flat = document.createElement('canvas');
+    flat.width = flat.height = 64;
+    const f = flat.getContext('2d');
+    f.imageSmoothingEnabled = false;
+    f.translate(32, 32);
+    f.rotate(Math.PI / 2 + (leaning ? -0.22 : 0)); // на рисунке колонна чуть наклонена
+    f.drawImage(img, -32, -32.5, 64, 64);
+    const canvas = document.createElement('canvas');
+    const [w, h] = [canvas.width, canvas.height] = [Math.round((n + 0.7) * 64), 46];
+    const g = canvas.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    const [top, tall] = leaning ? [20, 28] : [12, 40];
+    const [side, thick] = leaning ? [25, 15] : [20, 24]; // ствол без полей
+    const parts = Math.round((w - 32) / 50); // повторы ствола
+    const step = (w - 32) / parts;
+    for (let i = 0; i < parts; i++) g.drawImage(flat, 17, side, 29, thick, 16 + Math.floor(i * step), 7, Math.ceil(step), h - 14);
+    g.drawImage(flat, 4, top, 14, tall, 0, 0, 20, h);
+    g.drawImage(flat, 46, top, 14, tall, w - 20, 0, 20, h);
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = 'rgba(214,200,186,.24)'; // светлее пропасти: по нему ходят
+    g.fillRect(0, 0, w, h);
+    return (made[n] = canvas);
+  }
+
   // ---------- вид ----------
 
   /* Поправка размера: у рисунков разные поля, а крупные враги должны читаться крупными. */
@@ -674,7 +704,7 @@
     const view = {
       sprites, loaded, dirty: true, onTexture: null,
       cell: 32, x: W / 2, y: H / 2, // cell — пиксели экрана на клетку, x/y — клетка в центре
-      setState, updateLights, resize, screenToCell, zoomAt, fitCell, draw, origin: () => origin(),
+      setState, updateLights, resize, screenToCell, zoomAt, fitCell, draw, drawBridge, origin: () => origin(),
     };
     let state = null; // { map, hero, explored, visible, opened, reveal }
 
@@ -695,11 +725,13 @@
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rock[idx(x, y)] = touchesFloor(x, y) ? 0 : 1;
       for (const w of state.map.walls) facades.set(idx(w.x, w.y), w);
       chasms.clear();
+      const bridged = new Set((state.map.bridges || []).flatMap((b) => b.cells).map((p) => idx(p.x, p.y))); // под мостом видна пропасть
+      const gap = (c) => state.map.tiles[c] === CHASM || bridged.has(c);
       state.map.tiles.forEach((t, c) => {
-        if (t !== CHASM) return;
+        if (!gap(c)) return;
         const x = c % W;
         const y = (c - x) / W;
-        const open = (dx, dy) => inside(x + dx, y + dy) && state.map.tiles[idx(x + dx, y + dy)] === CHASM;
+        const open = (dx, dy) => inside(x + dx, y + dy) && gap(idx(x + dx, y + dy));
         chasms.set(c, chasmTile(open, x, y));
       });
       updateLights();
@@ -736,6 +768,25 @@
           }
         }
       }
+    }
+
+    /* Мост b — { from, cells }; box — как в paintGround; alpha меньше 1 — только намечен. */
+    function drawBridge(g, { s, ox, oy }, { from, cells }, alpha = 1) {
+      const img = spanOf(sprites.column, cells.length, !!loaded.column);
+      const [a, z] = [cells[0], cells[cells.length - 1]];
+      const [w, h] = [img.width / 64 * s, img.height / 64 * s];
+      g.save();
+      g.globalAlpha = alpha;
+      g.imageSmoothingEnabled = false;
+      g.translate(ox + ((a.x + z.x) / 2 + 0.5) * s, oy + ((a.y + z.y) / 2 + 0.5) * s);
+      if (alpha === 1) { // тень уходит вниз, в пропасть
+        g.fillStyle = 'rgba(0,0,0,.5)';
+        const wide = a.x !== from.x;
+        g.fillRect(-(wide ? w : h) / 2 + s * 0.06, -(wide ? h : w) / 2 + s * 0.12, wide ? w : h, wide ? h : w);
+      }
+      g.rotate(Math.atan2(a.y - from.y, a.x - from.x));
+      g.drawImage(img, -w / 2, -h / 2, w, h);
+      g.restore();
     }
 
     function resize() {
@@ -846,7 +897,7 @@
       for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) {
           if (!known(x, y)) continue;
-          if (isFloor(x, y)) {
+          if (isFloor(x, y) && !chasms.has(idx(x, y))) {
             tile(floorName(map, x, y), x, y);
             g.fillStyle = 'rgba(6,4,8,.42)'; // тень под стеной
             if (isWall(x, y - 1)) g.fillRect(ox + x * s, oy + y * s, s, px * 3);
@@ -875,6 +926,15 @@
           if (!isWall(x - 1, y)) g.fillRect(ox + x * s, oy + y * s, px, s);
           if (!isWall(x + 1, y)) g.fillRect(ox + (x + 1) * s - px, oy + y * s, px, s);
         }
+      }
+
+      for (const b of map.bridges || []) {
+        g.save();
+        g.beginPath();
+        for (const p of [b.from, ...b.cells, b.to]) if (known(p.x, p.y)) g.rect(ox + p.x * s, oy + p.y * s, s, s);
+        g.clip();
+        drawBridge(g, o, b);
+        g.restore();
       }
 
       const { stairs } = map;

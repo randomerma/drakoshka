@@ -10,6 +10,7 @@
  * score(state) → { gold, floors, foes, ending, total };
  * marks(state) → { foes: [{ id, x, y }], clues: [{ what: crack|mimic, x, y }] } — что отметить чертам watchful и delver (feats.js);
  * canStep(state, from, to) — шагнёт ли герой с клетки from на соседнюю to: угол открыт, пол свободен (яма — нет, ей нужен confirm);
+ * bridge(state, x, y) → { cells, to } | null — какой мост ляжет, если толкнуть колонну на x, y;
  * isNear(state, a, b) — соседи ли клетки для удара, толчка и обыска: рядом по 8 направлениям и угол не закрыт;
  * sweep(state) → null или { targets: [{ id, x, y, via, risky }] } — кого можно ударить «Размахом»: via — клетка, куда герой сперва шагнёт
  * (null — враг уже вплотную), risky — там огонь, ловушка или объявленный удар, а другой клетки нет;
@@ -68,6 +69,8 @@
  *         Крючник, Налётчица, «Зоркий» — поля в шапке movers.js; Налётчица после отскока open два хода героя подряд;
  *         shown — выдал себя выстрелом из темноты: пока shown >= turn, его клетка есть в visible(state) и лук достаёт до неё с любого расстояния
  *         brood — номер призвавшего (награды нет); fresh — только вышел, первый ход пропустит
+ *   map.bridges: [ { from, to, cells } ] — упавшие колонны поперёк пропасти: cells — её клетки, теперь это пол (map.tiles); from — где стояла
+ *         колонна (щебень), to — другой берег. Нет поля — мостов нет (и старое сохранение)
  *   goo: [ { x, y, left } ] — вязкие лужи клейких личинок: первая попытка выйти тратит ход (message stuck), вторая удаётся;
  *         mired у героя или врага — уже выдирается, следующий шаг выйдет
  *   acid: [ { x, y, left } ] — едкие лужи Алхимика: урон в конце хода всем, кто в них стоит (cause acid_pool)
@@ -108,8 +111,10 @@
  *   free_step { }                                после удачного толчка можно сделать шаг
  *   sweep     { step }                           «Размах»: можно выбрать следующую цель, step — цел ли шаг
  *   shift     { what: crate, from, to, fell }    ящик сдвинут; fell — упал в яму и исчез
- *   tip       { x, y, cells }                    жаровню опрокинули: угли на cells (дальше damage, fire); на её месте щебень
+ *   tip       { x, y, cells }                    жаровню опрокинули: угли на cells (дальше damage, break crate с добычей, fire); на её месте щебень
  *   topple    { from, cells }                    колонна упала на cells (дальше damage); на её месте обломок (break column)
+ *   bridge    { from, to, cells }                колонна достала до другого берега: сразу после topple и break column; cells — теперь пол,
+ *             на месте колонны не обломок, а щебень
  *   swap      { who, target, from, to, success } обмен местами: who встал с from на to, target ('hero' или номер врага) — с to на from.
  *             success: false — герой устоял, все на местах. Событий move при обмене нет. Перед swap — два roll contest,
  *             у шамана со своим бойцом и у врага с личинкой (она пропускает своих) бросков нет. После обмена у героя всегда есть ход до удара по области
@@ -150,11 +155,12 @@
  *             Пряха: web, sting, drop; Алхимик: flask_acid, flask_fire, flask_smoke (from — откуда бросок); их события — docs/bosses-events.md;
  *             chain, spin, brazier_throw, leap босс (from — клетка жаровни, которую он бросит), charge Мать Крыс,
  *             knives Гаррик, spit Микроб, tongue мимик (дальше damage cause tongue, pull, move how: pulled, grab либо opening),
- *             hook Крючник, aim «Зоркий» из темноты (from — его клетка: там горят глаза), dragon_fire дракошка. Объявлено разом не больше двух, не считая дракошки
+ *             hook Крючник, pounce Налётчица (cells — одна клетка, где стоял герой), aim «Зоркий» из темноты (from — его клетка: там горят глаза), dragon_fire дракошка. Объявлено разом не больше двух, не считая дракошки
  *   strike    { who, attack, cells }              телеграфированный удар состоялся. Дальше: leap — move how: leap (кроме
  *             случая, когда сесть некуда), break разбитой мебели (what — любой тип предмета), damage, opening;
  *             charge — move how: dash, потом collide или damage; brazier_throw — break { what: brazier } на from, fire;
- *             hook — move how: dash (промах — opening; яма — fall, death; масло — fire и damage), потом attack; aim — glimpse, attack style: shoot,
+ *             pounce — move how: leap, потом attack и отход dash либо opening; прыжок сорван — ничего;
+ *             hook — move how: dash (промах — opening; яма и конец линии над пропастью — fall, death; масло — fire и damage), потом attack; aim — glimpse, attack style: shoot,
  *             а если герой ушёл с линии, после strike ничего нет;
  *             spit — infect. damage героя: cause — имя приёма (lightning, chain, spin, leap...), у smash — brute
  *   opening   { who }                             открыт для удара (e.open): промах громилы, прыжок босса, таран в преграду
@@ -1323,13 +1329,31 @@
         if (e && e.id) this.strip(e);
         if (this.s.over) return;
       }
+      for (const p of cells) { // ящики угли прожигают: содержимое — герою, клетка горит как обычная
+        const q = this.obj[cell(p)];
+        if (q && q.type === 'crate') this.smashObject(q);
+      }
       for (const p of cells) {
         const q = this.obj[cell(p)];
         if (q && (q.type === 'oil_puddle' || q.type === 'oil_barrel')) this.igniteOil(cell(p));
         else if (!this.solid(cell(p))) this.scorch(cell(p), R.FIRE.coals);
       }
     }
-    /* Повалить колонну: падает на две клетки от толкнувшего. */
+    /* Мост, который ляжет, если колонну o повалить в сторону dx, dy: { cells — клетки пропасти под ним, to — пол другого берега }.
+     * null — падает наискось, пропасти нет, до берега не достаёт или на пути преграда. */
+    bridgeFrom(o, dx, dy) {
+      if (dx && dy) return null;
+      const cells = [];
+      for (let k = 1; k <= R.PUSH.columnReach + 1; k++) {
+        const to = { x: o.x + dx * k, y: o.y + dy * k };
+        const c = cell(to);
+        if (this.tiles[c] === CHASM) cells.push(to);
+        else if (cells.length) return this.tiles[c] === FLOOR && !this.isPit(c) ? { cells, to } : null;
+        else if (this.tiles[c] === WALL || this.solid(c)) return null;
+      }
+      return null;
+    }
+    /* Повалить колонну: падает на две клетки от толкнувшего. Дотянулась до другого берега пропасти — остаётся мостом. */
     toppleColumn(o, dx, dy) {
       const cells = [];
       let at = xy(o);
@@ -1340,14 +1364,25 @@
         cells.push(to);
         at = to;
       }
-      this.changeObject(o, 'column_broken');
+      const bridge = this.bridgeFrom(o, dx, dy);
+      this.changeObject(o, bridge ? 'rubble' : 'column_broken');
       this.emit({ kind: 'topple', from: xy(o), cells: cells.map(xy) });
       this.emit({ kind: 'break', ...xy(o), what: 'column' });
+      if (bridge) this.layBridge(o, bridge);
       for (const p of cells) {
         const e = this.who[cell(p)];
         if (e && e.id && !this.s.over) this.hurtEnemy(e, this.dice('damage', 'hero', e.id, R.PUSH.column), 'column', 'hero');
       }
       this.noise(this.s.hero, R.NOISE.column, 'column');
+    }
+    /* Клетки пропасти под колонной становятся полом. Карта общая с прошлым состоянием, поэтому tiles и bridges заменяются целиком. */
+    layBridge(from, { cells, to }) {
+      const { map } = this.s;
+      map.tiles = map.tiles.slice();
+      for (const p of cells) map.tiles[cell(p)] = FLOOR;
+      this.tiles = map.tiles;
+      map.bridges = [...(map.bridges || []), { from: xy(from), to: xy(to), cells: cells.map(xy) }];
+      this.emit({ kind: 'bridge', from: xy(from), to: xy(to), cells: cells.map(xy) });
     }
     /* Удар врага по области задел обстановку: бочка улетает в сторону удара (без dx, dy разбивается на месте), хрупкое ломается. */
     wreck(e, cells, dx = 0, dy = 0) {
@@ -2720,6 +2755,15 @@
     return Items.refusal(new World(state), slot, { x, y }) === null;
   }
 
+  /* Какой мост ляжет, если герой толкнёт колонну на x, y: { cells, to } или null. */
+  function bridge(state, x, y) {
+    const { hero } = state;
+    if (state.over || !M.inside(x, y) || !isNear(state, { x, y }, hero)) return null;
+    const w = new World(state);
+    const o = w.obj[cell({ x, y })];
+    return o && o.type === 'column' ? w.bridgeFrom(o, x - hero.x, y - hero.y) : null;
+  }
+
   function canProbe(state, x, y) {
     if (state.over || state.choices.length || state.hero.freeStep || state.hero.sweep || !M.inside(x, y) || dist({ x, y }, state.hero) < 2) return false;
     const w = new World(state);
@@ -2770,5 +2814,5 @@
     };
   }
 
-  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, bridge, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

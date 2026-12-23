@@ -30,7 +30,7 @@
     crate:         { name: 'Ящик', blocks: true, opaque: false, floors: [1, 5], weight: 4, place: 'wall', group: 'Предметы', hint: 'Можно разбить или сдвинуть' },
     urn:           { name: 'Урна', blocks: true, opaque: false, floors: [1, 5], weight: 3, place: 'wall', group: 'Предметы', hint: 'Можно разбить' },
     cage:          { name: 'Клетка', blocks: true, opaque: false, floors: [1, 5], weight: 1, place: 'wall', group: 'Предметы', hint: 'Можно обыскать' },
-    column:        { name: 'Колонна', blocks: true, opaque: true, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, закрывает обзор' },
+    column:        { name: 'Колонна', blocks: true, opaque: true, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, закрывает обзор. Толчком ложится мостом через пропасть' },
     column_broken: { name: 'Обломок колонны', blocks: true, opaque: false, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, видно поверх' },
 
     oil_barrel:    { name: 'Бочка с маслом', blocks: true, opaque: false, floors: [1, 5], weight: 5, place: 'wall', hazard: true, group: 'Опасности', hint: 'Горючее. Можно разбить или сдвинуть' },
@@ -95,7 +95,7 @@
   const DANGER_BUDGET = [0, 6, 9, 12, 24, 25]; // индекс — номер этажа
   /* Связки: селятся рядом в одной комнате, цена — сумма. Второй стоит не дальше near клеток от первого. */
   const SQUADS = {
-    chance: 0.6, near: 3,
+    chance: 0.6, near: 3, favor: 0.9, // favor — как часто первую пару списка предпочитают прочим, если она возможна
     pairs: [
       ['shieldbearer', 'skeleton_archer'], ['shieldbearer', 'brute'],
       ['shaman', 'brute'], ['shaman', 'shieldbearer'], ['shaman', 'ghost'],
@@ -123,8 +123,8 @@
     shieldbearer:    { about: 'Вместо толчка может поменяться с вами местами.', answer: 'Держитесь спиной к стене, подальше от огня и масла.' },
     brute:           { about: 'Толстая шкура: каждый удар слабее на 2.', answer: 'Бейте, когда он промахнулся и открыт.' },
     shaman:          { about: 'Когда вы рядом, меняется местами со своим бойцом.', answer: 'Сначала уберите бойцов или стреляйте.' },
-    hookman:         { about: 'Бросает крюк по прямой до 5 клеток и подтягивает себя к вам.', answer: 'Уйдите с линии: пролетит мимо и откроется. Встаньте за ямой или маслом.' },
-    raider:          { about: 'Подбегает, бьёт и отбегает. Потом отдыхает и открыта.', answer: 'Догоняйте, пока отдыхает, или встаньте в узкий проход.' },
+    hookman:         { about: 'Сразу бросает крюк по прямой до 5 клеток и подтягивает себя к вам, даже над пропастью.', answer: 'Уйдите с линии: пролетит мимо и откроется, а над пропастью или ямой упадёт.' },
+    raider:          { about: 'Заметив вас, прыгает с 5 клеток, даже через пропасть. Бьёт, отбегает и отдыхает открытой.', answer: 'Сойдите с отмеченной клетки: промахнётся и откроется. Догоняйте, пока отдыхает.' },
     ghost:           { about: 'Раз за бой проходит сквозь вас и бьёт в спину.', answer: 'Устоять помогает сила: проход решает состязание.' },
     boss:            { about: 'Перехватывает вас и меняется местами: к жаровне, к стене или под прыжок.', answer: 'После перехвата сразу уходите с отмеченных клеток.' },
     sister_needle:   { about: 'После двух выстрелов меняет место и ставит капканы там, куда вы отступите.', answer: 'Столкните её на капкан или зажмите в углу.' },
@@ -218,6 +218,18 @@
   const KEYS = {
     x: 'crate', o: 'oil_barrel', u: 'urn', B: 'bookshelf', t: 'table', A: 'altar', I: 'column',
     i: 'column_broken', g: 'cage', b: 'brazier', '~': 'oil_puddle', '^': 'spike_trap', r: 'rubble', n: 'bones', s: 'guard_statue',
+  };
+
+  /* Предметы на схемах комнат-планов (src/rooms.js). Яма на этаже, где ям нет, становится пропастью. */
+  const PLAN_KEYS = {
+    O: 'pit', I: 'column', i: 'column_broken', x: 'crate', o: 'oil_barrel', b: 'brazier', '*': 'oil_puddle', '^': 'spike_trap', u: 'urn',
+    B: 'bookshelf', t: 'table', A: 'altar', g: 'cage', C: 'chest', r: 'rubble', n: 'bones', w: 'cobweb', m: 'mushrooms',
+  };
+  /* Сколько планов на этаже (индекс — этаж): [не меньше, не больше]; area — сколько клеток карты они могут занять вместе с запасом вокруг,
+   * при разломе меньше; largest — площадь самого большого; chests — сундуков в планах на этаж; near — на каком расстоянии пара из состава ещё отряд. */
+  const PLAN_RULES = {
+    count: [null, [2, 2], [2, 3], [2, 3], [2, 4], [1, 2]],
+    area: [0, 360, 360, 360, 400, 170], rift: 280, largest: [0, 90, 90, 90, 90, 56], chests: 2, near: 5,
   };
 
   /* Тематические комнаты.
@@ -317,5 +329,5 @@
     },
   };
 
-  return { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SWARM_BUDGET, SWARMS, SQUADS, TRAITS, INNATE, TRAIT_ODDS, KEEN, ELITES, LAIRS, MARKERS, TERRAIN, LOOKS, KEYS, THEMES };
+  return { OBJECTS, WALLS, ENEMIES, RIFT_ENEMIES, DISGUISES, DANGER_BUDGET, SWARM_BUDGET, SWARMS, SQUADS, TRAITS, INNATE, TRAIT_ODDS, KEEN, ELITES, LAIRS, MARKERS, TERRAIN, LOOKS, KEYS, PLAN_KEYS, PLAN_RULES, THEMES };
 });

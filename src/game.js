@@ -164,16 +164,17 @@
     effects.length = 0;
     focusHero();
   }
-  /* Стены меняются только вместе с тайником: тогда карта рисуется заново. */
+  /* Стены и пол меняются только вместе с тайником и мостом: тогда карта рисуется заново. */
   function rebuild(from) {
-    Object.assign(show.map, { tiles: from.tiles, walls: from.walls, secret: from.secret && { ...from.secret } });
+    Object.assign(show.map, { tiles: from.tiles, bridges: from.bridges, walls: from.walls, secret: from.secret && { ...from.secret } });
     look();
     relight(true);
     view.setState(scene);
   }
   function sync() {
     if (show.floor !== run.floor) return adoptFloor(run);
-    const opened = !!run.map.secret && run.map.secret.open !== show.map.secret.open;
+    const spans = (m) => (m.bridges || []).length;
+    const opened = (!!run.map.secret && run.map.secret.open !== show.map.secret.open) || spans(run.map) !== spans(show.map);
     for (const e of show.enemies) if (e.disguised === null && hiding(e.id)) noted.delete(e.id); // спрятался снова: пока не увидим, не знаем где
     show = copy(run);
     if (opened) return rebuild(run.map);
@@ -263,6 +264,17 @@
       for (const key of ['dx', 'dy', 'lift']) delete b[key];
       return;
     }
+    if (how === 'leap' && b.type === 'raider') { // лёгкий прыжок по дуге, без грохота
+      if (sees(from)) effect(Fx.burst({ ...from }, ['#8d8581', '#6b6462'], 6, 0.6));
+      await tween(LEAPS.leap, (t) => {
+        b.dx = (from.x - to.x) * (1 - t);
+        b.dy = (from.y - to.y) * (1 - t);
+        b.lift = Math.sin(t * Math.PI) * 0.8;
+      });
+      for (const key of ['dx', 'dy', 'lift']) delete b[key];
+      if (sees(to)) effect(Fx.burst({ ...to }, ['#8d8581', '#6b6462'], 10, 0.8));
+      return;
+    }
     if (how === 'leap') {
       await tween(LEAPS.leap, (t) => {
         b.dx = (from.x - to.x) * (1 - t);
@@ -279,7 +291,13 @@
     }
     if (how === 'drop') return land(b);
     if (how === 'dash') {
-      if (b.type === 'hookman') return slide(b, from, to, 60 + dist(from, to) * 35); // едет на канате
+      if (b.type === 'hookman') { // едет на канате, над пропастью — по воздуху
+        const n = dist(from, to);
+        const over = Array.from({ length: n }, (_, i) => idx(Math.round(from.x + (to.x - from.x) * (i + 1) / n), Math.round(from.y + (to.y - from.y) * (i + 1) / n))).some((c) => show.map.tiles[c] === CHASM);
+        await Promise.all([slide(b, from, to, 60 + n * 35), over && tween(60 + n * 35, (t) => { b.lift = Math.sin(t * Math.PI) * 0.3; })]);
+        delete b.lift;
+        return;
+      }
       const fast = b.type === 'raider'; // подбег, удар и отбег — одно движение
       sound('swing', 0.7);
       effect(Fx.trail({ ...from }, { ...to }, fast ? '#ff8a70' : '#ffe066'));
@@ -510,7 +528,8 @@
       effect(Fx.burst(ev, ['#ffb53d', '#6b6462', '#e0561c'], 14, 0.9));
       shake(4);
       sound('break_stone', 0.8);
-      log('Жаровня опрокинута, угли рассыпались');
+      const crates = show.map.objects.filter((o) => o.type === 'crate' && ev.cells.some((c) => same(c, o))).length;
+      log('Жаровня опрокинута, угли ' + (crates ? 'прожгли ' + (crates > 1 ? 'ящики' : 'ящик') : 'рассыпались'));
       await pause(150);
     },
     async topple(ev) {
@@ -521,6 +540,19 @@
       sound('break_stone');
       ev.cells.filter(sees).forEach((c) => effect(Fx.burst(c, ['#847c79', '#aaa29d', '#6b6462'], 12, 0.9)));
       shake(7);
+    },
+    /* Колонна достала до другого берега: клетки пропасти теперь пол. */
+    async bridge(ev) {
+      alter(ev.from, 'rubble');
+      const tiles = show.map.tiles.slice(); // карта на экране и в забеге общая: на месте не правим
+      for (const c of ev.cells) tiles[cellOf(c)] = FLOOR;
+      Object.assign(show.map, { tiles, bridges: [...(show.map.bridges || []), { from: ev.from, to: ev.to, cells: ev.cells }] });
+      look();
+      relight();
+      view.setState(scene);
+      if (!ev.cells.some(sees)) return;
+      log('Колонна легла через пропасть: теперь это мост', 'good');
+      await pause(120);
     },
 
     invalid(ev) { hint(Texts.REASONS[ev.reason] || (OBJECTS[ev.reason] ? OBJECTS[ev.reason].name + (/^(crate|urn|column|burrow)$/.test(ev.reason) ? '. Долгое нажатие: разбить' : '') : 'Так нельзя')); },
@@ -892,6 +924,11 @@
         if (caught) log('Крюк зацепил вас', 'bad');
         else { log('Крюк пролетел мимо', 'good'); say(show.hero, 'мимо', '#c9bfc4', 0.36); }
         return pause(150);
+      } else if (ev.attack === 'pounce') { // дальше полёт, удар или отдых; ничего — прыжок сорван
+        const goes = next && next.who === ev.who && /^(move|attack|opening|message)$/.test(next.kind);
+        if (!goes) { log(nameOf(ev.who) + ': прыжок сорван', 'good'); return pause(60); }
+        if (!ev.cells.some((c) => same(c, show.hero))) { log('Прыжок мимо', 'good'); say(show.hero, 'мимо', '#c9bfc4', 0.36); }
+        return;
       } else if (ev.attack === 'spin') {
         const wide = Math.max(1, ...ev.cells.map((c) => (from ? Math.max(Math.abs(c.x - from.x), Math.abs(c.y - from.y)) : 1)));
         if (from) for (let r = 1; r <= wide; r++) effect(Fx.whirl(from, r));
@@ -1285,7 +1322,8 @@
       if (!b) return;
       b.open = true;
       if (!noticed(ev.who)) return;
-      const tired = b.type === 'raider';
+      const now = b.type === 'raider' && run.enemies.find((e) => e.id === b.id);
+      const tired = !!now && !!now.winded; // после удара отдыхает два хода, после промаха прыжком — один
       if (tired) b.winded = true;
       say(b, tired ? 'догоняйте!' : 'бейте!', '#8ff08a', 0.42);
       log(nameOf(ev.who) + (tired ? ': переводит дух, догоняйте' : ': не успевает закрыться, бейте'), 'good');
@@ -1981,6 +2019,9 @@
   const PUSHED = Combat.DIRS8 ? /^(crate|oil_barrel|brazier|column|flask_shelf)$/ : /^(crate|oil_barrel)$/;
   const pushCells = () => around().filter((p) => (foeAt(p) && !foeAt(p).aloft) || show.swollen.some((b) => same(b, p)) || show.map.objects.some((o) => same(o, p) && PUSHED.test(o.type)));
 
+  /* Мосты, которые лягут, если толкнуть колонны на этих клетках; колонна заслоняет, что за ней, поэтому рисуем и поверх темноты. */
+  const spansAt = (cells) => cells.map((p) => ({ from: p, ...Combat.bridge(run, p.x, p.y) })).filter((b) => b.cells);
+
   /* Почему нельзя: спрашиваем сами правила пробным ходом, забег при этом не меняется. */
   function refusal(type) {
     if (run.over) return 'over';
@@ -2023,7 +2064,7 @@
   function setAiming(next) {
     aiming = next;
     if (next) dice.hide(); // догорающая панель закрыла бы клетки для выбора
-    if (next) hint(next.type === 'push' ? 'Кого или что толкнуть? Выберите подсвеченную клетку' : next.name + ': выберите подсвеченную клетку', 4000);
+    if (next) hint(next.type === 'push' ? 'Кого или что толкнуть? Выберите подсвеченную клетку' + (spansAt(next.cells).length ? '. Бирюзовым показан мост, которым ляжет колонна' : '') : next.name + ': выберите подсвеченную клетку', 4000);
     buttons.push.b.classList.toggle('ready', !!next && next.type === 'push');
     if (run) { useButtons(); tags(); }
     view.dirty = true;
@@ -2567,6 +2608,7 @@
       Fx.eyes(g, box, edge ? { x: at.x + (show.hero.x - at.x) / back * 0.8, y: at.y + (show.hero.y - at.y) / back * 0.8 } : from, paintTime);
       if (edge) Fx.pointer(g, box, from, canvas.width, canvas.height, '#ffe14a');
     }
+    for (const e of show.enemies) if (e.telegraph && e.telegraph.attack === 'pounce' && spotted(e) && !e.lift) Fx.arc(g, box, e, e.telegraph.cells[0], paintTime);
     const using = aiming && aiming.type === 'use' ? aiming : null;
     const aimed = (e) => (using ? using.cells.some((c) => same(c, e)) : targets.has(e.id));
     for (const e of show.enemies) {
@@ -2599,7 +2641,13 @@
     if (!busy) paintSweep(g, box);
     if (show.hero.staggered) Fx.stars(g, box, show.hero, paintTime);
     if (using) for (const c of using.cells) Fx.choice(g, box, c, paintTime, '127,224,208');
-    else if (aiming) for (const c of aiming.cells) Fx.choice(g, box, c, paintTime);
+    else if (aiming) {
+      for (const b of spansAt(aiming.cells)) { // куда ляжет мост
+        for (const c of b.cells) Fx.choice(g, box, c, paintTime, '127,224,208');
+        view.drawBridge(g, box, b, 0.6);
+      }
+      for (const c of aiming.cells) Fx.choice(g, box, c, paintTime);
+    }
     if (hold) {
       const part = (now - hold.start - 90) / (HOLD_MS - 90);
       if (part > 0) Fx.hold(g, box, hold.cell, Math.min(1, part));

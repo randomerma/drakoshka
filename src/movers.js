@@ -3,7 +3,9 @@
  * Браузер: глобал Movers (после mapgen и rules, до ai). Node: require('./movers.js'). Наружу его выдаёт ai.js: AI.Movers.
  *
  * Поля Крючника: hookAt — ход, когда крюк объявлен; back — зацепил героя, следующим ходом отойдёт; lined — в прошлый ход выходил на линию.
- * Поля Налётчицы: winded — отбежала и ближайший ход отдыхает; retreated — после отскока героя ещё не била.
+ * Поля Налётчицы: winded — отбежала и ближайший ход отдыхает; retreated — после отскока героя ещё не била; leapAt — ход, когда объявлен прыжок.
+ * Прыжок (telegraph.attack pounce): отмечена одна клетка — та, где стоял герой. Остался на ней — садится рядом и бьёт, ушёл — садится на неё и открыта.
+ * Крюк и прыжок — первое, что они делают, заметив героя: см. greet.
  * Она открыта (open) и до отдыха, и после него — до своего следующего дела: иначе мечник не успевал бы дойти.
  * Поля Зоркого: rank — этаж, по нему его прибавки; shown — до какого хода включительно его клетку видно после выстрела из темноты. */
 (function (root, factory) {
@@ -12,11 +14,13 @@
 })(typeof self !== 'undefined' ? self : this, function (M, R) {
   'use strict';
 
-  const { W, H, WALL, FLOOR } = M;
+  const { W, H, WALL, FLOOR, CHASM } = M;
   const N = W * H;
+  const LOW = new Set(['rats', 'larva', 'cocoon', 'beetle', 'slime', 'spiderling', 'mimic']); // через них перепрыгивают
+  const TALL = new Set(['cage', 'guard_statue', 'flask_shelf']); // сквозь них видно, но не перепрыгнуть; остальное высокое непрозрачно
 
   function create(kit) {
-    const { DIRS8, near, around, dist, cell, point, corner, dirTo, aligned, field, terrain, openSteps, approach, seals, areaAt,
+    const { DIRS8, near, around, dist, cell, point, corner, dirTo, aligned, field, terrain, approach, moveToward, seals, areaAt,
       announce, escapable, isChoke, trait } = kit;
     const onHero = (w, cells) => cells.some((p) => dist(p, w.s.hero) === 0);
     const done = (w, e) => w.s.over || w.moved || e.hp <= 0;
@@ -45,7 +49,7 @@
 
     // ---------- Крючник ----------
 
-    /* Линия крюка из from через героя: до преграды, но не дальше range. null — героя не достать. Яму и масло на пути не замечает. */
+    /* Линия крюка из from через героя: до преграды, но не дальше range. null — героя не достать. Яму и масло на пути не замечает, над пропастью летит. */
     function hookLine(w, e, from) {
       const { hero } = w.s;
       const d = dist(from, hero);
@@ -55,11 +59,29 @@
       for (let k = 1; k <= R.HOOKMAN.range; k++) {
         const p = { x: from.x + dx * k, y: from.y + dy * k };
         const c = cell(p);
-        if (w.tiles[c] !== FLOOR || corner(w, c - dy * W - dx, c) >= 0 || (w.solid(c) && !w.isPit(c)) ||
+        if (w.tiles[c] === WALL || corner(w, c - dy * W - dx, c) >= 0 || (w.solid(c) && !w.isPit(c)) ||
           (w.who[c] && w.who[c] !== hero && w.who[c] !== e)) break;
         cells.push(p);
       }
-      return onHero(w, cells) ? cells : null;
+      if (!onHero(w, cells)) return null;
+      const end = { x: hero.x - dx, y: hero.y - dy }; // перед героем
+      return w.tiles[cell(end)] === CHASM && perch(w, e, end) < 0 ? null : cells;
+    }
+    /* Герой стоит у самого края: свободный пол рядом с ним, куда Крючник вылезет; -1 — негде. */
+    function perch(w, e, from) {
+      const land = terrain(w, e);
+      const spots = around(w, cell(w.s.hero)).filter((c) => land(c) && (!w.who[c] || w.who[c] === e));
+      return spots.length ? spots.reduce((a, b) => (dist(point(b), from) < dist(point(a), from) ? b : a)) : -1;
+    }
+    /* Идёт на ближайшую клетку, откуда крюк достанет. true — сдвинулся. */
+    function toLine(w, e) {
+      const land = terrain(w, e);
+      const f = field([cell(e)], (c) => land(c) && !w.who[c], w);
+      let best = -1;
+      for (let c = 0; c < N; c++) {
+        if (f[c] > 0 && f[c] <= R.HOOKMAN.seek && (best < 0 || f[c] < f[best]) && hookLine(w, e, point(c))) best = c;
+      }
+      return best >= 0 && moveToward(w, e, [best]);
     }
     function throwHook(w, e) {
       const line = w.meleeCount(e) < R.AI.maxMelee && hookLine(w, e, e);
@@ -78,16 +100,15 @@
       const ready = e.hookAt === undefined || w.s.turn - e.hookAt >= Q.every;
       if (ready && throwHook(w, e)) return;
       if (!e.sniped && !ready && dist(e, hero) <= 3) return; // сматывает крюк
-      if (!e.sniped && ready && !lined && !hookLine(w, e, e)) { // выйти на линию, не отдаляясь
-        const spot = openSteps(w, e).filter((c) => dist(point(c), hero) <= dist(e, hero) && hookLine(w, e, point(c)))[0];
-        if (spot !== undefined) {
-          e.lined = true;
-          return w.moveEnemy(e, point(spot));
-        }
+      const off = ready && w.meleeCount(e) < R.AI.maxMelee && !hookLine(w, e, e);
+      if (!e.sniped && off && !lined && toLine(w, e)) {
+        e.lined = true;
+        return;
       }
-      return approach(w, e);
+      return approach(w, e) || (off && toLine(w, e)); // прохода нет, герой за пропастью: крюк — единственный путь
     }
-    /* Подтягивает себя: до героя или, если тот ушёл, до конца линии. Яма — падает, масло и огонь на пути — горит. */
+    /* Подтягивает себя: до героя или, если тот ушёл, до конца линии. Яма — падает, масло и огонь на пути — горит.
+     * Пропасть перелетает; герой ушёл, а линия кончилась над ней — падает. */
     function hook(w, e, cells) {
       const { hero } = w.s;
       if (dist(e, cells[0]) !== 1) return;
@@ -95,15 +116,20 @@
       const path = [];
       for (const p of cells) {
         const c = cell(p);
-        if (w.who[c] || w.tiles[c] !== FLOOR || (w.solid(c) && !w.isPit(c)) || corner(w, c - dy * W - dx, c) >= 0) break;
+        if (w.who[c] || w.tiles[c] === WALL || (w.solid(c) && !w.isPit(c)) || corner(w, c - dy * W - dx, c) >= 0) break;
         path.push(p);
         if (w.isPit(c)) break;
       }
-      const last = path[path.length - 1];
+      let last = path[path.length - 1];
+      if (last && w.tiles[cell(last)] === CHASM && onHero(w, cells)) { // зацепил, а встать перед героем не на что
+        const spot = dist(last, hero) === 1 ? perch(w, e, last) : -1;
+        while (spot < 0 && path.length && w.tiles[cell(path[path.length - 1])] === CHASM) path.pop(); // на пути свой: до пропасти и только
+        last = spot < 0 ? path[path.length - 1] : point(spot);
+      }
       if (last) {
         w.moveEnemy(e, last, 'dash');
         if (done(w, e) || dist(e, last) > 0) return; // пригвоздили
-        if (w.isPit(cell(last))) {
+        if (w.dropAt(cell(last))) {
           w.emit({ kind: 'fall', who: e.id, x: e.x, y: e.y });
           return w.kill(e, 'fall');
         }
@@ -121,6 +147,63 @@
 
     // ---------- Налётчица ----------
 
+    /* Перелетит ли она из a в b: стены, высокая мебель и рослые существа не пускают, пропасть, ямы и мелочь — не помеха. */
+    function overfly(w, e, a, b) {
+      const n = dist(a, b);
+      let prev = a;
+      for (let i = 1; i <= n; i++) {
+        const p = { x: Math.round(a.x + (b.x - a.x) * i / n), y: Math.round(a.y + (b.y - a.y) * i / n) };
+        if (w.tiles[p.y * W + prev.x] === WALL || w.tiles[prev.y * W + p.x] === WALL) return false; // угол стены
+        prev = p;
+        const c = cell(p);
+        if (w.tiles[c] === WALL) return false;
+        if (i === n) break; // куда садиться, решают без неё
+        const q = w.who[c];
+        if (w.opaque(p.x, p.y) || (w.obj[c] && TALL.has(w.obj[c].type)) || (q && q !== e && q !== w.s.hero && !LOW.has(q.type))) return false;
+      }
+      return true;
+    }
+    /* Куда сесть у клетки mark: на неё саму, а если там герой или занято — на ближайшую к e рядом; -1 — некуда. */
+    function touchdown(w, e, mark) {
+      const { hero } = w.s;
+      const land = terrain(w, e);
+      const fits = (c) => land(c) && (!w.who[c] || w.who[c] === e) && !seals(w, c) && overfly(w, e, e, point(c));
+      const m = cell(mark);
+      if (fits(m)) return m;
+      const spots = around(w, m).filter(fits);
+      const from = dist(mark, hero) === 0 ? e : mark;
+      return spots.length ? spots.reduce((a, b) => (dist(point(b), from) < dist(point(a), from) ? b : a)) : -1;
+    }
+    /* Объявить прыжок на героя. false — рано, далеко, не долететь, некуда сесть или нечестно. */
+    function crouch(w, e) {
+      const { hero } = w.s;
+      const Q = R.RAIDER;
+      const d = dist(e, hero);
+      if (d < Q.leap[0] || d > Q.leap[1] || (e.leapAt !== undefined && w.s.turn - e.leapAt < Q.every)) return false;
+      if (e.pinned || (w.goo[cell(e)] && !e.mired) || w.meleeCount(e) >= R.AI.maxMelee) return false;
+      if (!w.clear(e, hero) || !overfly(w, e, e, hero) || touchdown(w, e, hero) < 0) return false;
+      if (!announce(w, e, 'pounce', [{ x: hero.x, y: hero.y }], 1)) return false;
+      e.leapAt = w.s.turn;
+      return true;
+    }
+    function pounce(w, e, cells) {
+      const { hero } = w.s;
+      const here = cell(e);
+      if (w.goo[here] && !e.mired) { // под ногами разлилась вязкая лужа
+        e.mired = true;
+        return w.emit({ kind: 'message', id: 'stuck', who: e.id });
+      }
+      const hit = onHero(w, cells);
+      if (!hit || !near(w, e, hero)) {
+        const spot = touchdown(w, e, cells[0]);
+        if (spot < 0) return; // садиться некуда: прыжка нет
+        if (spot !== here) w.moveEnemy(e, point(spot), 'leap');
+        if (done(w, e) || cell(e) !== spot) return; // пригвоздили
+      }
+      if (!hit) return w.expose(e);
+      if (near(w, e, hero)) dart(w, e);
+    }
+
     /* Свободное место рядом с героем, до которого она добежит за ход; -1 — далеко или занято. */
     function runTo(w, e) {
       if (w.meleeCount(e) >= R.AI.maxMelee || e.pinned || (w.goo[cell(e)] && !e.mired)) return -1;
@@ -134,12 +217,19 @@
       const caught = e.retreated && near(w, e, hero); // догнали: этот ход дерётся на месте
       e.retreated = false;
       if (!near(w, e, hero)) {
+        if (crouch(w, e)) return;
         const spot = runTo(w, e);
         if (spot < 0) return approach(w, e);
         w.moveEnemy(e, point(spot), 'dash');
         if (done(w, e) || !near(w, e, hero)) return;
       }
-      if (w.strike(e) === false || done(w, e) || caught || !near(w, e, hero)) return;
+      e.last = null; // между прыжками был обычный удар
+      dart(w, e, caught);
+    }
+    /* Ударить и отбежать. */
+    function dart(w, e, caught = false) {
+      if (w.strike(e) === false || done(w, e) || caught || !near(w, e, w.s.hero)) return;
+      w.area = null; // отход — уже не часть объявленного прыжка: «Страж» его ловит
       if (!retreat(w, e, R.RAIDER.back, false)) return;
       e.retreated = e.winded = true;
       w.expose(e);
@@ -150,6 +240,12 @@
       if (e.winded) { e.winded = false; return true; }
       e.open = false;
       return false;
+    }
+
+    /* Только что заметил героя: сразу объявляет свой приём, если есть откуда. Ответить у героя есть целый ход. */
+    function greet(w, e) {
+      if (e.type === 'raider') crouch(w, e);
+      else if (e.type === 'hookman') throwHook(w, e);
     }
 
     // ---------- «Зоркий» ----------
@@ -205,7 +301,7 @@
       return !!e && e.shown >= w.s.turn && w.clear(e, w.s.hero);
     }
 
-    return { KINDS: { hookman, raider }, STRIKES: { hook, aim }, resting, hone, keen, keenStats, keenSight, snipe, shown };
+    return { KINDS: { hookman, raider }, STRIKES: { hook, pounce, aim }, greet, resting, hone, keen, keenStats, keenSight, snipe, shown };
   }
 
   return { create };

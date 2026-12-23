@@ -29,7 +29,7 @@
   /* Удар объявленного приёма. Чего здесь нет — огонь. '' — звук даст следующее событие. */
   const STRIKE = {
     smash: 'collide', spin: 'swing', chain: 'hook', knives: 'swing', lightning: 'thunder', leap: 'collide', charge: 'collide', spit: 'slime', tongue: 'slime', hook: 'hook',
-    snares: 'swing', echo_strike: 'swing', echo_push: 'swing', echo_shot: 'arrow_shot', bone_throw: 'swing', keg_roll: '', widow_fangs: 'swing', web: 'slime', sting: 'swing',
+    pounce: 'collide', snares: 'swing', echo_strike: 'swing', echo_push: 'swing', echo_shot: 'arrow_shot', bone_throw: 'swing', keg_roll: '', widow_fangs: 'swing', web: 'slime', sting: 'swing',
     drop: '', flask_acid: 'break_glass', flask_fire: 'break_glass', flask_smoke: 'break_glass',
   };
   const BREAK = { column: 'break_stone', burrow: 'break_stone', brazier: 'break_stone', urn: 'break_glass', flask_shelf: 'break_glass', web_cocoon: 'slime' }; // остальное — дерево
