@@ -7,7 +7,7 @@
   'use strict';
 
   const { MapGen, Content, Rules, Items, AI, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
-  const { Feats, Reading, Diary, Sound, Scenes, Camp, CampView, CampArt, ZoneView } = root;
+  const { Feats, Reading, Diary, Sound, Scenes, Camp, CampView, CampArt, AlliesView, ZoneView, Biomes, BiomeView } = root;
   const { WALL, FLOOR, CHASM } = MapGen;
   let W = MapGen.BASE_W; // размер карты забега, см. measure
   let H = MapGen.BASE_H;
@@ -85,9 +85,20 @@
       map: { ...s.map, secret: s.map.secret && { ...s.map.secret }, objects: s.map.objects.map((o) => (o.type === 'rubble' && tipped.has(cellOf(o)) ? { ...o, tipped: true } : { ...o })), dragon: s.map.dragon && { ...s.map.dragon } },
       enemies: s.enemies.map((e) => ({ ...e })), corpses: s.corpses.slice(), fires: s.fires.slice(), infection: s.infection.slice(),
       swollen: (s.swollen || []).map((b) => ({ ...b })), goo: (s.goo || []).slice(), smoke: (s.smoke || []).slice(), acid: (s.acid || []).slice(), // луж и в старых сохранениях дыма нет
-      ...(s.camp ? { camp: ZoneFx.clone(Camp.clone(s.camp)) } : {}),
+      ...(s.camp ? { camp: Biomes.fx.clone(Camp.clone(s.camp)) } : {}),
     };
   }
+
+  /* Где герой: 'camp' или id биома (docs/biomes.md). Туман и пометки прочих посещённых мест ждут в fogs: id → { explored, noted, tipped }. */
+  const placeOf = (s) => s.place || 'camp';
+  const spotOf = (s) => s.floor + ':' + placeOf(s);
+  const atCamp = () => !!show && !!show.camp && placeOf(show) === 'camp';
+  let fogs = {};
+  let covered = false; // поле закрыто плашкой: рисовать незачем
+  const exitsNow = () => (show.camp && show.map.exits) || [];
+  const exitAt = (c) => exitsNow().find((q) => same(q, c));
+  const been = (id) => id === 'camp' || show.camp.seen.includes(id); // чужие имена экран называет только после посещения
+  const glowing = () => { const def = show.camp && Biomes.here(show); return def && def.view && def.view.lights ? def.view.lights(show) : []; };
 
   let marks = { foes: [], clues: [] }; // что подсказывают «Чуткий» и «Следопыт»
   const clueAt = (c) => marks.clues.find((q) => same(q, c));
@@ -103,12 +114,12 @@
     get corpses() { return show.corpses; },
     get beings() { return [...show.enemies.filter((e) => known(e) && !e.aloft).map(dressed), show.map.npc, show.map.dragon, ...campBeings(), ...(show.camp ? zoneFx.beings() : [])].filter(Boolean); },
     get flyer() { return flyer(); },
-    get flats() { return show.camp ? show.camp.bushes.map((b) => ({ x: b.x, y: b.y, name: b.herb + (b.picked ? '_bush_picked' : '_bush') })).concat(zoneFx.flats()) : []; },
+    get flats() { return show.camp ? show.camp.bushes.map((b) => ({ x: b.x, y: b.y, name: b.herb + (b.picked ? '_bush_picked' : '_bush') })).concat(zoneFx.flats(), exitsNow().filter((q) => been(q.to)).map((q) => ({ x: q.x, y: q.y, name: 'signpost' }))) : []; },
     get explored() { return explored; },
     get visible() { return visible; },
     get target() { return walk && walk.target; },
     get exit() { return show.exitOpen ? show.map.exit : null; },
-    get lights() { return [...show.fires.map((f) => ({ x: f.x, y: f.y, radius: 3.6, power: 0.7 })), ...(show.camp ? [{ x: show.camp.pot.x, y: show.camp.pot.y, radius: 5, power: 0.8 }] : [])]; },
+    get lights() { return [...show.fires.map((f) => ({ x: f.x, y: f.y, radius: 3.6, power: 0.7 })), ...glowing(), ...(atCamp() ? [{ x: show.camp.pot.x, y: show.camp.pot.y, radius: 5, power: 0.8 }] : [])]; },
     opened: new Set(), reveal: false,
     opaque: (x, y) => shut[idx(x, y)] === 1,
     paintGround, paintOver,
@@ -153,7 +164,7 @@
   /* Свет пересчитывается, только если изменились огни или преграды. */
   function relight(force) {
     const sign = show.map.objects.map((o) => (o.opaque || (OBJECTS[o.type].light && !o.used) ? o.type[0] + cellOf(o) : '')).join('') +
-      '|' + show.fires.map(cellOf).join();
+      '|' + show.fires.map(cellOf).join() + '|' + glowing().map(cellOf).join();
     if (!force && sign === lightSign) return;
     lightSign = sign;
     shut = Uint8Array.from(show.map.tiles, (t) => (t === WALL ? 1 : 0));
@@ -169,12 +180,22 @@
     H = MapGen.H;
   }
   function adoptFloor(next) {
-    measure(next.map);
-    noted = new Map();
-    tipped = new Set();
-    show = copy(next);
-    explored = new Uint8Array(W * H);
+    if (show.camp) stash();
+    unfold(next);
     enterScene();
+  }
+  /* Туман и пометки покидаемого места — в сторону; показать место, где герой теперь. */
+  function stash() { fogs[placeOf(show)] = { explored, noted, tipped }; }
+  function unfold(next) {
+    measure(next.map);
+    const fog = (next.camp && fogs[placeOf(next)]) || {};
+    noted = fog.noted || new Map();
+    tipped = fog.tipped || new Set();
+    explored = fog.explored || new Uint8Array(W * H);
+    delete fogs[placeOf(next)];
+    show = copy(next);
+    air = home = null; // дракошка остался на прежней карте
+    goalNow = null;
   }
   function enterScene() {
     look();
@@ -191,7 +212,7 @@
     view.setState(scene);
   }
   function sync() {
-    if (show.floor !== run.floor) return adoptFloor(run);
+    if (spotOf(show) !== spotOf(run)) return adoptFloor(run);
     const spans = (m) => (m.bridges || []).length;
     const opened = (!!run.map.secret && run.map.secret.open !== show.map.secret.open) || spans(run.map) !== spans(show.map);
     for (const e of show.enemies) if (e.disguised === null && hiding(e.id)) noted.delete(e.id); // спрятался снова: пока не увидим, не знаем где
@@ -270,11 +291,11 @@
   }
   /* Мгновенные перемещения: прыжок по дуге, рывок со следом, нырок под землю, перенос. */
   const SWAP_MS = 200;
-  const LEAPS = { leap: 240, dash: 150, burrow: 200, blink: 200, drop: 240, cap: 280, toss: 300 };
+  const LEAPS = { leap: 240, dash: 150, burrow: 200, blink: 200, drop: 240, cap: 280, toss: 300, jump: 260 };
   const DUST = { burrow: ['#7d6a55', '#4a3a2c', '#a08a6c'], blink: ['#aaa6b0', '#5d5964'], microbe: ['#9bdc4a', '#c25ad0'] };
   async function vault(b, { from, to, how }) {
     const puff = (p) => { if (sees(p)) effect(Fx.burst({ ...p }, how === 'blink' && b.type === 'microbe' ? DUST.microbe : DUST[how], 12, 0.8, 380)); };
-    if (how === 'cap' || how === 'toss') { // подбросила шляпка или плита
+    if (how === 'cap' || how === 'toss' || how === 'jump') { // подбросила шляпка или плита; прыгнул сам
       const far = dist(from, to);
       if (b === show.hero) turnHero(from, to);
       await tween(LEAPS[how], (t) => {
@@ -392,12 +413,13 @@
     const b = being(id);
     return !!b && (id === 'dragon' ? sees(b) : spotted(b));
   };
-  const typeName = (type) => (ENEMIES[type] || MARKERS[type] || OBJECTS[type]).name;
+  const typeName = (type) => (ENEMIES[type] || MARKERS[type] || OBJECTS[type] || { name: type }).name;
   const SOURCES = { acid: 'едкий взрыв', fire: 'огонь', spikes: 'шипы', fall: 'падение', infection: 'зараза', lightning: 'молния', chain: 'цепь', dragon_fire: 'огонь дракошки',
     barrel: 'бочка', column: 'колонна', collide: 'столкновение', spin: 'круговой удар', leap: 'прыжок', charge: 'таран', knives: 'ножи', spit: 'плевок', brazier_throw: 'жаровня', brazier: 'жаровня', thorns: 'шипы щита', reflect: 'отражённая стрела', cold: 'холод', wound: 'рана', bloodpact: 'кровавый договор', tongue: 'язык', book: 'книга', books: 'книга', throwshield: 'летучий щит', blackarrow: 'чёрная стрела', splitbow: 'вторая цель', dagger: 'кинжал',
     snare: 'капкан', echo_strike: 'ответный удар', echo_push: 'ответный толчок', echo_shot: 'ответный выстрел', bone_throw: 'кость', torch: 'горящее масло', widow_fangs: 'клинки', anselm: 'Ансельм',
-    guard: 'Тихон', web: 'паутина', sting: 'жало', drop: 'прыжок с потолка', vial: 'склянка', flask_acid: 'кислота', flask_fire: 'огонь', flask_smoke: 'едкий дым', acid_pool: 'едкая лужа', brew: 'зелье',
+    guard: 'Тихон', marta: 'Марта', web: 'паутина', sting: 'жало', drop: 'прыжок с потолка', vial: 'склянка', flask_acid: 'кислота', flask_fire: 'огонь', flask_smoke: 'едкий дым', acid_pool: 'едкая лужа', brew: 'зелье',
     choir: 'язык жабы', wind: 'ветер', crate: 'ящик', seesaw: 'каменные качели', cap: 'падение со шляпки', sack: 'мешок', sporeling: 'облако спор' };
+  BiomeView.install({ sources: SOURCES });
   const nameOf = (id) => {
     if (id === 'hero') return 'Вы';
     if (id === 'dragon') return 'Дракошка';
@@ -1652,11 +1674,49 @@
       if ((ev.id === 'immune' || ev.id === 'shove_blocked') && noticed(ev.who)) say(being(ev.who), ev.id === 'immune' ? 'в стене' : 'не сдвинуть', '#c9bfc4', 0.34);
     },
 
+    // ----- места -----
+    /* Герой на другой карте: всё, что в событиях дальше, уже там. */
+    async place(ev) {
+      const id = game;
+      walk = null;
+      const carriedOff = ev.how === 'drake';
+      if (carriedOff) await liftOff();
+      if (id !== game) return;
+      sound(carriedOff ? 'swing' : 'stairs');
+      if (!await curtain(ev.to)) return;
+      stash();
+      view.release(artOf(placeOf(show)).filter((name) => !artOf(ev.to).includes(name)));
+      if (!await inParts(view.prepare(artOf(ev.to)), id)) return;
+      if (!await settleIn(id)) return;
+      $('fade').classList.remove('on');
+      const { enter } = (Biomes.get(ev.to) || {}).texts || {};
+      log(ev.to === 'camp' ? 'Вы вернулись в лагерь' : CampView.placeName(ev.to) + (ev.first && enter ? '. ' + enter : ''));
+      if (carriedOff) {
+        dust(show.hero, 14);
+        effect(Fx.ring({ x: show.hero.x, y: show.hero.y }, 1.4, '#f08bb0', 500));
+        sound('collide', 0.6);
+        log('Дракошка принёс вас в лагерь', 'good');
+      } else if (ev.first && Rules.CAMP.biomes[ev.to]) log(Texts.CAMP.grows + CampView.HERBS[Rules.CAMP.biomes[ev.to].herb].name);
+      Platform.buzz('tap');
+    },
+    away(ev) {
+      const news = CampView.awayNews(ev);
+      if (!news) return;
+      hint(news[0], 5000);
+      log(news[0], ev.tipped || ev.down ? 'bad' : ev.won ? 'good' : '');
+    },
+    /* Удар пришёлся во временное здоровье сухарного чая. */
+    temp(ev) {
+      show.hero.temp = ev.left;
+      health();
+      say(show.hero, 'запас −' + ev.amount, '#e8c98a', 0.38);
+    },
+
     // ----- лагерь -----
     raid_warn(ev) {
       syncCamp('raid');
       const from = CampView.FROM[ev.side];
-      const news = CampView.flankNews(ev.squads || []);
+      const news = CampView.flankNews(show, ev.squads || []);
       banner('Скоро налёт', Texts.CAMP.warn + ' ' + from);
       log('Налёт ' + from + ', ходов: ' + ev.inTurns + (news ? '; ' + news : ''), 'bad');
       sound('growl');
@@ -1678,12 +1738,12 @@
       if (!card) { sound('level'); Platform.buzz('good'); }
       await pause(300);
     },
-    async wave_result(ev) {
+    async wave_result(ev, next) {
       if (speed !== 'off') await pause(350);
       sound('level');
       Platform.buzz('good');
       log(Texts.CAMP.wave.title(ev.n) + ': опыт +' + (ev.xp || 0) + ', золото +' + (ev.gold || 0), 'good');
-      await waveCard(ev);
+      await waveCard(ev, next);
     },
     ally_move(ev) {
       const a = ally(ev.id);
@@ -1724,7 +1784,7 @@
       sound('collide');
       Platform.buzz('hurt');
       effect(Fx.burst({ x: a.x, y: a.y }, ['#5f95ea', '#c5d2e6', '#6b6462'], 14, 0.9));
-      log(Camp.NAMES[ev.id] + ' сбит с ног. Его поднимет чай', 'bad');
+      log(Camp.NAMES[ev.id] + ' ' + allies.words(a).fell + '. Поднимет чай', 'bad');
       await tween(200, (t) => { a.grow = 0.8 + 0.2 * t; });
       delete a.grow;
     },
@@ -1754,15 +1814,6 @@
       sound('fire', loudness(ev.to));
       effect(Fx.burst({ ...ev.to }, ['#ffb53d', '#e0561c', '#fff0a8'], 14, 0.9));
     },
-    zone(ev) {
-      syncCamp('seen', 'zone');
-      if (chosen === ev.id) chosen = null;
-      const { name, herb } = zoneList().find((z) => z.id === ev.id);
-      banner(name, ev.first ? Texts.CAMP.grows + CampView.HERBS[herb].name : '');
-      log(name + (ev.first ? '. ' + Texts.CAMP.grows + CampView.HERBS[herb].name : ''));
-      Platform.buzz('tap');
-      campBar();
-    },
     herb(ev) {
       const { bushes, herbs } = show.camp;
       const { name, color } = CampView.HERBS[ev.herb];
@@ -1786,6 +1837,7 @@
     async brew_ready(ev) {
       Object.assign(show.camp.pot, { brewing: null, ready: ev.tea });
       campBar();
+      if (!atCamp()) return log('Чай в лагере готов', 'good');
       effect(Fx.ring({ x: show.camp.pot.x, y: show.camp.pot.y }, 1.6, '#8ff0b0', 900));
       sound('potion');
       log('Чай готов', 'good');
@@ -1838,15 +1890,7 @@
       const words = (Texts.ALLY_LINES[ev.who] || {})[ev.line];
       speak(ev.who, typeof words === 'function' ? words(CampView.FROM[ev.side]) : words);
     },
-    /* Зона жила без героя: враги уже на новых местах. Событие стоит раньше шага, поэтому на глазах никто не перескакивает. */
-    zone_wake(ev) {
-      for (const { id, ...now } of ev.foes) {
-        const b = being(id);
-        if (b) Object.assign(b, now, now.type === b.type ? {} : { traits: undefined });
-      }
-      show.corpses = show.corpses.filter((k) => !ev.gone.includes(k.id));
-    },
-    /* Враг греется у жаровни. */
+      /* Враг греется у жаровни. */
     warm(ev) {
       const b = being(ev.id);
       if (!b) return;
@@ -1859,7 +1903,7 @@
     async drake_call(ev) {
       show.camp.call = { ready: false, phase: 'to', left: ev.left === undefined ? 3 : ev.left };
       const a = ally('drake');
-      if (a && !still()) air = { ...onAir(a, 0), left: !!a.left, crouch: performance.now() };
+      if (a && !still()) air = atCamp() ? { ...onAir(a, 0), left: !!a.left, crouch: performance.now() } : onAir(gateway(), 0.9);
       speak('drake', Texts.CAMP.drake.fly);
       sound('magic');
       log('Дракошка летит к вам', 'good');
@@ -1894,10 +1938,10 @@
 
   // ---------- лагерь: союзники и котелок ----------
 
-  const allied = (id) => id === 'tikhon' || id === 'drake';
+  const allied = Camp.ours;
   const ally = (id) => (show && show.camp ? show.camp.allies.find((a) => a.id === id) : undefined);
-  const allyAt = (c) => (show.camp ? show.camp.allies.find((a) => same(a, c) && !(a.type === 'drake' && show.camp.call && show.camp.call.phase)) : undefined); // в полёте клетка дракошки свободна
-  const potAt = (c) => !!show.camp && same(show.camp.pot, c);
+  const allyAt = (c) => (atCamp() ? show.camp.allies.find((a) => same(a, c) && !(a.type === 'drake' && show.camp.call && show.camp.call.phase)) : undefined); // в полёте клетка дракошки свободна
+  const potAt = (c) => atCamp() && same(show.camp.pot, c);
   const heroSees = (p) => inside(p.x, p.y) && own[cellOf(p)] === 1;
   let carried = false;     // «Держись крепче!» уже прозвучало
   let carrying = false;    // дракошка несёт героя
@@ -1911,7 +1955,10 @@
   const still = () => speed === 'off' || calm.matches;
   const onAir = (p, lift) => ({ x: p.x, y: p.y, lift, vx: 0, vy: 0, vl: 0, beat: 0, left: false, lean: 0, alpha: 1, crouch: 0, sat: 0 });
   const dust = (p, n) => { if (heroSees(p)) effect(Fx.burst({ x: p.x, y: p.y + 0.35 }, ['#b7a08c', '#8d7a66', '#d8c8b0'], n, 0.8, 420)); };
-  const course = () => (show && show.camp ? CampView.flight(show.camp, show.hero, home) : null);
+  /* Над биомом виден только прилёт: от выхода к герою. */
+  const gateway = () => exitsNow()[0] || show.map.start;
+  const course = () => (!show || !show.camp ? null : atCamp() ? CampView.flight(show.camp, show.hero, home)
+    : show.camp.call && show.camp.call.phase === 'to' ? CampView.flight(show.camp, show.hero, null, gateway()) : null);
   /* Что рисовать; null — сидит на месте как обычный союзник. */
   function flyer() {
     const at = air || course();
@@ -1926,12 +1973,13 @@
   function clearness() {
     const over = (p) => Math.abs(p.x - air.x) < 1.2 && Math.abs(p.y - (air.y - air.lift - 0.3)) < 1.2;
     if (over(show.hero) || show.enemies.some((e) => spotted(e) && over(e))) return 0.5;
-    return over(show.camp.pot) ? 0.75 : 1;
+    return atCamp() && over(show.camp.pot) ? 0.75 : 1;
   }
   /* Один шаг полёта; true — на экране что-то изменилось. dt в секундах. */
   function soar(now, dt) {
     if (!show.camp) { air = home = null; return false; }
     const goal = course();
+    if (!goal && !atCamp()) { air = home = null; return false; }
     const a = ally('drake');
     if (!a || (!goal && !air)) return false;
     if (air && (carrying || air.dive)) { air.beat += dt / 0.36; return true; } // место задаёт показ подъёма или посадки
@@ -2027,6 +2075,25 @@
     }
     if (id === game) Object.assign(air, { vx: 0, vy: 0, vl: 2.5 });
   }
+  /* Подхватил и унёс: дальше плашка и лагерь. */
+  async function liftOff() {
+    carried = true;
+    if (still()) return;
+    const { hero } = show;
+    if (!air || air.crouch || air.sat) air = onAir(course() || hero, 0.9);
+    const start = { ...air };
+    carrying = true;
+    speak('drake', Texts.ALLY_LINES.drake.carry);
+    try {
+      sound('swing', 0.6);
+      await tween(300, (t) => Object.assign(air, { x: start.x + (hero.x - start.x) * t, y: start.y + (hero.y - start.y) * t, lift: start.lift + (GRIP - start.lift) * t }));
+      hero.held = true;
+      await tween(420, (t) => { hero.lift = 1.6 * t * t; Object.assign(air, { x: hero.x, y: hero.y, lift: hero.lift + GRIP }); });
+    } finally {
+      carrying = false;
+      for (const key of ['lift', 'held']) delete hero[key];
+    }
+  }
   /* Части лагеря, которые событие не описывает целиком, берём из забега. */
   function syncCamp(...keys) {
     const fresh = Camp.clone(run.camp);
@@ -2036,14 +2103,14 @@
   const loudness = (p) => (heroSees(p) || dist(p, show.hero) < 8 ? 1 : 0.4); // бой в лагере слышен и с луга, но тише
   function speak(id, words) {
     const a = ally(id);
-    if (!a || !words) return;
+    if (!a || !words || (!atCamp() && !(id === 'drake' && air))) return; // из лагеря в биом не докричаться
     const up = id === 'drake' && air; // говорит оттуда, где летит
     effect(Fx.speech(up ? { get x() { return up.x; }, get y() { return up.y - up.lift - 0.5; } } : a, words, id === 'drake' ? '#f08bb0' : '#5f95ea'), true);
     log(Camp.NAMES[id] + ': «' + words + '»');
   }
   function strikePose(a) {
-    if (a.type !== 'guard_tikhon') return;
-    a.act = 'guard_tikhon_attack';
+    if (a.type === 'drake') return;
+    a.act = allies.pose(a);
     setTimeout(() => { delete a.act; view.dirty = true; }, Math.max(80, ms(260)));
   }
   /* Удар врага по союзнику: без кубиков, чтобы дальний бой не держал ход героя. */
@@ -2069,12 +2136,12 @@
   }
   function campBeings() {
     const { camp } = show;
-    if (!camp) return [];
+    if (!atCamp()) return [];
     return [{ x: camp.pot.x, y: camp.pot.y, name: CampView.potView(camp.pot, show.turn), type: CampView.potView(camp.pot, show.turn), always: true },
       ...camp.allies.filter((a) => a.type !== 'drake' || !flyer()).map((a) => {
         const drake = a.type === 'drake';
         const flip = drake ? !!a.left !== (a.act === 'dragon_fire') : a.left === false; // с огнём он нарисован влево
-        return { ...a, always: true, look: a.act || (drake ? 'dragon' : a.down ? 'guard_tikhon_down' : 'guard_tikhon'), flip };
+        return { ...a, always: true, look: a.act || (drake ? 'dragon' : allies.look(a)), flip };
       })];
   }
 
@@ -2085,7 +2152,7 @@
     if (show.camp.round) show.camp.round = { ...show.camp.round, [id]: false };
   }
   /* Окно итога волны: отметки, награда и одна кнопка. Показ хода ждёт нажатия: за ним идут новый уровень и черта. */
-  function waveCard(ev) {
+  function waveCard(ev, help) {
     const T = Texts.CAMP.wave;
     const at = performance.now();
     return new Promise((done) => {
@@ -2097,7 +2164,7 @@
       const list = (ev.marks || []).map(({ id, ok }) => el('li', { className: ok ? 'ok' : '' }, el('span', { textContent: CampView.MARKS[id] || id }), el('b', { textContent: ok ? T.yes : T.no })));
       const prize = (name, n) => el('div', {}, el('dt', { textContent: name }), el('dd', { textContent: '+' + (n || 0) }));
       $('choice').replaceChildren(el('div', { className: 'wave' }, el('header', {}, el('h2', { textContent: T.title(ev.n) })),
-        el('div', { className: 'options' }, el('ul', {}, ...list), el('dl', {}, prize(T.xp, ev.xp), prize(T.gold, ev.gold))), el('footer', {}, next)));
+        el('div', { className: 'options' }, el('ul', {}, ...list), el('dl', {}, prize(T.xp, ev.xp), prize(T.gold, ev.gold)), ...allies.aid(help)), el('footer', {}, next)));
       $('choice').hidden = false;
       $('app').inert = true;
       $('choice').focus({ preventScroll: true });
@@ -2109,15 +2176,24 @@
   const bar = el('button', { id: 'camp', type: 'button', hidden: true, onclick: () => { bar.blur(); if (!busy && run && run.camp && !run.over) potCard(); } }, ...Object.values(chips).map((c) => c.box));
   bar.setAttribute('aria-label', 'Состояние лагеря');
   $('stats').after(bar);
-  /* Эффекты зон: предметы, отметки, пути и строка фазы — src/zone-view.js. */
+  /* Эффекты локаций: предметы, отметки, пути и строка фазы — src/zone-view.js. */
   const zoneFx = ZoneView.create({
     get show() { return show; }, get run() { return run; }, get busy() { return busy; }, get aiming() { return aiming; }, get time() { return paintTime; },
     being, noticed, sees, seen: sees, near: (c) => near(c), foeAt, nameOf, effect, say, log, hint, shake, sound, tween, pause, slide, ms, save,
     known: (c) => inside(c.x, c.y) && explored[cellOf(c)] === 1, fly: (move) => { flying.push(move); },
-    drawn: (name) => drawn(name), arrow: () => icon(ARROW), sprite: (name) => view.sprites[name],
+    drawn: (name) => drawn(name), arrow: () => icon(ARROW), sprite: (name) => view.sprite(name),
     perform: (a) => perform(a), goTo: (c, last) => goTo(c, last), setAiming: (a) => setAiming(a), lull: () => lull(),
   });
+  /* Марта, Осип и гряда — src/camp-allies-view.js. */
+  const allies = AlliesView.create({
+    get show() { return show; }, get run() { return run; }, get aiming() { return aiming; }, get time() { return paintTime; },
+    ally, atCamp, strike: strikePose, el, effect, say, log, banner, sound, shake, pause, ms, look, bare: (cells) => bare(cells), glance, lookFrom, inView: (c) => { const { s, ox, oy } = view.origin(); const [x, y] = [ox + c.x * s, oy + c.y * s]; return x >= 0 && y >= 0 && x + s <= canvas.width && y + s <= canvas.height; },
+    follow: () => { following = true; }, loudness, buzz: (kind) => Platform.buzz(kind),
+    known: (c) => inside(c.x, c.y) && explored[cellOf(c)] === 1, sprite: (name) => view.sprite(name),
+  });
+  Object.assign(SHOW, allies.shows);
   bar.after(zoneFx.bar);
+  for (const kind of Object.keys(zoneFx.shows)) if (SHOW[kind]) throw new Error('Событие ' + kind + ' уже показывает сама игра');
   Object.assign(SHOW, zoneFx.shows);
   const goalBox = el('button', { id: 'goal', type: 'button', hidden: true, onclick: () => { goalBox.blur(); if (goalBox.look) lookFrom(goalBox.look); else if (goalBox.chart) afterWalk(openChart); } }, el('span'), el('small'));
   let goalSign = '';
@@ -2125,24 +2201,34 @@
   const ARROW = ['....#...', '....##..', '#######.', '########', '#######.', '....##..', '....#...'];
   chips.raid.pic.append(icon(ARROW));
   let barSign = '';
-  let chosen = null;    // зона, которую игрок выбрал на карте: туда ведёт стрелка
+  let chosen = null;    // локация, которую игрок выбрал на карте: туда ведёт стрелка
   let goalNow = null;   // цель, посчитанная последней: её же рисует стрелка у края
-  let zonesNow = [];
-  let zonesSign = '';
+  let leaps = [];      // куда можно перепрыгнуть: Combat.jumps
+  let exitsKnown = []; // выходы с расстояниями: Combat.exits; spotted — игрок видел устье
+  let exitsSign = '';
   let signs = new Set(); // приметы находок, о которых уже сказано
-  /* Зоны с расстояниями: поиск пути, поэтому заново — только когда герой сошёл с места или сорвал куст. */
-  function zoneList() {
-    const sign = [game, show.turn, cellOf(show.hero), show.camp.seen, show.camp.bushes.filter((b) => b.picked).length].join();
-    if (sign !== zonesSign) { zonesSign = sign; zonesNow = Combat.zones(show); }
-    return zonesNow;
+  const NOTICE = 2; // увидел клетку ближе стольких шагов от выхода — увидел устье
+  const spottedExit = (q) => { for (let y = q.y - NOTICE; y <= q.y + NOTICE; y++) for (let x = q.x - NOTICE; x <= q.x + NOTICE; x++) if (inside(x, y) && explored[idx(x, y)] && show.map.tiles[idx(x, y)] === FLOOR) return true; return false; };
+  /* Выходы с расстояниями: поиск пути, поэтому заново — только когда герой сошёл с места или сорвал куст. */
+  function exitList() {
+    const sign = [game, show.turn, placeOf(show), cellOf(show.hero), show.camp.seen, show.camp.bushes.filter((b) => b.picked).length].join();
+    if (sign !== exitsSign) { exitsSign = sign; exitsKnown = Combat.exits(show).map((q) => ({ ...q, spotted: spottedExit(q) })); }
+    return exitsKnown;
   }
   /* Примета показалась впервые: сказать словами. */
   function newSigns() {
+    const { gap } = show.map;
+    if (gap && sees(gap) && !signs.has('gap')) {
+      signs.add('gap');
+      hint(Texts.CAMP.steam, 3000);
+      log(Texts.CAMP.steam);
+    }
     for (const f of Combat.finds(show)) {
-      if (!f.shown || signs.has(f.id)) continue;
-      signs.add(f.id);
+      const key = placeOf(show) + f.id;
+      if (!f.shown || signs.has(key)) continue;
+      signs.add(key);
       if (sees(f)) continue;
-      const words = Texts.CAMP.signs[f.sign] + ' ' + CampView.AT8[CampView.side8(show.hero, f)];
+      const words = Texts.CAMP.signs[f.sign] + ' ' + CampView.AT[CampView.side8(show.hero, f)];
       hint(words, 3000);
       log(words);
     }
@@ -2168,13 +2254,13 @@
       chips.raid.pic.style.transform = 'rotate(' + s.raid.turn + 'deg)';
       bar.setAttribute('aria-label', `${s.raid.big}${show.camp.raid.active ? '' : ' ходов'}, ${s.raid.small}. Котелок: жизней ${s.pot.lives}, ${s.pot.small}. ${s.herbs.list.map(({ id, n }) => CampView.HERBS[id].name + ': ' + n).join(', ')}. Чай: ${s.tea.big}, ${s.tea.small}`);
     }
-    const goal = goalNow = CampView.goal(show, sees, zoneList(), chosen);
+    const goal = goalNow = CampView.goal(show, sees, chosen, exitList());
     const marks = show.camp.raid.active && !show.over ? CampView.marks(show, wave) : []; // пока идёт волна, видно, что ещё в силе
     goalBox.hidden = !goal && !marks.length;
     goalBox.look = (goal && goal.look) || null;
     goalBox.chart = !!(goal && goal.map);
     goalBox.className = ['calm', 'warn', 'alarm'][goal ? goal.level : 0] + (goal && goal.map ? ' map' : '');
-    goalBox.style.borderLeftColor = goal && goal.zone ? CampView.ZONES[goal.zone].color : '';
+    goalBox.style.borderLeftColor = (goal && goal.color) || '';
     const line = JSON.stringify([goal && goal.text, goal && goal.more, marks]);
     if (line === goalSign) return;
     goalSign = line;
@@ -2184,7 +2270,7 @@
   /* Рисунки в карточках и счётчиках: файл, если он загружен, иначе нарисованный кодом. */
   const urls = new WeakMap(); // перевод рисунка в адрес дорог, а рисунок не меняется
   const drawn = (name) => {
-    const img = view.sprites[name];
+    const img = view.sprite(name);
     if (urls.has(img)) return urls.get(img);
     let url;
     try { url = view.loaded[name] || !img.toDataURL ? 'assets/textures/' + name + '.png' : img.toDataURL(); } catch { url = MapRender.spare(name); }
@@ -2240,68 +2326,82 @@
   function openChart() {
     if (!run || !run.camp || run.over || run.choices.length) return;
     const T = Texts.CAMP.chart;
-    const zones = zoneList();
-    const wide = Math.min(root.innerWidth - 48, 400, root.innerHeight - 350);
-    const map = CampArt.chart(show, { explored, zones, finds: Combat.finds(show), chosen: goalNow && goalNow.zone, wide: wide * (root.devicePixelRatio || 1) });
+    const exits = exitList();
+    const wide = Math.round(Math.min(root.innerWidth - 48, 400, Math.max(180, (root.innerHeight - 520) * show.map.w / show.map.h)));
+    const map = CampArt.chart(show, { explored, exits, finds: Combat.finds(show), chosen: goalNow && goalNow.exit, wide: wide * (root.devicePixelRatio || 1) });
     map.setAttribute('role', 'img');
     map.setAttribute('aria-label', T.title);
     map.style.width = wide + 'px';
-    openWindow('chart', T.title, T.text, [map, ...zones.map((z) => {
-      const side = CampView.zoneSide(show.hero, show.map, z);
+    /* Выход: из лагеря — выбрать, куда вести стрелку; из локации — сразу в путь. */
+    const trails = exits.map((q) => {
       const arrow = el('i');
-      arrow.style.transform = 'rotate(' + CampView.TURN8[side] + 'deg)';
-      const b = el('button', { type: 'button', onclick: () => {
-        chosen = z.id;
-        closeWindow();
-        save();
-        campBar();
-        view.dirty = true;
-        hint(T.led + z.name, 2500);
-      } }, arrow, el('span', {}, el('b', { textContent: z.name }), el('small', { textContent: T.row(z.way, CampView.HERBS[z.herb].name, z.left, z.seen) })));
-      b.style.setProperty('--zone', CampView.ZONES[z.id].color);
-      if (goalNow && goalNow.zone === z.id) b.setAttribute('aria-current', 'true');
+      arrow.style.transform = 'rotate(' + CampView.TURN[CampView.side8(show.hero, q)] + 'deg)';
+      const { name, note, color } = CampView.trailOf(q);
+      const about = [q.herb && (q.left ? T.left(CampView.HERBS[q.herb].name, q.left) : T.done), !q.seen && (note || T.dark), q.way !== null && CampView.paces(q.way)].filter(Boolean).join(', ');
+      const b = el('button', { type: 'button', onclick: () => { closeWindow(); if (atCamp()) point(q); else leadTo(q); } },
+        arrow, el('span', {}, el('b', { textContent: name }), el('small', { textContent: about })));
+      b.style.setProperty('--zone', color);
+      if (goalNow && goalNow.exit === q.to) b.setAttribute('aria-current', 'true');
       return b;
-    })]);
+    });
+    openWindow('chart', atCamp() ? T.title : CampView.placeName(placeOf(show)), atCamp() ? T.text : '', [map, ...trails]);
+  }
+  /* Стрелка ведёт к выходу q. */
+  function point(q) {
+    chosen = q.to;
+    save();
+    campBar();
+    view.dirty = true;
+    const { name, note } = CampView.trailOf(q);
+    hint(Texts.CAMP.chart.led + name[0].toLowerCase() + name.slice(1) + (note ? ': ' + note : ''), 2500);
+  }
+  /* Идти к выходу: пока тропа не разведана, туда ведёт стрелка. */
+  function leadTo(q) {
+    const path = explored[cellOf(q)] && route(show.hero, q);
+    if (path) { following = true; return goTo({ x: q.x, y: q.y }); }
+    if (!atCamp()) { lookFrom(q); return hint('Прохода туда пока не видно'); }
+    return point(exitList().find((o) => o.id === q.id) || q);
   }
   const drinkNow = () => perform({ type: 'drink_tea' });
   function potCard() {
     const T = Texts.CAMP.pot;
     const { pot, tea } = run.camp;
-    const by = near(pot, run.hero);
+    const here = atCamp();
+    const by = here && near(pot, run.hero);
     const herbs = CampView.brews(run).length > 0;
     const list = [];
     if (by && pot.ready) list.push(['Выпить чай', drinkNow, true]);
     if (by && herbs) list.push(['Варить чай', brewNow, true]);
-    if (!by && (pot.ready || herbs)) list.push(['Подойти', () => goTo({ x: pot.x, y: pot.y }, () => refresh()), true]);
+    if (here && !by && (pot.ready || herbs)) list.push(['Подойти', () => goTo({ x: pot.x, y: pot.y }, () => refresh()), true]);
     if (list.length) list.push(['Закрыть', () => {}]);
     const text = pot.ready ? T.ready : pot.brewing ? T.brewing + ' Осталось ходов: ' + pot.brewing.left + '.' : T.empty + (herbs ? '' : ' ' + T.need);
     card({ sprite: CampView.potView(pot, run.turn), title: T.title, note: pot.threat ? 'под ударом' : '', life: T.lives(pot.lives), text,
       extra: tea ? [el('p', { className: 'result good' }, el('b', { textContent: 'Действует ' + CampView.TEAS[tea].name.toLowerCase() + ' чай' }), CampView.TEAS[tea].about)] : [], choices: list });
   }
   function allyCard(a) {
-    const T = Texts.CAMP[a.type === 'drake' ? 'drake' : 'tikhon'];
+    const T = Texts.CAMP[a.id];
     const swap = near(a, run.hero) ? [['Поменяться', () => perform({ type: 'move', x: a.x, y: a.y })]] : [];
     if (a.type === 'drake') {
       const c = CampView.call(run);
       return card({ sprite: 'dragon', title: T.title, text: T.text + (run.camp.call ? ' ' + T.call : ''), note: run.camp.call && run.camp.call.phase ? c.text.toLowerCase() : '', choices: swap.length ? [...swap, ['Закрыть', () => {}]] : [] });
     }
-    card({ sprite: a.down ? 'guard_tikhon_down' : 'guard_tikhon', title: T.title, life: 'Здоровье ' + a.hp + ' из ' + a.maxHp, note: a.down ? 'сбит с ног' : '', text: a.down ? T.down : T.text,
+    card({ sprite: allies.look(a), title: T.title, life: 'Здоровье ' + a.hp + ' из ' + a.maxHp, note: a.down ? T.fell : '', text: a.down ? T.down : T.text,
       choices: [...(a.down ? [] : [['Встать здесь', () => order(a), true]]), ...swap, ['Закрыть', () => {}]] });
   }
   /* «Встать здесь»: клетки, которые примут правила. */
   function order(a) {
-    if (a.postAt === run.turn) return hint(Texts.REASONS.post_spent);
+    if (run.camp.allies.some((q) => q.postAt === run.turn)) return hint(Texts.REASONS.post_spent);
     const cells = [];
     visible.forEach((v, c) => {
       const p = { x: c % W, y: Math.floor(c / W) };
       if (v && show.map.tiles[c] === FLOOR && Combat.canPost(run, a.id, p.x, p.y)) cells.push(p);
     });
     if (!cells.length) return hint(Texts.REASONS.bad_post);
-    setAiming({ type: 'post', ally: a.id, cells });
+    setAiming({ type: 'post', ally: a.id, cells, ...allies.plan(a) });
   }
   /* Касание котелка или союзника; true — разобрались. */
   function campTap(c) {
-    if (!show.camp) return false;
+    if (!atCamp()) return false;
     const a = allyAt(c);
     if (a) { allyCard(run.camp.allies.find((q) => q.id === a.id)); return true; }
     if (!potAt(c)) return false;
@@ -2314,7 +2414,7 @@
   $('hint').before(campRow);
   function campButtons() {
     const list = [];
-    if (run.camp && !run.over && !run.choices.length && !run.hero.freeStep && !run.hero.sweep && !aiming && near(run.camp.pot, run.hero)) {
+    if (run.camp && placeOf(run) === 'camp' && !run.over && !run.choices.length && !run.hero.freeStep && !run.hero.sweep && !aiming && near(run.camp.pot, run.hero)) {
       const teas = CampView.brews(run);
       const { ready } = run.camp.pot;
       if (ready) list.push(['Выпить чай', CampView.TEAS[ready].name + ': ' + CampView.TEAS[ready].short, drinkNow, 'pot_brewing']);
@@ -2327,7 +2427,7 @@
     campRow.replaceChildren(...list.map(([name, about, go, pic]) => el('button', { type: 'button', onclick: (e) => { if (e.detail) document.activeElement.blur(); if (!busy) go(); } },
       el('img', { src: drawn(pic), alt: '' }), el('span', {}, el('b', { textContent: name }), el('small', { textContent: about })))));
   }
-  /* Стрелки у края: враги, которых герой или союзники видят за экраном, кучками; цвета зоны — куда идти; значок со стрелкой — дым или свет находки. */
+  /* Стрелки у края: враги, которых герой или союзники видят за экраном, кучками; цвета локации — куда идти; значок со стрелкой — дым или свет находки. */
   const edgeAt = (box, p) => Fx.pointerAt(box, p, canvas.width, canvas.height);
   const awayFoes = () => show.enemies.filter((e) => spotted(e) && (e.raid !== undefined || e.mode === 'chase' || !heroSees(e)) && e.alpha === undefined);
   function crowds(box) {
@@ -2338,13 +2438,14 @@
     const { camp } = show;
     const { pot } = camp;
     const full = Rules.CAMP.brew;
-    if (explored[cellOf(pot)]) Fx.pot(g, box, pot, Rules.CAMP.pot.lives, pot.ready ? 1 : pot.brewing ? 1 - pot.brewing.left / full : null);
-    if (pot.threat) {
+    const here = atCamp();
+    if (here && explored[cellOf(pot)]) Fx.pot(g, box, pot, Rules.CAMP.pot.lives, pot.ready ? 1 : pot.brewing ? 1 - pot.brewing.left / full : null);
+    if (here && pot.threat) {
       const by = being(pot.threat.by);
       if (by) Fx.lead(g, box, by, pot);
       Fx.countdown(g, box, { attack: 'pot_threat', cells: [pot], in: 1 });
     }
-    for (const a of camp.allies) {
+    for (const a of here ? camp.allies : []) {
       if (a.type === 'drake') continue;
       if (dist(a, a.post) > 0 && !a.down) Fx.flag(g, box, a.post, '#5f95ea');
       if (!a.down) Fx.health(g, box, a);
@@ -2353,14 +2454,43 @@
     for (const e of show.enemies) if (e.warm && spotted(e)) Fx.badge(g, box, e, '~', '#ffb53d');
     for (const q of crowds(box)) Fx.crowd(g, box, { px: q.px, py: q.py, r: q.first.r }, q.first.e, q.n, heroSees(q.first.e) ? '#ff5a3c' : '#ff9a3d');
     const edge = (p, color) => { const at = edgeAt(box, p); if (at) Fx.crowd(g, box, at, p, 1, color); };
-    if (pot.threat && (paintTime === 0 || Math.sin(paintTime / 120) > -0.4)) edge(pot, '#ffffff');
-    if (goalNow && goalNow.to) edge(goalNow.to, goalNow.zone ? CampView.ZONES[goalNow.zone].color : '#8ff0b0');
+    if (here && pot.threat && (paintTime === 0 || Math.sin(paintTime / 120) > -0.4)) edge(pot, '#ffffff');
+    if (goalNow && goalNow.to) edge(goalNow.to, goalNow.color || '#8ff0b0');
     for (const q of CampView.squads(show, spotted)) paintSquad(g, box, q);
+    if (show.map.gap && explored[cellOf(show.map.gap)]) paintSteam(g, box, show.map.gap);
+    if (!busy && !aiming) for (const q of leaps) zoneFx.trail(g, box, [show.hero, q], '255,196,140', paintTime, false);
     paintSigns(g, box);
+    paintExits(g, box);
+  }
+  /* Тонкий пар над провалом: две струйки поднимаются и тают. */
+  function paintSteam(g, box, p) {
+    const img = view.sprite('steam');
+    for (const shift of [0, 0.5]) {
+      const k = paintTime ? (paintTime / 2600 + shift) % 1 : 0.3 + shift / 2;
+      g.save();
+      g.globalAlpha = Math.sin(k * Math.PI) * (sees(p) ? 1 : 0.5);
+      g.drawImage(img, box.ox + (p.x + 0.08 * Math.sin(k * 6 + shift * 9)) * box.s, box.oy + (p.y + 0.15 - k * 0.9) * box.s, box.s, box.s);
+      g.restore();
+    }
+  }
+  /* Выходы: имя у указателя, а за краем экрана — указатель со стрелкой, если тропа разведана и недалеко или к ней ведёт цель. */
+  const NEAR_EXIT = 14;
+  const exitsAway = (box) => exitsNow().map((q) => ({ q, at: edgeAt(box, q) })).filter(({ q, at }) => at && (!q.secret || been(q.to)) && ((goalNow && goalNow.exit === q.to) || (explored[cellOf(q)] && dist(q, show.hero) <= NEAR_EXIT)));
+  const signOf = (q) => CampView.trailOf({ ...q, seen: been(q.to) });
+  function paintExits(g, box) {
     const dpr = root.devicePixelRatio || 1;
-    if (box.s < 20 * dpr) for (const z of zonesNow) { // карту отдалили: имена зон, где герой уже был
-      const r = z.seen && show.map.zones.find((q) => q.id === z.id);
-      if (r) CampArt.title(g, z.name, box.ox + (r.x + r.w / 2) * box.s, box.oy + (r.y + r.h / 2) * box.s, 14 * dpr, CampView.ZONES[z.id].color);
+    for (const q of exitsNow()) if (explored[cellOf(q)] && !edgeAt(box, q) && (been(q.to) || !q.secret)) { // тайный ход ничем не помечен
+      const { name, color } = signOf(q);
+      const [x, y] = [box.ox + (q.x + 0.5) * box.s, box.oy + q.y * box.s];
+      if (been(q.to)) CampArt.title(g, q.to === 'camp' ? 'Лагерь' : name, x, y + (inside(q.x, q.y - 1) && show.map.tiles[idx(q.x, q.y - 1)] === FLOOR ? 1.25 : -0.3) * box.s, 13 * dpr, color); // имя — со стороны стены
+      else CampArt.title(g, '?', x, y + 0.5 * box.s, 0.62 * box.s, color);
+    }
+    for (const { q, at } of exitsAway(box)) {
+      const { px, py } = signSpot(box, { f: q, at });
+      const k = box.s * 0.8;
+      if (!goalNow || goalNow.exit !== q.to) Fx.crowd(g, box, at, q, 1, signOf(q).color); // стрелку цели уже нарисовали
+      if (been(q.to)) g.drawImage(view.sprite('signpost'), px - k / 2, py - k / 2, k, k);
+      else CampArt.title(g, '?', px, py, k * 0.75, signOf(q).color);
     }
   }
   /* Отряд, которого ещё не видно: стрелка к его дороге со значком роли; с одной дороги — в ряд вдоль края. */
@@ -2384,7 +2514,7 @@
   };
   function paintSigns(g, box) {
     for (const q of signsAway(box)) {
-      const img = view.sprites['sign_' + q.f.sign];
+      const img = view.sprite('sign_' + q.f.sign);
       if (q.at) {
         const { px, py } = signSpot(box, q);
         const k = box.s * 0.7;
@@ -2496,7 +2626,8 @@
     if (busy || !run || run.over) return null;
     const id = game;
     const before = run;
-    const result = Combat.act(run, action);
+    const result = Combat.crosses(run, action) ? await cross(action, id) : Combat.act(run, action);
+    if (!result || id !== game) return null;
     const { events } = result;
     run = result.state;
     remember(before, events);
@@ -2526,6 +2657,70 @@
     return events;
   }
 
+  // ---------- переход в другое место ----------
+
+  const breath = () => new Promise((r) => setTimeout(r, 0));
+  const SLICE_MS = 9; // столько считаем или рисуем подряд, потом даём странице передохнуть
+  /* Генератор до конца, с передышками. Вернёт { value } или null, если забег сменился. */
+  async function inParts(all, id) {
+    let since = performance.now();
+    for (let step = all.next(); ; step = all.next()) {
+      if (step.done) return { value: step.value };
+      if (performance.now() - since < SLICE_MS) continue;
+      await breath();
+      if (id !== game) return null;
+      since = performance.now();
+    }
+  }
+  /* Ход с переходом: постройку биома и налёт без героя считаем частями. Долго — плашка закроет поле уже сейчас. */
+  async function cross(action, id) {
+    busy = true;
+    const exit = action.type === 'move' && exitAt(action);
+    const late = setTimeout(() => curtain(exit ? exit.to : 'camp'), 140);
+    let done = null;
+    try {
+      done = await inParts(Combat.parts(run, action), id);
+    } finally {
+      clearTimeout(late);
+      if (id === game) busy = false;
+    }
+    if (done && !done.value.events.some((e) => e.kind === 'place')) lift(); // переход сорвался
+    return done && done.value;
+  }
+  /* Плашка с названием места поверх поля. false — забег сменился. */
+  async function curtain(to) {
+    const id = game;
+    const box = $('fade');
+    if (!box.classList.contains('on')) {
+      box.replaceChildren(el('b', { textContent: CampView.placeName(to) }));
+      box.classList.add('on');
+      if (speed !== 'off' && !document.hidden) await new Promise((r) => setTimeout(r, 190)); // длина затемнения в game.css
+      if (id !== game) return false;
+    }
+    covered = true;
+    return true;
+  }
+  function lift() {
+    covered = false;
+    view.dirty = true;
+    $('fade').classList.remove('on');
+  }
+  /* Рисунки, без которых место не показать. */
+  const artOf = (id) => [...BiomeView.artOf(id), 'wolf', 'wolf_attack'];
+  /* Новая карта на экране — тоже частями: поле закрыто, и порядок безразличен. */
+  async function settleIn(id) {
+    const steps = [() => unfold(run), look, () => relight(true), () => view.setState(scene), () => { effects.length = 0; focusHero(); campBar(); }, () => view.draw(performance.now())];
+    for (const step of steps) {
+      step();
+      await breath();
+      if (id !== game) return false;
+    }
+    if (speed === 'normal') await pause(260); // название успеть прочесть
+    if (id !== game) return false;
+    covered = false;
+    return true;
+  }
+
   /* Дневник пишется сразу, вместе с сохранением забега; точка на «?» появится после показа хода. */
   function remember(before, events) {
     if (run.camp) return; // проба лагеря дневник не трогает
@@ -2540,12 +2735,18 @@
       if (run.over.ending === 'cured') Platform.writeWin(outcomeOf(run)); // впереди сценка, а сохранения уже нет
       return Platform.clearSave(!!run.camp);
     }
-    const known = show && show.floor === run.floor ? explored.slice() : new Uint8Array(W * H);
-    Combat.visible(run).forEach((v, c) => { if (v) known[c] = 1; });
-    const seen = new Map(show && show.floor === run.floor ? noted : []);
+    const still = !!show && spotOf(show) === spotOf(run); // показ ещё может стоять на прежней карте
+    const fog = still ? { explored, noted, tipped } : (run.camp && fogs[placeOf(run)]) || {};
+    const { w } = run.map.w ? run.map : { w: W };
     const now = Combat.visible(run);
-    for (const e of run.enemies) if (e.disguised && inside(e.x, e.y) && now[cellOf(e)]) seen.set(e.id, cellOf(e));
-    Platform.writeSave({ state: run, explored: known.join(''), talked, noted: [...seen], tipped: [...tipped], ...(run.camp ? { wave: earned, chosen, taught: zoneFx.told } : {}) }, !!run.camp);
+    const known = fog.explored ? fog.explored.slice() : new Uint8Array(now.length);
+    now.forEach((v, c) => { if (v) known[c] = 1; });
+    const seen = new Map(fog.noted || []);
+    for (const e of run.enemies) if (e.disguised && now[e.y * w + e.x]) seen.set(e.id, e.y * w + e.x);
+    const others = { ...fogs, ...(still || !show || !show.camp ? {} : { [placeOf(show)]: { explored, noted, tipped } }) };
+    delete others[placeOf(run)];
+    const places = Object.fromEntries(Object.entries(others).map(([id, f]) => [id, { explored: f.explored.join(''), noted: [...f.noted], tipped: [...f.tipped] }]));
+    Platform.writeSave({ state: run, explored: known.join(''), talked, noted: [...seen], tipped: [...(fog.tipped || [])], ...(run.camp ? { wave: earned, chosen, taught: zoneFx.told, fogs: places } : {}) }, !!run.camp);
   }
 
   function afterwards(events) {
@@ -2626,6 +2827,7 @@
     if (!inside(x, y) || !explored[idx(x, y)]) return false;
     if (door(x, y)) return !foeAt({ x, y }) && !clueAt({ x, y });
     if (show.map.tiles[idx(x, y)] !== FLOOR || show.map.objects.some((o) => o.x === x && o.y === y && o.blocks)) return false;
+    if (exitAt({ x, y }) && !(walk && same(walk.target, { x, y }))) return false; // через выход мимоходом не ведём
     if (show.camp && (potAt({ x, y }) || allyAt({ x, y }))) return false; // с союзником меняются отдельно: canStep о нём говорит «нет»
     return !scene.beings.some((e) => e.x === x && e.y === y && (e.disguised || !e.id || sees(e)));
   }
@@ -2637,7 +2839,7 @@
 
   const PASSING = new Set(['stuck', 'luck', 'lucky', 'pinned', 'resisted', 'stumble', 'cloud_out', 'tea_step']); // сообщения, которые не прерывают ходьбу
   const STOP = new Set(['attack', 'telegraph', 'swell', 'summon', 'item', 'story', 'loot', 'open', 'reveal', 'grab', 'levelup', 'offer_choice', 'floor', 'end', 'fall', 'push', 'invalid', 'message', 'offer', 'steal',
-    'raid_warn', 'raid_start', 'pot_threat', 'pot_tipped', 'ally_down', 'drake_carry']);
+    'raid_warn', 'raid_start', 'pot_threat', 'pot_tipped', 'ally_down', 'ally_come', 'ridge_mark', 'drake_carry', 'place']);
   /* В лагере герой видит чужими глазами: бой вдали от него ходьбу не прерывает, а бегущего к котелку не держит и замах на котелок. */
   const beside = (id) => !show.camp || id === 'hero' || !being(id) || heroSees(being(id));
   const elsewhere = (e) => !!show.camp && (allied(e.target) || (typeof e.who === 'number' && e.target !== 'hero' && !beside(e.who)) ||
@@ -2760,7 +2962,7 @@
 
   /* Шаг после толчка, «Отскока» и «Второго дыхания»: ровно один, дальняя клетка задаёт только направление. */
   const pitAt = (p) => show.map.objects.some((o) => same(o, p) && o.type === 'pit');
-  const around = () => DIRS.map(([dx, dy]) => ({ x: show.hero.x + dx, y: show.hero.y + dy })).filter((p) => inside(p.x, p.y) && near(p));
+  const around = (at = show.hero) => DIRS.map(([dx, dy]) => ({ x: at.x + dx, y: at.y + dy })).filter((p) => inside(p.x, p.y) && near(p, at));
   const stepCells = () => around().filter((p) => passable(p.x, p.y) || pitAt(p));
   function stepTo(c) {
     if (same(c, show.hero)) return act('wait');
@@ -2796,6 +2998,24 @@
     if (later && !busy) later();
   }
 
+  /* Провал в клетку: касание его самого или места за ним. Первое — подсказка, дальше прыжок; издали — сперва подойти к краю. true — разобрались. */
+  function overGap(c) {
+    const { map } = show;
+    if (foeAt(c)) return false;
+    const hole = map.tiles[cellOf(c)] === MapGen.CHASM;
+    const j = leaps.find((q) => same(q.over, c)) || leaps.find((q) => same(q, c) && !route(show.hero, c));
+    if (j) {
+      if (zoneFx.teach('jump')) { hint(Texts.CAMP.jump, 5000); save(); } else perform({ type: 'jump', x: j.x, y: j.y });
+      return true;
+    }
+    const { gap } = map;
+    if (!gap || !explored[cellOf(gap)] || (hole ? !same(c, gap) : !explored[cellOf(c)] || map.tiles[cellOf(c)] !== FLOOR || dist(c, gap) > 5 || route(show.hero, c))) return false;
+    const edge = around(gap).filter((p) => route(show.hero, p)).sort((a, b) => dist(a, show.hero) - dist(b, show.hero))[0];
+    if (!edge || same(edge, show.hero)) return false;
+    goTo(edge, () => hint(Texts.CAMP.jump, 5000));
+    return true;
+  }
+
   function tap(c) {
     if (!run || run.over || !inside(c.x, c.y)) return;
     if (run.hero.freeStep) return stepTo(c);
@@ -2803,10 +3023,12 @@
     if (aiming) return aimAt(c);
     if (same(c, show.hero)) {
       if (show.camp && zoneFx.self()) return;
+      if (exitAt(c)) return act('wait'); // столкнули на выход: уйти, не сходя с места
       if (wayOut()) act('descend');
       return;
     }
     if (campTap(c)) return;
+    if (show.camp && overGap(c)) return;
     if (show.camp && zoneFx.tap(c)) return;
     if (near(c)) return touch(c);
     const foe = foeAt(c);
@@ -2924,7 +3146,7 @@
   function setAiming(next) {
     aiming = next;
     if (next) dice.hide(); // догорающая панель закрыла бы клетки для выбора
-    if (next) hint(next.type === 'post' ? Texts.CAMP.post : next.type === 'zone' ? next.name + ': ' + Texts.CAMP.zone.where : next.type === 'push' ? 'Кого или что толкнуть? Выберите подсвеченную клетку' + (spansAt(next.cells).length ? '. Бирюзовым показан мост, которым ляжет колонна' : '') : next.name + ': выберите подсвеченную клетку', 4000);
+    if (next) hint(next.type === 'post' ? next.say || Texts.CAMP[next.ally].post || Texts.CAMP.post : next.type === 'zone' ? next.name + ': ' + Texts.CAMP.zone.where : next.type === 'push' ? 'Кого или что толкнуть? Выберите подсвеченную клетку' + (spansAt(next.cells).length ? '. Бирюзовым показан мост, которым ляжет колонна' : '') : next.name + ': выберите подсвеченную клетку', 4000);
     buttons.push.b.classList.toggle('ready', !!next && next.type === 'push');
     if (run) { useButtons(); tags(); campButtons(); }
     view.dirty = true;
@@ -2937,6 +3159,8 @@
     if (type === 'zone') return zoneFx.aimed(was, c) ? undefined : hint('Отменено, ход не потрачен');
     if (type === 'post') {
       if (!cells.some((p) => same(p, c))) return hint(Texts.CAMP.cancelled);
+      const more = allies.confirm(was, c); // Осип сперва показывает, где встанут камни
+      if (more) return setAiming(more);
       $('hint').classList.remove('on');
       return perform({ type: 'post', ally: who, x: c.x, y: c.y });
     }
@@ -3069,7 +3293,7 @@
     const { hp, maxHp } = show.hero;
     const part = Math.max(0, hp / maxHp);
     $('hpFill').style.width = $('hpLag').style.width = part * 100 + '%';
-    $('hpText').textContent = hp + ' / ' + maxHp;
+    $('hpText').textContent = hp + ' / ' + maxHp + (show.hero.temp > 0 ? ' +' + show.hero.temp : '');
     $('hp').setAttribute('aria-label', 'Здоровье ' + hp + ' из ' + maxHp);
     $('hp').classList.toggle('low', part <= 0.35);
   }
@@ -3124,6 +3348,7 @@
   const aimOf = (e) => (Combat.aim && !run.over ? Combat.aim(run, e.x, e.y) : null);
   function refresh() {
     zoneFx.refresh();
+    leaps = show.camp ? Combat.jumps(run) : [];
     hud();
     mark($('menu'));
     offerRead();
@@ -3436,7 +3661,7 @@
       if (t.attack === 'web' && t.cells.length && spotted(t.by)) Fx.strand(g, box, t.by, t.cells[Math.floor(t.cells.length / 2)]);
     }
     if (show.camp) zoneFx.paintGround(g, box);
-    if (show.camp && show.camp.pot.threat) Fx.telegraph(g, box, { attack: 'pot_threat', cells: [show.camp.pot] }, paintTime);
+    if (atCamp() && show.camp.pot.threat) Fx.telegraph(g, box, { attack: 'pot_threat', cells: [show.camp.pot] }, paintTime);
     paintSwollen(g, box, true);
   }
   /* Тельце лежит под ногами: на нём могут стоять. Свободное рисуем поверх темноты, чтобы не терялось. */
@@ -3519,7 +3744,7 @@
     if (!busy) for (const c of steps) Fx.choice(g, box, c, paintTime);
     if (!busy) paintSweep(g, box);
     if (show.hero.staggered) Fx.stars(g, box, show.hero, paintTime);
-    if (show.camp) { zoneFx.paintOver(g, box); paintCamp(g, box); }
+    if (show.camp) { zoneFx.paintOver(g, box); allies.paintOver(g, box); paintCamp(g, box); }
     if (using && using.type !== 'zone') for (const c of using.cells) Fx.choice(g, box, c, paintTime, using.type === 'post' ? '95,149,234' : '127,224,208');
     else if (aiming && !using) {
       for (const b of spansAt(aiming.cells)) { // куда ляжет мост
@@ -3680,6 +3905,8 @@
     if (show.camp) {
       const q = crowds(box).find((o) => Math.hypot(p.x - o.px, p.y - o.py) <= o.first.r * 2);
       if (q) { lookFrom(q.first.e); return true; }
+      const way = exitsAway(box).find((o) => { const m = signSpot(box, { f: o.q, at: o.at }); return Math.hypot(p.x - m.px, p.y - m.py) <= box.s * 0.7; });
+      if (way) { leadTo(way.q); return true; }
       const sign = signsAway(box).filter((o) => o.at).find((o) => { const m = signSpot(box, o); return Math.hypot(p.x - m.px, p.y - m.py) <= box.s * 0.6; });
       if (sign) { lookFrom(sign.f); hint(Texts.CAMP.signs[sign.f.sign]); return true; }
     }
@@ -3799,8 +4026,9 @@
   /* Вход в пробу лагеря: своё сохранение, обычный забег остаётся как был. */
   function showTrial() {
     const T = Texts.CAMP;
+    const old = Platform.oldTrial();
     const saved = Platform.readSave(true);
-    overlay('title', [el('h1', { textContent: saved ? 'Проба: лагерь' : T.who }), ...(saved ? [el('div', { className: 'buttons' }, bigButton(T.resume, () => resume(saved), true)), el('p', { className: 'muted', textContent: T.again })] : [el('p', { textContent: T.win })]),
+    overlay('title', [el('h1', { textContent: saved ? 'Проба: лагерь' : T.who }), ...(saved ? [el('div', { className: 'buttons' }, bigButton(T.resume, () => resume(saved), true)), el('p', { className: 'muted', textContent: T.again })] : [...(old ? [el('p', { textContent: T.old })] : []), el('p', { textContent: T.win })]),
       kinds((kind) => beginTrial(undefined, kind)), el('div', { className: 'buttons' }, bigButton('Назад', showTitle))]);
   }
   function showTrialEnd() {
@@ -4007,6 +4235,7 @@
         el('p', { textContent: 'Золото: ' + hero.gold }),
         el('p', { textContent: 'Удача: ' + luck.tier + ' из 4. ' + (luck.next === null ? 'Вещи попадаются самые ценные' : 'До следующей ступени золота: ' + (luck.next - luck.gold)) }))),
       el('h3', { textContent: 'Вещи' }), el('div', { className: 'gear' }, ...Object.keys(Items.SLOTS).map((slot) => itemRow(hero.gear[slot], hero, slot, true))),
+      ...(run.camp && run.camp.moss ? [el('h3', { textContent: 'В сумке' }), el('div', { className: 'gear' }, el('div', { className: 'moss' }, el('img', { src: drawn('item_moss'), alt: '' }), el('span', {}, el('b', { textContent: Texts.CAMP.moss[0] }), el('small', { textContent: Texts.CAMP.moss[1] }))))] : []),
       el('h3', { textContent: 'Черты' }), el('div', { className: 'feats' }, ...(hero.feats.length
         ? hero.feats.map((id) => el('p', {}, el('b', { textContent: Items.FEATS[id].name }), Items.FEATS[id].text))
         : [el('p', { className: 'muted', textContent: 'Пока нет. Первая на уровне ' + Rules.HERO.featLevels[0] })])),
@@ -4038,8 +4267,10 @@
     carrying = false;
     air = home = null;
     wave = earned = { ...CampView.freshMarks(), ...marks.wave };
-    chosen = CampView.ZONES[marks.chosen] ? marks.chosen : null;
+    chosen = CampView.LANDS[marks.chosen] ? marks.chosen : null;
     signs = new Set();
+    covered = false;
+    fogs = Object.fromEntries(Object.entries(marks.fogs || {}).map(([id, f]) => [id, { explored: Uint8Array.from(f.explored, Number), noted: new Map(f.noted), tipped: new Set(f.tipped) }]));
     zoneFx.told = marks.taught;
     closeWindow = null;
     /* В старых сохранениях пометок нет: там мимик ещё не умел прятаться заново, и разведанный значит увиденный. */
@@ -4069,7 +4300,7 @@
   function beginTrial(seed, kind = 'sword') {
     enter(Combat.createRun(seed || String(Math.floor(100000 + Math.random() * 900000)), { kind, level: 'camp' }), null, []);
     save();
-    log('Отбейте два налёта, берегите котелок');
+    log('Отбейте четыре налёта, берегите котелок');
   }
   /* В меню посреди пробы: забег уже записан, а показ прерываем. */
   function leaveTrial() {
@@ -4115,6 +4346,7 @@
     if (soar(time, Math.min(1, Math.max(0, now - lastFrame) / 1000)) && (still() || (airborne() && now - lastPaint > 24))) view.dirty = true;
     moveCamera(now, lastFrame);
     lastFrame = now;
+    if (covered) return; // под плашкой рисовать нечего
     /* Движение — каждый кадр; одни надписи и реплики — реже; покой и ожидание кубиков — раз в 90 мс. */
     let rest = calm.matches ? Infinity : 90;
     for (const fx of effects) rest = Math.min(rest, fx.rest || 0);
@@ -4141,6 +4373,6 @@
     view, stats, tap, act, useItem, perform, begin, beginTrial, campTap, strikeAt, get aiming() { return aiming; },
     load(state) { enter(state, null, []); },
     get run() { return run; }, get show() { return show; }, get busy() { return busy; },
-    get visible() { return visible; }, get explored() { return explored; },
+    get visible() { return visible; }, get explored() { return explored; }, get fogs() { return fogs; }, get goal() { return goalNow; }, leadTo, openChart,
   };
 })(window);

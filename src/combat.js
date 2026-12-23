@@ -84,8 +84,10 @@
  *   choices: [ { kind: item, from: chest|elite|boss|mimic, options: [вещь] } | { kind: feat, level, options: [id] } ]
  *   exitOpen — выход map.exit открыт; map.secret.open; foes — счёт убитых; object.searched — шкаф, клетка обысканы
  *
- * Второй уровень: state.camp, действия post, brew, drink_tea, call и их события, zones(state) и finds(state) — docs/camp-trial.md и шапка camp.js;
+ * Второй уровень: state.camp, действия post, brew, drink_tea, call и их события, exits(state) и finds(state) — docs/camp-trial.md и шапка camp.js;
  *   canPost(state, ally, x, y) — примет ли приказ post; visible там общее: герой, стражники на ногах, дракошка.
+ *   jump {x,y} — перепрыгнуть провал шириной ровно в клетку: по прямой или наискось на свободную клетку за ним; один ход, без броска. Отказы, ход цел: jump_far, jump_held,
+ *   jump_mired, jump_dizzy (hero.clumsy: сбит с толку, в лагере и локациях проходит за один ход). jumps(state) → [{ x, y, over: {x,y} }] — куда дотянется; сбитому с толку откажет сам прыжок.
  *   refusal(state, type) — почему действие без цели (drink, breath, call…) сейчас невозможно; null — можно. Без хода врагов;
  *   canCall(state) — можно ли позвать дракошку; lures(state) → [{ id, x, y, left }] — кто из налётчиков греется у жаровни x, y (left — ходов до того,
  *   как опрокинет) или свернёт к ней, если его не отвлечёт защитник (left: null); вне лагеря — [].
@@ -212,11 +214,13 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./story.js'),
-      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'), require('./zone-fx.js'));
-  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp, root.ZoneFx);
-})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp, ZoneFx) {
+      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'), require('./biomes.js'), require('./places.js'));
+    for (const name of ['wilds', 'forest', 'glass', 'chapel', 'quarry', 'outpost', 'nest']) require('./biome-' + name + '.js');
+  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp, root.Biomes, root.Places);
+})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp, Biomes, Places) {
   'use strict';
 
+  const ZoneFx = Biomes.fx; // эффекты локаций: чей сейчас, решает biomes.js
   const { WALL, FLOOR } = M;
   const { CHASM, DIRS, DIRS8, STEP, dist, near, around, cell, point } = AI;
   let W, H, N; // размер нынешней карты; его ставит мир, см. World
@@ -342,7 +346,7 @@
       });
     }
     nameOf(id) {
-      if (NAMES[id]) return NAMES[id];
+      if (NAMES[id] || Biomes.NAMES[id]) return NAMES[id] || Biomes.NAMES[id];
       const e = this.s.enemies.find((q) => q.id === id);
       return e ? titleOf(e) : '';
     }
@@ -528,6 +532,7 @@
     hurtHero(amount, cause, who, ranged = false, by = null) {
       const { hero } = this.s;
       const { gear } = this;
+      if (this.absent) return; // лагерь доигрывает ходы без героя
       if (this.s.camp && ZoneFx.shield(this, hero, cause)) return; // удар достался пузырю
       amount = Items.guard(this, amount, cause, who, ranged);
       if (amount <= 0) return;
@@ -537,6 +542,13 @@
       if (gear.resist && (cause === 'fire' || cause === 'spikes' || cause === 'infection')) {
         amount = Math.floor(amount * (1 - gear.resist) + 1e-9);
         if (amount <= 0) return this.emit({ kind: 'message', id: 'resisted', cause });
+      }
+      if (hero.temp > 0) { // сухарный чай
+        const took = Math.min(hero.temp, amount);
+        hero.temp -= took;
+        amount -= took;
+        this.emit({ kind: 'temp', amount: took, left: hero.temp });
+        if (amount <= 0) return;
       }
       const before = hero.hp;
       hero.hp = Math.max(0, hero.hp - amount);
@@ -671,7 +683,7 @@
       else if (e.swallowed) { if (!this.s.over) this.offer({ kind: 'item', from: 'mimic', options: [e.swallowed.item] }); }
       else if (this.s.camp) { /* в лагере награда — за волну */ }
       else if (e.xp >= 1 || (e.xp > 0 && this.chance(e.xp))) this.gainGold(this.int(1, Math.max(1, Math.round(e.xp * R.LOOT.foeGold))), e.type, e);
-      if (this.gear.killHeal && hero.hp > 0 && e.brood === undefined && !AI.MITES.has(e.type)) this.restore(hero, this.gear.killHeal, 'blood', 'hero');
+      if (this.gear.killHeal && hero.hp > 0 && !this.absent && e.brood === undefined && !AI.MITES.has(e.type)) this.restore(hero, this.gear.killHeal, 'blood', 'hero');
       if (!this.s.camp) this.gainXp(e.xp);
       if (e.type === 'larva' && cause !== 'fall') this.pop(e);
       if (R.BOSSES.includes(e.type)) {
@@ -969,7 +981,7 @@
       if (!near(this, e, hero) && e.type === 'mimic') e.shot = true;
       if (!surprise) { // иначе не ждал удара: крит без броска
         outcome = this.attackRoll('hero', e.id, mainOf(hero) + bonusOf(hero.level) + p.hit + this.mind.hit, armorOf(e, hero),
-          adv, R.HERO.critFrom[hero.level], why);
+          adv, s.camp && UNAWARE.has(e.mode) && !e.hurt ? Camp.ambush(s, R.HERO.critFrom[hero.level]) : R.HERO.critFrom[hero.level], why);
       }
       this.shot = { p, crit: outcome === 'crit', total: surprise ? Infinity : this.scored };
       if (outcome === 'miss') {
@@ -1003,6 +1015,9 @@
         if (s.over) return true;
         this.scorch(cell(at), gear.burn);
       }
+      const { burn } = (s.camp && R.CAMP.teas[s.camp.tea]) || {};
+      if (burn && e.hp > 0) this.hurtEnemy(e, this.dice('damage', 'hero', e.id, burn), 'fire', 'hero'); // жгучий чай
+      if (s.over) return true;
       if (beside && beside.hp > 0) this.hurtEnemy(beside, Math.max(1, Math.floor(amount * gear.splash)), gear.weapon, 'hero');
       if (p.style === 'shoot' && has(hero, 'pinning') && e.hp > 0 && !R.BOSSES.includes(e.type) &&
         (e.pinnedAt === undefined || s.turn - e.pinnedAt >= R.FEATS.pinning.every)) {
@@ -1577,7 +1592,7 @@
       const [n, sides, plus] = dmg ? dmg : e.type === 'rats' && e.hp * 2 <= e.maxHp ? st.weakDmg : st.dmg;
       const gift = ranged ? null : this.giftOf(e);
       const amount = this.bite(e, 'hero', [outcome === 'crit' ? n * 2 : n, sides, plus + (gift && gift.effect === 'damage' ? gift.dmg : 0) + (AI.trait(e, 'fierce') && e.hp * 2 < e.maxHp ? R.TRAITS.fierce.dmg : 0)]);
-      this.hurtHero(amount, what || e.type, e.id, ranged);
+      this.hurtHero(ranged && this.s.camp ? Camp.soften(this.s, amount) : amount, what || e.type, e.id, ranged);
       if (this.s.over) return true;
       if (what === 'book') this.knock(e);
       if (gift) this.savour(e);
@@ -1598,7 +1613,7 @@
     }
     heroAc(ranged) {
       const { hero } = this.s;
-      return hero.ac + (ranged ? this.gear.ranged + (has(hero, 'arrowbane') ? R.FEATS.arrowbane.ac : 0) : 0);
+      return hero.ac + Camp.guard(this.s) + (ranged ? this.gear.ranged + (has(hero, 'arrowbane') ? R.FEATS.arrowbane.ac : 0) : 0);
     }
     /* Шипастый щит. */
     prick(e) {
@@ -2057,7 +2072,7 @@
       if (this.fought) this.fightNoise();
       for (const e of order) {
         if (s.over || this.moved) return;
-        if (s.camp && Camp.skips(this, e)) continue; // зона без героя стоит
+        if (s.camp && Camp.skips(this, e)) continue; // герой только что пришёл
         if (e.hp > 0 && this.who[cell(e)] === e && !Items.beforeTurn(this, e)) AI.takeTurn(this, e);
       }
       if (s.over || this.moved) return;
@@ -2085,6 +2100,22 @@
       if (s.over) return;
       Camp.after(this);
       s.turn++;
+    }
+    /* Ход лагеря, пока героя на карте нет: союзники, налётчики, огонь (places.js). Обычные враги доживают отдельно. */
+    siegeTurn() {
+      const { s } = this;
+      const { pot } = s.camp;
+      this.absent = true;
+      this.popSwollen();
+      Camp.before(this);
+      for (const e of s.enemies.filter((q) => q.raid !== undefined).sort((a, b) => dist(a, pot) - dist(b, pot) || a.id - b.id)) {
+        if (e.hp > 0 && this.who[cell(e)] === e && !Items.beforeTurn(this, e)) AI.takeTurn(this, e);
+      }
+      this.burn();
+      this.thinSmoke();
+      this.dryGoo();
+      for (const body of s.corpses.filter((k) => k.eaten >= R.RATS.eatTurns)) this.dropCorpse(body, 'eaten');
+      Camp.siege(this);
     }
     /* Действие записок идёт к концу. */
     mull() {
@@ -2366,8 +2397,6 @@
     setFloor(s, prepareMap(map, s), rng);
     if (!camp) return s;
     Camp.init(s, rng); // кладёт state.camp
-    const calm = { ...M.createRng(s.seed + '|brood'), chance: () => false }; // свои жребии: остальной забег не сдвигается
-    for (const p of ZoneFx.init(s)) s.enemies.push(makeEnemy(s, { type: 'sporeling', ...p, asleep: false }, calm));
     s.choices = owedFeats(s);
     return s;
   }
@@ -2392,6 +2421,8 @@
     };
   }
 
+  const Travel = Places.create({ World, makeEnemy, prepareMap, clone });
+
   // ---------- действия героя: true — ход потрачен, false — отказ, FREE — сделано, но ход не потрачен ----------
 
   const FREE = 'free';
@@ -2412,6 +2443,28 @@
     return false;
   };
   const adjacent = (w, a) => Number.isInteger(a.x) && Number.isInteger(a.y) && M.inside(a.x, a.y) && near(w, a, w.s.hero);
+
+  /* Постоял рядом с мимиком и уходит на a — тот хватает или отбрасывает: true. */
+  function grabbed(w, a) {
+    const { hero } = w.s;
+    for (const q of around(w, cell(hero))) {
+      const e = w.who[q];
+      const at = cell(hero);
+      if (e && e.disguised && !near(w, e, a) && (bite(w, e) || w.s.over || w.moved || cell(hero) !== at)) return true;
+    }
+    return false;
+  }
+  /* Клетка провала между героем и a, если через неё можно перепрыгнуть, иначе null. Углы — как у шага. */
+  function gapTo(w, a) {
+    const { hero, map } = w.s;
+    if (!w.s.camp || !Number.isInteger(a.x) || !Number.isInteger(a.y) || !M.inside(a.x, a.y)) return null;
+    const [dx, dy] = [(a.x - hero.x) / 2, (a.y - hero.y) / 2];
+    if (Math.max(Math.abs(dx), Math.abs(dy)) !== 1 || !Number.isInteger(dx) || !Number.isInteger(dy)) return null;
+    const over = { x: hero.x + dx, y: hero.y + dy };
+    const wall = (x, y) => w.tiles[cell({ x, y })] === WALL;
+    if (w.tiles[cell(over)] !== CHASM || (dx && dy && [hero, over].some((p) => wall(p.x + dx, p.y) || wall(p.x, p.y + dy)))) return null;
+    return w.canStand(cell(a)) && !w.isPit(cell(a)) && !(map.exits || []).some((q) => dist(q, a) === 0) ? over : null;
+  }
 
   /* Рядом, но угол закрыт — или просто далеко. */
   const farOff = (w, a) => (Number.isInteger(a.x) && Number.isInteger(a.y) && dist(a, w.s.hero) === 1 ? 'corner' : 'not_adjacent');
@@ -2485,7 +2538,7 @@
         return refuse(w, being.id ? 'enemy' : being.camp || (being.type === 'npc' ? 'npc' : 'dragon'), a);
       }
       if (atLever(w, a)) return lever(w, a);
-      const bubble = s.camp && !being && hero.heldBy === null && ZoneFx.push(w, a); // шагнул в пузырь: тот полетел
+      const bubble = s.camp && !being && hero.heldBy === null && ZoneFx.barge(w, a); // шагнул в пузырь: тот полетел
       if (bubble) return bubble.no ? refuse(w, bubble.no, a) : true;
       const drop = w.isPit(c);
       if (w.tiles[c] === CHASM) return refuse(w, 'chasm', a);
@@ -2521,12 +2574,7 @@
         return true;
       }
       if (Items.stumbles(w)) { w.holdSwollen(); return true; }
-      // Постоял рядом с мимиком и уходит — тот хватает.
-      for (const q of around(w, cell(hero))) {
-        const e = w.who[q];
-        const at = cell(hero);
-        if (e && e.disguised && !near(w, e, a) && (bite(w, e) || s.over || w.moved || cell(hero) !== at)) return true; // схватил или отбросил
-      }
+      if (grabbed(w, a)) return true;
       const from = xy(hero);
       w.place(hero, a);
       w.emit({ kind: 'move', who: 'hero', from, to: xy(a), how: 'walk' });
@@ -2608,8 +2656,8 @@
       const e = w.who[cell(a)];
       if (e && !e.id) return refuse(w, e.camp || (e.type === 'npc' ? 'npc' : 'dragon'), a);
       if (e && e.aloft) return refuse(w, 'aloft', a);
-      const bubble = w.s.camp && ZoneFx.push(w, a);
-      if (bubble) return bubble.no ? refuse(w, bubble.no, a) : true;
+      const zone = w.s.camp && ZoneFx.push(w, a);
+      if (zone) return zone.no ? refuse(w, zone.no, a) : true;
       w.fought = true;
       let ok = false; // шаг даёт только удавшийся толчок
       if (!e) {
@@ -2769,8 +2817,31 @@
     },
   };
 
-  /* Приказ Тихону, варка, чай, зов: сами действия — в camp.js, затеи зон — в zone-fx.js. */
-  const OUTDOOR = { ...Camp.ACTIONS, ...ZoneFx.ACTIONS };
+  /* Прыжок через одиночный провал: второй уровень. */
+  function jump(w, a) {
+    const { hero } = w.s;
+    if (hero.heldBy !== null) return { no: 'jump_held' };
+    if (hero.mired || w.goo[cell(hero)]) return { no: 'jump_mired' };
+    if (!gapTo(w, a)) return { no: 'jump_far' };
+    if (Items.rooted(w)) return { no: 'cursed' };
+    if (hero.clumsy) return { no: 'jump_dizzy' };
+    if (Items.stumbles(w) || grabbed(w, a)) return true;
+    const from = xy(hero);
+    w.place(hero, a);
+    w.emit({ kind: 'move', who: 'hero', from, to: xy(a), how: 'jump' });
+    w.enterCell();
+    return true;
+  }
+  function jumps(state) {
+    const { hero } = state;
+    if (!state.camp || state.over || state.choices.length || hero.freeStep || hero.sweep || hero.heldBy !== null || hero.mired || !state.map.tiles.includes(M.CHASM)) return [];
+    const w = new World(state);
+    if (w.goo[cell(hero)]) return [];
+    return DIRS8.map(([dx, dy]) => ({ x: hero.x + 2 * dx, y: hero.y + 2 * dy })).map((a) => ({ ...a, over: gapTo(w, a) })).filter((q) => q.over);
+  }
+
+  /* Приказ Тихону, варка, чай, зов: сами действия — в camp.js. Прыжок — выше. Затеи локаций — Biomes.actionOf. */
+  const OUTDOOR = { ...Camp.ACTIONS, jump };
   for (const [type, run] of Object.entries(OUTDOOR)) {
     ACTIONS[type] = (w, a) => {
       const out = run(w, a);
@@ -2782,9 +2853,18 @@
   const looksFree = (w, c) => w.canStand(c) || (!!w.who[c] && w.who[c].disguised === 'door');
 
   function act(state, action) {
+    const all = parts(state, action);
+    let step = all.next();
+    while (!step.done) step = all.next();
+    return step.value;
+  }
+  /* То же действие частями: next() до done, в value — ответ act. Кусков больше одного, только если герой переходит на другую карту. */
+  function* parts(state, action) {
     if (state.over) return { state, events: [{ kind: 'invalid', reason: 'over' }] };
     if (!state.camp && action && OUTDOOR[action.type]) action = null; // лагерные действия — только в лагере
-    const run = action && Object.prototype.hasOwnProperty.call(ACTIONS, action.type) ? ACTIONS[action.type] : null;
+    const wild = action && state.camp ? Biomes.actionOf(state, action.type) : null; // действие биома
+    const run = wild ? (w, a) => { const out = wild(w, a); return out && out.no ? refuse(w, out.no, a) : out; }
+      : action && Object.prototype.hasOwnProperty.call(ACTIONS, action.type) ? ACTIONS[action.type] : null;
     if (state.choices.length && !(run && action.type === 'choose')) return { state, events: [{ kind: 'invalid', reason: 'choice' }] };
     if (!run) return { state, events: [{ kind: 'invalid', reason: 'unknown_action' }] };
     const w = new World(clone(state));
@@ -2809,7 +2889,13 @@
     const from = xy(hero);
     let spent = target ? w.sweepAt(chain, target) || true : run(w, action);
     if (!spent) return { state, events: w.events };
-    if (w.s.camp) Camp.wake(w); // герой увидел замершую зону
+    const beyond = spent !== FREE && Travel.due(w, action, from);
+    if (beyond) { // шагнул на выход: новая карта, и ход кончается уже там
+      yield* Travel.cross(w, beyond, 'walk');
+      w.endTurn();
+      if (w.homing) yield* Travel.cross(w, 'camp', 'drake');
+      return { state: w.s, events: w.events };
+    }
     if (spent !== FREE) Feats.track(w, action, from);
     if (spent !== FREE) ZoneFx.acted(w, action, from);
     const swift = !chain && !state.hero.freeStep && Camp.swift(w, action, from); // мятный чай: шаг без хода врагов
@@ -2839,8 +2925,10 @@
       if (w.s.hero.surge) w.s.hero.surge = false;
       else if (!w.s.over) {
         const at = xy(hero);
+        if (state.camp && state.hero.clumsy && hero.heldBy === null) hero.clumsy = false; // пришёл в себя
         w.endTurn();
         Feats.settle(w, at);
+        if (w.homing && !w.s.over) yield* Travel.cross(w, 'camp', 'drake');
       }
     }
     return { state: w.s, events: w.events };
@@ -2926,13 +3014,18 @@
 
   const canCall = (state) => !!state.camp && !state.over && !state.choices.length && !state.hero.freeStep && !state.hero.sweep &&
     Camp.callRefusal(new World(state)) === null;
-  /* Зоны и находки лагеря для экрана: Camp.zones, Camp.finds; вне лагеря — пусто. */
-  const zones = (state) => (state.camp ? Camp.zones(new World(state)) : []);
+  /* Находки нынешней карты для экрана: Camp.finds; вне лагеря — пусто. */
   const finds = (state) => (state.camp ? Camp.finds(state) : []);
+  /* Выходы нынешней карты в другие места: Camp.exits. crosses — уведёт ли шаг, прыжок или ожидание на выходе в другое место: туда экран зовёт parts, а не act. */
+  const exits = (state) => (state.camp ? Camp.exits(new World(state)) : []);
+  const crosses = (state, action) => !!state.camp && !state.over && ((['move', 'jump', 'wait'].includes(action.type) && (state.map.exits || []).some((q) => dist(q, action.type === 'wait' ? state.hero : action) === 0)) ||
+    (Camp.home(state) ? false : !!state.camp.call && state.camp.call.phase === 'to' && state.camp.call.left <= 1));
+  /* Где встанет гряда Осипа, если поставить его на x, y: { cells, gap } или null. */
+  const ridge = (state, x, y) => (state.camp && !state.over && Camp.home(state) ? Camp.ridge(new World(state), { x, y }) : null);
   const lures = (state) => (state.camp && !state.over ? Camp.lures(new World(state)) : []);
 
   const marks = (state) => Feats.marks(state, visible(state));
-  /* Эффекты зон для экрана (zone-fx.js): что можно сделать, отметки, пора ли просто ждать. */
+  /* Эффекты локаций для экрана (biomes.js): что можно сделать, отметки, пора ли просто ждать. */
   const zoneOptions = (state) => (state.camp && state.camp.fx ? ZoneFx.options(new World(state)) : []);
   const zoneMarks = (state) => (state.camp && state.camp.fx ? ZoneFx.marks(new World(state)) : []);
   const zoneIdle = (state) => !!state.camp && !!state.camp.fx && ZoneFx.idle(new World(state));
@@ -2984,11 +3077,11 @@
     const on = Feats.stance(hero) || { hit: 0, dmg: 0 };
     const rage = Items.rage(hero, g);
     return {
-      str: strOf(hero), dex: dexOf(hero), con: R.HERO.con, proficiency: bonusOf(hero.level), ac: hero.ac,
+      str: strOf(hero), dex: dexOf(hero), con: R.HERO.con, proficiency: bonusOf(hero.level), ac: hero.ac + Camp.guard(state),
       hit: main + bonusOf(hero.level) + g.hit + rage + on.hit + Camp.mind(state, Reading.bonuses(state.reading || Reading.fresh())).hit, damage: [...g.dice, main + g.dmg + g.might + rage + on.dmg],
       range: g.range || g.reach, attacks: R.HERO.attacks[hero.level],
     };
   }
 
-  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, refusal, lures, zones, finds, bridge, marks, zoneOptions, zoneMarks, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, parts, exits, crosses, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, refusal, ridge, lures, finds, jumps, bridge, marks, zoneOptions, zoneMarks, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

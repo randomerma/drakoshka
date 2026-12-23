@@ -7,6 +7,7 @@
  *   flats    плоские рисунки на полу: [{ name, x, y }]; у существа always — рисовать и на разведанной, но не видимой клетке
  *   paintGround(g, box), paintOver(g, box) — свои рисунки под фигурами и поверх света; box = { s, ox, oy, px }
  * Карта с map.ground (лагерь) рисуется лесом, травой и тропой; временные рисунки к ней — camp-art.js.
+ * Карта с map.biome — полом и стенами биома; размеры его предметов — def.view (docs/biomes.md). У плоских рисунков бывают size (в клетках, вокруг x, y), alpha и glow.
  * У существа и героя могут быть поля анимации: dx, dy (сдвиг в клетках), alpha, grow, tilt, flash (цвет). */
 (function (root) {
   'use strict';
@@ -18,7 +19,7 @@
   const VIEW_RADIUS = 9;
   const TEXTURES = [...new Set(['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
     ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
-    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])].filter((id) => id !== 'sporeling'); // у мимика облик по disguise, споровик — в рисунках лагеря
+    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])].filter((id) => id !== 'sporeling' && id !== 'wolf' && id !== 'stone_ridge'); // у мимика облик по disguise, споровик, волк и гряда — в рисунках лагеря
   /* Кадры героя: сколько рисунков есть у каждого действия (assets/textures/<облик>_<действие>_<номер>.png).
    * 0 — рисунков нет, стоит обычная картинка. Номер вписываем, когда файлы готовы: запрос отсутствующего файла — ошибка в консоли. */
   const FRAMES = {
@@ -573,6 +574,15 @@
     return { sprites, loaded };
   }
 
+  /* Рисунок биома появляется, когда его впервые попросят. */
+  function lazy(sprites, name) {
+    const set = (value) => { Object.defineProperty(sprites, name, { value, writable: true, configurable: true, enumerable: true }); return value; };
+    Object.defineProperty(sprites, name, { configurable: true, enumerable: true, set, get: () => set(root.CampArt.draw(name)) });
+  }
+  /* Имени нет вовсе: заметная заплата вместо падения. */
+  let patch = null;
+  const blank = () => patch || (patch = makeSprite((r) => { r(3, 3, 10, 10, '#7a4a86'); r(6, 5, 4, 1, '#ffd9ff'); r(9, 6, 1, 2, '#ffd9ff'); r(7, 8, 2, 1, '#ffd9ff'); r(7, 10, 2, 1, '#ffd9ff'); }));
+
   const FLY = [1, 2, 3, 4].map((n) => 'dragon_fly_' + n); // взмах: вверх, середина, вниз, середина
   /* Рисунки лагеря нужны только в лагере: до него не запрашиваются. Нет файла — рисунок из camp-art.js. */
   function campSprites(sprites, loaded, onLoad) {
@@ -583,49 +593,115 @@
       img.onerror = () => {};
       img.src = 'assets/textures/' + name + '.png';
     };
-    for (const name of Art.NAMES) sprites[name] = Art.draw(name);
+    for (const name of Art.NAMES) {
+      if (Art.late(name)) lazy(sprites, name);
+      else sprites[name] = Art.draw(name);
+    }
     sprites.dragon_fire = sprites.dragon_walk = sprites.dragon;
-    [...Art.files(), 'dragon_fire', 'dragon_walk', ...FLY].forEach(fetchOne);
+    [...Art.files().filter((name) => !Art.late(name)), 'dragon_fire', 'dragon_walk', ...FLY].forEach(fetchOne);
+    const asked = new Set();
+    sprites.fetch = (name) => { if (Art.late(name) && !asked.has(name) && Art.files().includes(name)) { asked.add(name); fetchOne(name); } };
     /* Стражник перекрашен из щитоносца, когда тот загружен. */
     return () => { if (loaded.shieldbearer) for (const name of Art.GUARDS) if (!loaded[name]) sprites[name] = Art.dress(name, sprites.shieldbearer) || sprites[name]; };
   }
-  /* Лес, трава и мелочь: у каждой зоны свои стены, пол и свет. Место считается от зерна, на ходьбу не влияет.
-   * wild: клетка → рисунок поверх; base — рисунок пола по клеткам; wall — чем сложены стены; glow — холодный свет грибов [{ x, y, r }]. */
-  const LANDS = { cliffs: { wall: 'crag', edge: '#a89a84' }, lowland: { wall: 'mire', edge: '#3f8f9c' } };
+  /* Облик локаций: чем покрыт пол и чем сложены стены, говорит их описание (def.view), а мелочь здесь. Она только нарисована: на ходьбу не влияет, место — от зерна.
+   * floor, wall — [рисунок, доля клеток] на полу и на стене у пола; far — как часто мелочь пола в самой локации (0 — только у тропы в лагере: внутри свои предметы);
+   * mark — что стоит в стене у выхода; rail — от выхода по тропе идут рельсы. */
+  const BITS = {
+    meadow: { floor: [['puddle', 0.2], ['flowers', 0.16]], wall: [['reeds', 0.4]], far: 0.6 },
+    cliffs: { floor: [['stones', 0.2]], wall: [], far: 0.5 },
+    lowland: { floor: [['glowcaps', 0.16]], wall: [['glowcaps', 0.35]], far: 0.35 },
+    forest: { floor: [['roots', 0.24]], wall: [], far: 0, mark: ['tree_walker'] },
+    glass: { floor: [['glass_shards', 0.3]], wall: [['vine', 0.16]], far: 0, mark: ['glass_frame', 'glass_frame'] },
+    chapel: { floor: [['water_low', 0.55]], wall: [], far: 0, mark: ['bell'] },
+    quarry: { floor: [['stones', 0.14]], wall: [], far: 0, mark: ['palm'], rail: true },
+    outpost: { floor: [['stones', 0.06]], wall: [], far: 0, mark: ['banner_post', 'banner_post', 'drum'] },
+  };
+  const viewOf = (id) => ((root.Biomes && root.Biomes.get(id)) || {}).view || {};
+  const landOf = (map) => viewOf(map.biome);
+  const floorOf = (id) => viewOf(id).floor || id + '_floor';
+  const wallOf = (id) => ({ wall: viewOf(id).wall || id, edge: viewOf(id).edge || '#8d7f76' });
   const WOODS = { wall: 'forest', edge: '#4f7d4a' };
-  const SOIL = ['path', 'grass', 'grass', 'rock', 'moss'];
+  const SOIL = ['path', 'grass', 'grass', 'rock', 'moss']; // по кодам map.ground
+  /* Рисунки, нужные устью тропы к локации id. */
+  function mouthArt(id) {
+    const { floor = [], wall = [], mark = [], rail } = BITS[id] || {};
+    return [1, 2, 3].map((n) => floorOf(id) + '_' + n).concat(wallOf(id).wall + '_top', wallOf(id).wall + '_front', [...floor, ...wall].map(([name]) => name), mark, rail ? ['rail_ns', 'rail_ew'] : []);
+  }
+  /* Клетка → рисунок поверх; base — рисунок пола по клеткам; wall — чем сложены стены; glow — холодный свет грибов [{ x, y, r }];
+   * seams — клетка → [[рисунок соседа, с какой стороны]]: чужая местность заходит рваным краем. */
   function scenery(map) {
     const out = new Map();
-    out.base = map.tiles.map((t, c) => soilName(map, c));
-    out.wall = new Array(map.tiles.length).fill(WOODS);
+    const { w, lands } = map;
+    const own = (c) => (lands ? (lands[c] ? map.exits[lands[c] - 1].to : null) : map.biome);
+    out.base = map.tiles.map((t, c) => soilName(map, c, own(c)));
+    out.wall = map.tiles.map((t, c) => (own(c) ? wallOf(own(c)) : WOODS));
     out.glow = [];
-    const wet = map.ground.includes(2); // на старых картах лужи только нарисованы
-    const { w } = map;
-    const zone = (id) => (map.zones || []).find((z) => z.id === id);
-    const within = (z, x, y, pad) => !!z && x >= z.x - pad && y >= z.y - pad && x < z.x + z.w + pad && y < z.y + z.h + pad;
-    const [camp, meadow] = [zone('camp'), zone('meadow')];
-    const busy = new Set([...map.objects, ...((map.camp && map.camp.bushes) || [])].map((p) => p.y * w + p.x));
+    out.seams = new Map();
+    const busy = new Set([...map.objects, ...((map.camp && map.camp.bushes) || []), ...(map.exits || [])].map((p) => p.y * w + p.x));
+    const roll = (c, what) => noise(c % w, Math.floor(c / w), map.seed + what);
+    const front = new Set(map.walls.map((q) => q.y * w + q.x));
     map.tiles.forEach((t, c) => {
-      const x = c % w;
-      const y = (c - x) / w;
-      if (t === FLOOR && within(meadow, x, y, 0) && !busy.has(c) && (wet ? map.ground[c] === 2 : noise(x, y, map.seed + 'puddle') < 0.07)) out.set(c, 'puddle');
-      if (!wet || busy.has(c)) return;
-      const n = noise(x, y, map.seed + 'bits');
-      const bit = { 1: within(meadow, x, y, 0) && n < 0.12 && 'flowers', 3: n < 0.1 && 'stones', 4: n < 0.05 && 'glowcaps' }[map.ground[c]];
-      if (t === FLOOR && bit) out.set(c, bit);
+      const set = BITS[own(c)];
+      if (!set || busy.has(c) || (t !== FLOOR && !front.has(c))) return;
+      if (t === FLOOR && map.ground[c] === 2 && set.far) { out.set(c, 'puddle'); return; }
+      let n = roll(c, 'bits') / (t !== FLOOR || lands ? 1 : set.far || 1e-6);
+      for (const [name, part] of t === FLOOR ? set.floor : set.wall) {
+        if (n < part) { out.set(c, name); return; }
+        n -= part;
+      }
     });
-    for (const z of map.zones || []) {
-      if (!LANDS[z.id]) continue;
-      for (let y = z.y - 1; y <= z.y + z.h; y++) for (let x = z.x - 1; x <= z.x + z.w; x++) if (x >= 0 && y >= 0 && x < w && y < map.h) out.wall[y * w + x] = LANDS[z.id];
-    }
-    const lowland = zone('lowland');
-    for (const q of map.walls) if (within(lowland, q.x, q.y, 1) && noise(q.x, q.y, map.seed + 'caps') < 0.3) out.set(q.y * w + q.x, 'glowcaps');
+    if (lands) mouths(map, out);
     for (const [c, name] of out) if (name === 'glowcaps') out.glow.push({ x: c % w, y: Math.floor(c / w), r: 2 });
-    for (const o of map.objects) if (o.type === 'mushrooms' && within(lowland, o.x, o.y, 0)) out.glow.push({ x: o.x, y: o.y, r: 1.4 });
-    const edge = map.walls.filter((q) => within(camp, q.x, q.y, 1)).sort((a, b) => noise(a.x, a.y, map.seed + 'tent') - noise(b.x, b.y, map.seed + 'tent'));
-    for (const q of map.walls) if (within(meadow, q.x, q.y, 1) && noise(q.x, q.y, map.seed + 'reeds') < 0.35) out.set(q.y * w + q.x, 'reeds');
-    if (edge.length) out.set(edge[0].y * w + edge[0].x, 'tent');
+    for (const o of map.objects) if (o.type === 'mushrooms' && own(o.y * w + o.x) === 'lowland') out.glow.push({ x: o.x, y: o.y, r: 1.4 });
     return out;
+  }
+  /* Лагерь: приметы у выходов, палатка и швы между местностями. */
+  function mouths(map, out) {
+    const { w, h, lands, tiles } = map;
+    const at = (x, y) => y * w + x;
+    const front = new Set(map.walls.map((q) => at(q.x, q.y)));
+    map.exits.forEach(({ to, x, y }, i) => {
+      const { mark = [], rail } = BITS[to] || {};
+      const mine = (p) => p.x >= 0 && p.y >= 0 && p.x < w && p.y < h && lands[at(p.x, p.y)] === i + 1;
+      const [dx, dy] = [[0, 1], [0, -1], [1, 0], [-1, 0]].find(([a, b]) => tiles[at(x + a, y + b)] === FLOOR) || [0, 1];
+      if (rail) for (let p = { x: x + dx, y: y + dy }; mine(p) && tiles[at(p.x, p.y)] === FLOOR; p = { x: p.x + dx, y: p.y + dy }) out.set(at(p.x, p.y), dx ? 'rail_ew' : 'rail_ns');
+      const spots = map.walls.filter((q) => mine(q) && front.has(at(q.x, q.y))).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+      mark.forEach((name, n) => { const q = spots[n * 2] || spots[n]; if (q) out.set(at(q.x, q.y), name); });
+    });
+    const camp = map.zones[0];
+    const edge = map.walls.filter((q) => !lands[at(q.x, q.y)] && q.x >= camp.x - 1 && q.y >= camp.y - 1 && q.x <= camp.x + camp.w && q.y <= camp.y + camp.h);
+    if (edge.length) { const q = edge[Math.floor(noise(1, 1, map.seed + 'tent') * edge.length)]; out.set(at(q.x, q.y), 'tent'); }
+    const face = (c) => (tiles[c] === FLOOR ? out.base[c] : out.wall[c].wall + (front.has(c) ? '_front' : '_top'));
+    tiles.forEach((t, c) => {
+      const [x, y] = [c % w, Math.floor(c / w)];
+      const list = [];
+      for (const [dir, a, b] of [[0, 0, -1], [1, 1, 0], [2, 0, 1], [3, -1, 0]]) {
+        if (x + a < 0 || y + b < 0 || x + a >= w || y + b >= h) continue;
+        const n = at(x + a, y + b);
+        if ((tiles[n] === FLOOR) === (t === FLOOR) && lands[n] > lands[c] && (t === FLOOR || front.has(n) === front.has(c))) list.push([face(n), dir]); // заходит тот, чей номер больше
+      }
+      if (list.length) out.seams.set(c, list);
+    });
+  }
+  /* Рваный край соседней местности: рисунок, от которого осталась полоса у стороны dir (0 — север, дальше по часовой). */
+  const fringes = new WeakMap();
+  function fringe(img, dir) {
+    if (!fringes.has(img)) fringes.set(img, []);
+    const made = fringes.get(img);
+    if (made[dir]) return made[dir];
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const g = canvas.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.drawImage(img, 0, 0, 64, 64);
+    for (let i = 0; i < 32; i++) for (let j = 0; j < 32; j++) { // i — вдоль края, j — вглубь клетки
+      const deep = 5 + 7 * noise(i >> 2, dir, 'fringe') + 4 * noise(i, dir, 'fringe2');
+      if (j < deep && (j < deep - 4 || noise(i, j, 'fringe3') < 0.6)) continue;
+      const [x, y] = [[i, j], [31 - j, i], [i, 31 - j], [j, i]][dir];
+      g.clearRect(x * 2, y * 2, 2, 2);
+    }
+    return (made[dir] = canvas);
   }
 
   /* Обысканная мебель темнее нетронутой. */
@@ -771,18 +847,23 @@
     honey_bush: 1.15, honey_bush_picked: 1.15, glow_bush: 1.15, glow_bush_picked: 1.1, cart: 1.4, cart_empty: 1.4,
     guard_tikhon: 1.25, guard_tikhon_attack: 1.25, guard_tikhon_down: 1.2, pot: 1.25, pot_brewing: 1.25, pot_cracked: 1.25, pot_tipped: 1.25, mint_bush: 1.1, mint_bush_picked: 1.1,
     dragon_fire: 1.6, dragon_walk: 1.6,
+    guard_marta: 1.25, guard_marta_attack: 1.25, guard_marta_down: 1.2, guard_osip: 1.25, guard_osip_cast: 1.25, guard_osip_down: 1.2, stone_ridge: 1.2, stone_ridge_crack: 1.2,
+    wolf: 1.3, wolf_attack: 1.35, signpost: 1.35, bark_bush: 1.15, pepper_bush: 1.15, moon_bush: 1.15, iron_bush: 1.15, rusk_bush: 1.15,
     toad: 1.3, toad_awake: 1.35, toad_mute: 1.25, vane_n: 1.4, vane_e: 1.4, vane_s: 1.4, vane_w: 1.4, bubble: 1.05, sporeling: 1.1,
   };
   /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
   const FOOT = { hookman: 0.92, raider: 0.9, keen_archer: 0.98, rats: 0.78, larva: 1.06, /* выше полоски здоровья */ cocoon: 0.92, beetle: 0.92, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, table_note: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86,
     mute_guard: 0.95, morn_bow: 0.96, anselm: 0.95, cooper_rum: 0.93, blind_widow: 0.94, spinner: 0.95, alchemist: 0.95, spiderling: 0.95, flask_shelf: 0.95, guard_statue: 0.93,
-    dragon_fire: 0.92, dragon_walk: 0.92, guard_tikhon: 0.94, guard_tikhon_attack: 0.94, guard_tikhon_down: 0.94, cart: 0.92, cart_empty: 0.92 };
+    dragon_fire: 0.92, dragon_walk: 0.92, guard_tikhon: 0.94, guard_tikhon_attack: 0.94, guard_tikhon_down: 0.94, cart: 0.92, cart_empty: 0.92,
+    guard_marta: 0.94, guard_marta_attack: 0.94, guard_marta_down: 0.94, guard_osip: 0.94, guard_osip_cast: 0.94, guard_osip_down: 0.94, stone_ridge: 0.92, stone_ridge_crack: 0.92 };
   const FOOT_DEFAULT = 0.9;
+  let landFoot = {}; // то же у крупных рисунков кодом: называет сама локация
   const MARK = { hero: '#7fb4e8', hero_bow: '#7fb4e8', exit: '#bfe0f5', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
     medicine: '#f08bb0', dragon_sick: '#f08bb0', dragon: '#f08bb0', microbe: '#9bdc4a',
     spinner: '#e2452f', alchemist: '#e2452f', sister_needle: '#e6a73a', mute_guard: '#e6a73a', morn_blade: '#e6a73a', morn_bow: '#e6a73a', anselm: '#e6a73a', cooper_rum: '#e6a73a', blind_widow: '#e6a73a',
     guard_tikhon: '#5f95ea', guard_tikhon_attack: '#5f95ea', guard_tikhon_down: '#5f95ea', pot: '#8ff0b0', pot_brewing: '#8ff0b0', pot_cracked: '#ff9a5c', pot_tipped: '#ff5a3c', mint_bush: '#8ff0b0', honey_bush: '#ffc94d', glow_bush: '#7fe4ea', dragon_fire: '#f08bb0', dragon_walk: '#f08bb0',
-    toad: '#a4d85a', toad_awake: '#ff6f9c', bubble: '#9fe8f0', vane_n: '#c8f2ff', vane_e: '#c8f2ff', vane_s: '#c8f2ff', vane_w: '#c8f2ff' };
+    toad: '#a4d85a', toad_awake: '#ff6f9c', bubble: '#9fe8f0', vane_n: '#c8f2ff', vane_e: '#c8f2ff', vane_s: '#c8f2ff', vane_w: '#c8f2ff',
+    guard_marta: '#5f95ea', guard_marta_attack: '#5f95ea', guard_marta_down: '#5f95ea', guard_osip: '#5f95ea', guard_osip_cast: '#5f95ea', guard_osip_down: '#5f95ea' };
 
   function createView(canvas) {
     const g = canvas.getContext('2d', { alpha: false });
@@ -819,6 +900,7 @@
     const view = {
       sprites, loaded, dirty: true, onTexture: null,
       cell: 32, x: W / 2, y: H / 2, // cell — пиксели экрана на клетку, x/y — клетка в центре
+      sprite: (name) => sprites[name] || blank(), prepare, release,
       setState, updateLights, resize, screenToCell, zoomAt, fitCell, draw, drawBridge, origin: () => origin(),
     };
     let state = null; // { map, hero, explored, visible, opened, reveal }
@@ -834,6 +916,18 @@
       }
       return false;
     };
+    /* Рисунки места — заранее, под плашкой: генератор, после каждого next() можно передохнуть. */
+    function* prepare(names) {
+      for (const name of names) {
+        if (sprites.fetch) sprites.fetch(name);
+        void sprites[name];
+        yield;
+      }
+    }
+    /* Герой ушёл: рисунки места больше не держим. Загруженные из файлов остаются. */
+    function release(names) {
+      for (const name of names) if (root.CampArt.late(name) && !loaded[name]) { lazy(sprites, name); root.CampArt.forget(name); }
+    }
     function setState(next) {
       state = next;
       drawings++;
@@ -842,6 +936,7 @@
       facades.clear();
       if (state.map.ground && !dressUp) { dressUp = campSprites(sprites, loaded, () => { drawings++; view.dirty = true; }); dressUp(); }
       wild = state.map.ground ? scenery(state.map) : null;
+      if (state.map.biome) { const { scale, foot, mark } = landOf(state.map); Object.assign(SCALE, scale); landFoot = foot || {}; Object.assign(FOOT, foot); Object.assign(MARK, mark); }
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rock[idx(x, y)] = touchesFloor(x, y) ? 0 : 1;
       for (const w of state.map.walls) facades.set(idx(w.x, w.y), w);
       chasms.clear();
@@ -854,11 +949,11 @@
         const open = (dx, dy) => inside(x + dx, y + dy) && gap(idx(x + dx, y + dy));
         chasms.set(c, wild ? () => chasmTile(open, x, y) : chasmTile(open, x, y));
       });
-      if (wild) ahead([...chasms.keys()], state.map);
+      if (wild) ahead([...[...chasms.keys()].map((c) => () => chasmAt(c)), ...(state.map.lands ? state.map.exits.flatMap((q) => mouthArt(q.to)).map((name) => () => sprites[name]) : [])], state.map);
       updateLights();
     }
 
-    /* На большой карте пропастей больше сотни: рисуем понемногу впрок, а увиденные раньше — сразу. */
+    /* Пропастей и местностей бывает много: рисуем понемногу впрок, а увиденное раньше — сразу. */
     function chasmAt(c) {
       const t = chasms.get(c);
       if (typeof t !== 'function') return t;
@@ -869,7 +964,7 @@
     function ahead(list, map) {
       if (state.map.seed !== map.seed || !wild) return;
       const until = performance.now() + 4; // не дольше четверти кадра за раз
-      while (list.length && performance.now() < until) chasmAt(list.shift());
+      while (list.length && performance.now() < until) list.shift()();
       if (list.length) setTimeout(ahead, 30, list, map);
     }
 
@@ -1031,7 +1126,7 @@
       const known = (x, y) => inside(x, y) && (reveal || explored[idx(x, y)]);
       const isFloor = (x, y) => inside(x, y) && map.tiles[idx(x, y)] === FLOOR;
       const isWall = (x, y) => !inside(x, y) || map.tiles[idx(x, y)] === WALL;
-      const tile = (name, x, y) => g.drawImage(sprites[name], ox + x * s, oy + y * s, s, s);
+      const tile = (name, x, y) => g.drawImage(view.sprite(name), ox + x * s, oy + y * s, s, s);
       const x0 = Math.max(0, Math.floor(-ox / s) - 1);
       const y0 = Math.max(0, Math.floor(-oy / s) - 1);
       const x1 = Math.min(W - 1, Math.ceil((canvas.width - ox) / s) + 1);
@@ -1039,12 +1134,14 @@
       const px = Math.max(1, Math.round(s / PX));
 
       const paintCells = (g, ox, oy) => {
-      const tile = (name, x, y) => g.drawImage(sprites[name], ox + x * s, oy + y * s, s, s);
+      const tile = (name, x, y) => g.drawImage(view.sprite(name), ox + x * s, oy + y * s, s, s);
+      const seams = (x, y) => { for (const [name, dir] of wild.seams.get(idx(x, y)) || []) g.drawImage(fringe(view.sprite(name), dir), ox + x * s, oy + y * s, s, s); };
       for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) {
           if (!known(x, y)) continue;
           if (isFloor(x, y) && !chasms.has(idx(x, y))) {
             tile(wild ? wild.base[idx(x, y)] : floorName(map, x, y), x, y);
+            if (wild) seams(x, y);
             if (wild && wild.has(idx(x, y))) tile(wild.get(idx(x, y)), x, y);
             g.fillStyle = 'rgba(6,4,8,.42)'; // тень под стеной
             if (isWall(x, y - 1)) g.fillRect(ox + x * s, oy + y * s, s, px * 3);
@@ -1059,6 +1156,7 @@
             if (rock[idx(x, y)]) continue;
             const { wall, edge } = wild.wall[idx(x, y)];
             tile(wall + (isWall(x, y + 1) ? '_top' : '_front'), x, y);
+            seams(x, y);
             if (wild.has(idx(x, y))) tile(wild.get(idx(x, y)), x, y);
             g.fillStyle = edge; // светлая опушка: граница проходимого видна
             if (!isWall(x, y - 1)) g.fillRect(ox + x * s, oy + y * s, s, px);
@@ -1112,9 +1210,13 @@
         else if (obj.tipped) scaled('brazier_tipped', obj.x, obj.y);
         else if (obj.loot === 'cart') actors.push({ name: obj.type === 'chest' ? 'cart' : 'cart_empty', x: obj.x, y: obj.y });
         else if (!obj.blocks && obj.type !== 'chest_open') scaled(obj.type, obj.x, obj.y);
-        else actors.push({ name: obj.used ? 'campfire_out' : obj.note && obj.type === 'table' ? 'table_note' : obj.type, x: obj.x, y: obj.y, searched: obj.searched && !obj.note });
+        else actors.push({ name: obj.used ? 'campfire_out' : obj.note && obj.type === 'table' ? 'table_note' : obj.crack ? obj.type + '_crack' : obj.type, x: obj.x, y: obj.y, searched: obj.searched && !obj.note });
       }
-      for (const f of state.flats || []) if (known(f.x, f.y)) scaled(f.name, f.x, f.y);
+      for (const f of state.flats || []) if (known(f.x, f.y)) {
+        if (f.alpha !== undefined) g.globalAlpha = f.alpha;
+        scaled(f.name, f.x, f.y, f.size);
+        g.globalAlpha = 1;
+      }
       for (const k of state.corpses || []) if (known(k.x, k.y)) scaled('corpse', k.x, k.y);
       if (state.paintGround) state.paintGround(g, { s, ox, oy, px });
       for (const e of state.beings || [...map.enemies, map.boss, map.npc, map.dragon, state.microbe]) {
@@ -1154,7 +1256,7 @@
       }
       if (wild) {
         const spot = root.CampArt.glow();
-        for (const q of [...wild.glow, ...(state.flats || []).filter((f) => f.name === 'glow_bush').map((f) => ({ ...f, r: 1.7 }))]) {
+        for (const q of [...wild.glow, ...(state.flats || []).filter((f) => f.glow || f.name === 'glow_bush').map((f) => ({ x: f.x, y: f.y, r: f.glow || 1.7 }))]) {
           if (q.x < x0 - 2 || q.x > x1 + 2 || q.y < y0 - 2 || q.y > y1 + 2 || !known(q.x, q.y)) continue;
           g.globalAlpha = visible[idx(q.x, q.y)] || reveal ? 0.6 : 0.35;
           const r = q.r * s * (time ? 1 + 0.05 * Math.sin(time / 420 + q.x * 2 + q.y) : 1);
@@ -1190,11 +1292,11 @@
         g.drawImage(land.canvas, 0, 0, wide, high, ox + land.x0 * s, oy + land.y0 * s, wide, high);
       }
 
-      function scaled(name, x, y) { // плоский предмет по центру клетки
-        const size = Math.round(s * (SCALE[name] || 1));
+      function scaled(name, x, y, wide = 1) { // плоский предмет по центру клетки; wide — сколько клеток занимает
+        const size = Math.round(s * wide * (SCALE[name] || 1));
         const shift = Math.round((s - size) / 2);
         if (MARK[name]) drawBrackets(ox + x * s, oy + y * s, s, MARK[name]);
-        g.drawImage(sprites[name], ox + x * s + shift, oy + y * s + shift, size, size);
+        g.drawImage(view.sprite(name), ox + x * s + shift, oy + y * s + shift, size, size);
       }
 
       function flyerShade({ x, y, lift }) {
@@ -1227,7 +1329,7 @@
         if (alpha <= 0 || grow <= 0) return;
         const size = Math.round(s * (SCALE[a.name] || 1) * grow * (1 + 0.09 * (a.grown || 0))); // grown — отъелся на трупах
         const middleX = ox + Math.round((a.x + dx + 0.5) * s);
-        const foot = loaded[a.name] ? FOOT[a.name] || FOOT_DEFAULT : 0.94;
+        const foot = loaded[a.name] ? FOOT[a.name] || FOOT_DEFAULT : landFoot[a.name] || 0.94;
         const shade = oy + Math.round((a.y + dy + 0.93) * s);
         const ground = shade - Math.round(lift * s);
         g.globalAlpha = alpha;
@@ -1239,7 +1341,7 @@
         }
         if (highlight) g.globalAlpha = alpha * (a.hp === undefined ? 0.45 : 0.75); // живых видно лучше обстановки
         if (MARK[a.name] && !dx && !dy && !lift) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
-        let img = a.searched ? dim(sprites[a.name]) : sprites[frameOf(a.name, a.pose)] || sprites[a.name];
+        let img = a.searched ? dim(view.sprite(a.name)) : sprites[frameOf(a.name, a.pose)] || view.sprite(a.name);
         if (a.sick) img = sick(img);
         if (a.tint) img = tinted(img, a.tint);
         const mirrored = a.flip && !tilt;
@@ -1353,8 +1455,10 @@
   /* Мимик скрыт, пока бой не снял маскировку (disguised === null); потом он может спрятаться снова. */
   const isHiddenMimic = (e) => e.type === 'mimic' && (!!e.disguised || (e.disguised === undefined && !e.revealed));
 
-  function soilName(map, c) {
+  /* land — чья местность в клетке, null — лес вокруг лагеря. */
+  function soilName(map, c, land = map.biome) {
     const n = noise(c % map.w, Math.floor(c / map.w), map.seed + map.floor);
+    if (land && !(map.biome && map.ground[c])) return floorOf(land) + '_' + (n < 0.6 ? 1 : n < 0.85 ? 2 : 3);
     const soil = SOIL[map.ground[c]] || 'grass';
     return soil === 'path' ? 'path_1' : soil + (n < 0.5 ? '_1' : n < 0.85 ? '_2' : '_3');
   }
@@ -1364,5 +1468,5 @@
     return n < 0.7 ? 'floor_1' : n < 0.88 ? 'floor_2' : 'floor_3';
   }
 
-  root.MapRender = { createView, spare, tinted, isHiddenMimic, VIEW_RADIUS, TEXTURES };
+  root.MapRender = { createView, mouthArt, spare, tinted, isHiddenMimic, VIEW_RADIUS, TEXTURES };
 })(typeof self !== 'undefined' ? self : this);

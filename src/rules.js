@@ -70,6 +70,7 @@
     beetle:          { hp: 16, ac: 14, atk: 5, dmg: [1, 8, 0], str: 2, dex: 0, xp: 1 },
     microbe:         { hp: 60, ac: 12, atk: 6, dmg: [1, 8, 2], str: 2, dex: 0, xp: 10 },
     sporeling:       { hp: 40, ac: 12, atk: 7, dmg: [1, 6, 2], str: 1, dex: 0, xp: 2, corpse: false }, // только в Грибной низине
+    wolf:            { hp: 18, ac: 12, atk: 5, dmg: [1, 4, 1], str: 1, dex: 3, xp: 2 }, // только во втором уровне: Старый лес и налёты
   };
   /* Осколок микроба. */
   const MICROBE_BIT = { hp: 8, ac: 11, atk: 4, dmg: [1, 4, 0], str: 0, dex: 0, xp: 0 };
@@ -400,19 +401,37 @@
   const rats = (n) => new Array(n).fill('rats');
   /* Проба второго уровня: лагерь (camp.js, docs/camp-trial.md). Сроки — в ходах, доли — от здоровья. */
   /* Чай: step — раз в сколько ходов шаг бесплатный, ac — к защите Тихона; heal раз в every ходов — герою и Тихону; sight — на сколько
-   * клеток дальше видно всем, hit — к попаданию героя и Тихона. Смесь двух трав — оба действия, но слабее. */
+   * клеток дальше видно всем, hit — к попаданию героя и Тихона. Смесь двух трав — оба действия, но слабее.
+   * Травы биомов: guard — к защите героя, burn — кости огня к каждому удачному удару, crit — по не заметившему врагу бросок от этого числа — крит
+   * (2 — любой, кроме единицы), tough — на сколько слабее ранят стрелы и броски, temp — временное здоровье сразу при чаепитии. */
   const TEAS = {
     mint: { step: 4, ac: 2 }, honey: { heal: 3, every: 4 }, glow: { sight: 3, hit: 3 },
     honey_mint: { step: 6, ac: 1, heal: 2, every: 4 }, glow_mint: { step: 6, ac: 1, sight: 2, hit: 2 }, glow_honey: { heal: 2, every: 4, sight: 2, hit: 2 },
+    bark: { guard: 2 }, pepper: { burn: [1, 4, 0] }, moon: { crit: 2 }, iron: { tough: 3 }, rusk: { temp: 12 },
   };
+  /* Доля травы в смеси. Чай из двух трав собирается сам: ключ — травы по алфавиту через «_». */
+  const HALF = {
+    mint: { step: 6, ac: 1 }, honey: { heal: 2, every: 4 }, glow: { sight: 2, hit: 2 },
+    bark: { guard: 1 }, pepper: { burn: [1, 2, 0] }, moon: { crit: 11 }, iron: { tough: 2 }, rusk: { temp: 8 },
+  };
+  const LEAVES = Object.keys(HALF).sort();
+  LEAVES.forEach((a, i) => LEAVES.slice(i + 1).forEach((b) => { if (!TEAS[a + '_' + b]) TEAS[a + '_' + b] = { ...HALF[a], ...HALF[b] }; }));
   const CAMP = {
-    /* Зоны карты: имя и что там растёт. */
-    zones: { meadow: { name: 'Мокрый луг', herb: 'mint' }, cliffs: { name: 'Обрывы', herb: 'honey' }, lowland: { name: 'Грибная низина', herb: 'glow' } },
+    /* Локации за тропами лагеря — отдельные карты (places.js, biomes.js, docs/biomes.md): имя и трава. Порядок ничего не значит. */
+    biomes: {
+      meadow: { name: 'Мокрый луг', herb: 'mint' }, cliffs: { name: 'Обрывы', herb: 'honey' }, lowland: { name: 'Грибная низина', herb: 'glow' },
+      forest: { name: 'Старый лес', herb: 'bark' }, glass: { name: 'Стеклянная теплица', herb: 'pepper' }, chapel: { name: 'Затопленная часовня', herb: 'moon' },
+      quarry: { name: 'Каменоломня', herb: 'iron' }, outpost: { name: 'Старая застава', herb: 'rusk' },
+    },
+    /* Тайная локация: к ней ведёт ниша за провалом в одной из восьми (biomes.js). */
+    secret: { id: 'nest', name: 'Гнездо', herb: null },
+    /* Лагерь без героя: raid — сколько последних ходов налёта доигрывается; calm — ближе стольких клеток к вошедшему никого нет. */
+    away: { raid: 40, calm: 5 },
     pot: { lives: 2, rest: 6 },       // rest — следующий удар не раньше чем через столько ходов
     raid: {
       first: 120, next: 140, warn: 20, // до первого налёта, после отбитого, за сколько предупреждают
       /* Волны — отрядами (camp-squads.js): role — wedge клин, flank обход, archers стрелки, crawlers ползуны; foes — в каком порядке входят;
-       * other: true — из других ворот. guests — обитатели зон, где герой не был (wild), а если был везде — tame; каждый вместо rats крыс. */
+       * other: true — из других ворот. guests — обитатели локации, где герой не был (wild), а если был везде — tame; каждый вместо rats крыс и приходит своей тропой. */
       waves: [
         { squads: [{ role: 'wedge', foes: [...rats(8), 'larva', ...rats(7), 'larva', 'larva'] }] },
         {
@@ -423,8 +442,26 @@
           ],
           guests: { wild: 3, tame: 1, rats: 2 },
         },
+        { // большой обход
+          squads: [
+            { role: 'flank', foes: ['raider', ...rats(9)] },
+            { role: 'wedge', foes: ['brute', 'shieldbearer', 'shieldbearer', 'shieldbearer', ...rats(11)] },
+            { role: 'archers', foes: ['skeleton_archer', 'skeleton_archer', 'skeleton_archer', 'skeleton_archer'] },
+          ],
+          guests: { wild: 4, tame: 1, rats: 2 },
+        },
+        { // с двух сторон сразу
+          squads: [
+            { role: 'wedge', foes: ['brute', 'shieldbearer', 'shieldbearer', ...rats(12)] },
+            { role: 'archers', foes: ['skeleton_archer', 'skeleton_archer', 'skeleton_archer'] },
+            { role: 'wedge', foes: ['brute', 'shieldbearer', 'raider', ...rats(9)], other: true },
+            { role: 'archers', foes: ['skeleton_archer', 'skeleton_archer'], other: true },
+          ],
+          guests: { wild: 4, tame: 2, rats: 2 },
+        },
       ],
-      guests: { meadow: ['raider', 'slime', 'raider'], cliffs: ['hookman', 'raider', 'raider'], lowland: ['beetle', 'slime', 'beetle'] }, // кто приходит из зоны, по порядку
+      guests: { meadow: ['raider', 'slime', 'raider'], cliffs: ['hookman', 'raider', 'raider'], lowland: ['beetle', 'slime', 'beetle'], // кто приходит из локации, по порядку
+        forest: ['wolf', 'raider', 'wolf'], glass: ['beetle', 'larva', 'beetle'], chapel: ['skeleton_archer', 'slime', 'skeleton_archer'], quarry: ['hookman', 'skeleton_archer', 'hookman'], outpost: ['shieldbearer', 'skeleton_archer', 'shieldbearer'] },
       wait: 6, lead: 24, mark: 8,     // сколько ходов отряды ждут друг друга у лагеря; насколько раньше может выйти обход; в скольких шагах от входа стрелка
       distract: 3, squeeze: 3,        // скольких из отряда разом отвлекут герой и жаровни; сколько врагов за ход ищут, где обойти своих
       /* Место стрелка: в скольких клетках от цели, как далеко его ищет, с какого расстояния до котелка; ближе push стреляет, наступая. */
@@ -444,13 +481,24 @@
       hookman: { hp: 10, atk: 4, dmg: 3 },
       shaman: { hp: 0, atk: 2, dmg: 2 },
       beetle: { hp: 8, atk: 4, dmg: 2 },
+      wolf: { hp: 10, atk: 4, dmg: 3 },
     },
-    /* Зона без героя (camp-still.js): walk — за сколько последних ходов враги дохаживают; heal — ходов на единицу здоровья; ripe — столько
+    /* Локация без героя (camp-still.js): walk — за сколько последних ходов враги дохаживают; heal — ходов на единицу здоровья; ripe — столько
      * ходов личинка зреет до кокона, apart — зреют вразнобой; pack — за столько ходов крысы сходятся в стаю. */
     still: { walk: 30, heal: 3, ripe: 60, apart: 20, pack: 10 },
     tikhon: { hp: 48, ac: 18, atk: 8, dmg: [1, 8, 6], guard: 3, up: 0.5 }, // guard — на сколько клеток отходит от поста; up — с какой долей встаёт от чая
+    /* Подмога (camp-allies.js, docs/camp-allies.md): приходит за две волны подряд. from — за сколько шагов до котелка выходит, post — в скольких шагах от него
+     * встаёт, tries — сколько мест примеряет. */
+    aid: { from: 7, post: [2, 4], tries: 12 },
+    guards: {
+      marta: { hp: 34, ac: 15, atk: 8, dmg: [1, 6, 3], arrows: 2, range: 7, guard: 3 }, // стрел за ход; guard — на сколько клеток отступает от поста
+      /* whistle — раз в сколько ходов отталкивает. Гряда: reach — не дальше от поста, pot — не ближе к котелку, stones — камней не больше, count — гряд
+       * разом, second — через сколько ходов вторая, move — переставить, fall — осыпается без Осипа, detour — обход короче стольких лишних шагов не
+       * годится, tries — сколько мест проверяет. */
+      osip: { hp: 30, ac: 14, whistle: 4, ridge: { reach: 6, pot: 3, stones: 8, count: 2, second: 4, move: 8, fall: 3, detour: 6, tries: 10 } },
+    },
     drake: { hp: 1, ac: 10, every: 4, range: 3, fire: [4, 6, 0] },
-    reward: { xp: [11, 12], gold: [20, 32], mark: 0.25 }, // за отбитую волну: основа по номеру; доля основы за каждую из трёх отметок
+    reward: { xp: [11, 12, 13, 14], gold: [20, 32, 44, 56], mark: 0.25 }, // за отбитую волну: основа по номеру; доля основы за каждую из трёх отметок
     heat: { seats: 2, turns: 3, walk: 10 }, // жаровня манит налётчиков: сколько мест; сколько ходов греется, прежде чем опрокинуть; дольше не идёт
     call: { far: 6, to: 3, back: 3 },  // позвать дракошку: только если герой дальше far от котелка; сколько летит к нему и назад
     brew: 8,
@@ -458,15 +506,16 @@
     /* Сундуки на карте: tier — ступень не ниже, options — вещей на выбор. sign — с какого расстояния видна примета находки. */
     chests: { item: { tier: 2, options: 2 }, best: { tier: 3, options: 3 }, cart: { gold: [25, 40], potions: 1 } },
     sign: 16, goo: 99999,             // goo — слизь низины не высыхает
-    /* Эффекты зон (zone-fx.js), числа — с арены, docs/zones-result.md. dc — сложность проверки, r и shot — клетки, остальное — ходы, если не сказано. */
+    /* Эффекты луга, обрывов и низины (zone-fx.js), числа — с арены, docs/zones-result.md. dc — сложность проверки, r и shot — клетки, остальное — ходы, если не сказано.
+     * Сколько чего (toads, mounds, ponds, count, cracks, crates, plates, pits) — на одну поляну локации, а полян три. */
     fx: {
       calm: 6,                        // ближе бодрых врагов нет — экран сам пережидает тишину и полёт
       choir: { toads: 3, sing: 5, hush: 2, r: 2, dmg: [2, 8, 0], pull: 2, dc: 13, sneak: 16 }, // pull — на сколько клеток тянет язык
-      bubbles: { mounds: 5, ponds: 2, every: 5, speed: 2, life: 3, hold: 3, dc: 13, rideDc: 13, least: 1, shot: 6 }, // least — короче полёт не предлагаем
-      vane: { count: 2, cracks: 3, crates: 2, every: 5, lock: 2, far: 2, dc: 16, leapDc: 13, leap: 4, crate: [3, 8, 0], crateFar: 4, shot: 6, head: 4, tail: 2 },
-      seesaw: { plates: 2, far: 3, wind: 2, land: [3, 8, 0], crash: [3, 8, 0], dc: 13, heavyDc: 10, sack: 8, shot: 6 },
-      caps: { count: 10, pits: 3, len: 3, fold: 3, chain: 3, hit: [4, 8, 0], dc: 13 },
-      spore: { count: 2, near: 2, fuse: 2, dmg: [4, 8, 0], dc: 13 },
+      bubbles: { mounds: 3, ponds: 1, every: 5, speed: 2, life: 3, hold: 3, dc: 13, rideDc: 13, least: 1, shot: 6 }, // least — короче полёт не предлагаем
+      vane: { count: 1, cracks: 1, crates: 1, every: 5, lock: 2, far: 2, dc: 16, leapDc: 13, leap: 4, crate: [3, 8, 0], crateFar: 4, shot: 6, head: 4, tail: 2 },
+      seesaw: { plates: 1, far: 3, wind: 2, land: [3, 8, 0], crash: [3, 8, 0], dc: 13, heavyDc: 10, sack: 8, shot: 6 },
+      caps: { count: 6, pits: 1, len: 3, fold: 3, chain: 3, hit: [4, 8, 0], dc: 13 },
+      spore: { count: 1, near: 2, fuse: 2, dmg: [4, 8, 0], dc: 13 },
     },
   };
 

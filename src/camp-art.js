@@ -2,11 +2,13 @@
  * Настоящий файл подхватывает render.js, здесь ничего менять не надо.
  *
  * NAMES                все имена из договора
- * draw(name)           рисунок 32x32 (canvas)
+ * draw(name)           рисунок 32x32 (canvas); рисунки биомов — 64x64
+ * add(painters)        чем ещё рисовать: { имя: () => canvas }
+ * late(name)           рисунок биома: готовить только к своему месту; forget(name) — место позади, рисунок не нужен
  * dress(name, img)     стражник из готового рисунка щитоносца: синий щит и плащ; null — перекрасить нельзя (страница открыта с диска)
  * glow()               пятно холодного света (canvas): грибы низины и приметы
  * title(g, text, x, y, size, color)   подпись с тёмной обводкой, по центру
- * chart(state, view)   карта разведанного (canvas): view = { explored, zones, finds, chosen, wide }; зоны, где герой был, подписаны, остальные — «?»
+ * chart(state, view)   карта разведанного (canvas): view = { explored, exits, finds, chosen, wide }; тропа, где герой был, подписана, увиденное устье — «?», остальных на карте нет
  * files(root)          какие файлы запрашивать: сборка вписывает в <meta name="camp-art"> те, что есть; «?» — список неизвестен, пробуем все */
 (function (root) {
   'use strict';
@@ -15,7 +17,19 @@
   const NAMES = ['grass_1', 'grass_2', 'grass_3', 'path_1', 'forest_top', 'forest_front', 'reeds', 'puddle', 'tent', 'pot', 'pot_brewing', 'pot_cracked', 'pot_tipped',
     'mint_bush', 'mint_bush_picked', 'item_mint', 'honey_bush', 'honey_bush_picked', 'item_honey', 'glow_bush', 'glow_bush_picked', 'item_glow',
     'rock_1', 'rock_2', 'rock_3', 'moss_1', 'moss_2', 'moss_3', 'crag_top', 'crag_front', 'mire_top', 'mire_front', 'flowers', 'stones', 'glowcaps', 'cart', 'cart_empty', 'sign_light', 'sign_smoke', 'guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down',
-    'toad', 'toad_awake', 'toad_mute', 'mound', 'bubble', 'bubble_big', 'vane_n', 'vane_e', 'vane_s', 'vane_w', 'plate_h', 'plate_v', 'sack', 'cap', 'cap_flat', 'sporeling'];
+    'toad', 'toad_awake', 'toad_mute', 'mound', 'bubble', 'bubble_big', 'vane_n', 'vane_e', 'vane_s', 'vane_w', 'plate_h', 'plate_v', 'sack', 'cap', 'cap_flat', 'sporeling',
+    // биомы (docs/biomes.md): рисует src/biome-art.js
+    'forest_floor_1', 'forest_floor_2', 'forest_floor_3', 'oldwood_top', 'oldwood_front',
+    'glass_floor_1', 'glass_floor_2', 'glass_floor_3', 'glass_top', 'glass_front',
+    'chapel_floor_1', 'chapel_floor_2', 'chapel_floor_3', 'chapel_top', 'chapel_front',
+    'quarry_floor_1', 'quarry_floor_2', 'quarry_floor_3', 'quarry_top', 'quarry_front',
+    'outpost_floor_1', 'outpost_floor_2', 'outpost_floor_3', 'outpost_top', 'outpost_front',
+    'bark_bush', 'bark_bush_picked', 'item_bark', 'pepper_bush', 'pepper_bush_picked', 'item_pepper', 'moon_bush', 'moon_bush_picked', 'item_moon', 'iron_bush', 'iron_bush_picked', 'item_iron', 'rusk_bush', 'rusk_bush_picked', 'item_rusk',
+    'signpost', 'tree_walker', 'tree_cut', 'tree_fallen', 'roots', 'glass_frame', 'glass_shake', 'glass_shards', 'vine', 'vine_bud',
+    'pew', 'bell', 'bell_low', 'water_low', 'water_high', 'rail_ns', 'rail_ew', 'rail_ne', 'rail_se', 'rail_sw', 'rail_nw', 'switch', 'switch_on', 'minecart', 'palm', 'palm_shut',
+    'plate_drum', 'banner_post', 'drum', 'wolf', 'wolf_attack', 'nest_bed', 'moss_warm', 'item_moss', 'nest_note', 'nest_hoard', 'steam',
+    // подмога (docs/camp-allies.md): рисует src/camp-allies-view.js
+    'guard_marta', 'guard_marta_attack', 'guard_marta_down', 'guard_osip', 'guard_osip_cast', 'guard_osip_down', 'stone_ridge', 'stone_ridge_crack'];
   const GUARDS = ['guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];
   const noise = (x, y, k) => (root.MapGen.hashString(x + ',' + y + ',' + k) % 1000) / 1000;
 
@@ -247,10 +261,15 @@
     }],
   };
   const made = new Map();
+  const more = {}; // имя → функция, возвращающая готовый canvas (src/biome-art.js)
+  const add = (painters) => Object.assign(more, painters);
   function draw(name) {
-    if (!made.has(name)) made.set(name, paint(...ART[name]));
+    if (!made.has(name)) made.set(name, ART[name] ? paint(...ART[name]) : more[name]());
     return made.get(name);
   }
+
+  const late = (name) => !ART[name] && !!more[name];
+  const forget = (name) => made.delete(name);
 
   /* Щитоносец смотрит влево и стоит слева за щитом: дерево щита и одежда становятся синими, сталь светлее. */
   function dress(name, img) {
@@ -346,9 +365,11 @@
     g.restore();
   }
 
+  const INDOORS = '#6a6259'; // пол локации
+  const UNSURE = '#5a5148'; // конец тропы: цвет одинаков у всех, чтобы карта не выдала, куда она ведёт
   const PLAN = ['#6b5a45', '#4d6b40', '#3f6d82', '#8f8370', '#454d78']; // по кодам map.ground
-  function chart({ map, hero, camp }, { explored, zones, finds, chosen, wide }) {
-    const { ZONES } = root.CampView;
+  function chart({ map, hero, camp }, { explored, exits = [], finds, chosen, wide }) {
+    const { trailOf } = root.CampView;
     const s = Math.max(2, Math.floor(wide / map.w));
     const canvas = document.createElement('canvas');
     canvas.width = map.w * s;
@@ -359,7 +380,7 @@
     const { FLOOR, CHASM } = root.MapGen;
     map.tiles.forEach((t, c) => {
       if (!explored[c] || (t !== FLOOR && t !== CHASM)) return;
-      g.fillStyle = t === CHASM ? '#1d1a22' : PLAN[map.ground[c]] || PLAN[1];
+      g.fillStyle = t === CHASM ? '#1d1a22' : map.biome && !map.ground[c] ? INDOORS : map.lands && map.lands[c] ? UNSURE : PLAN[map.ground[c]] || PLAN[1];
       g.fillRect((c % map.w) * s, Math.floor(c / map.w) * s, s, s);
     });
     const at = (p) => [(p.x + 0.5) * s, (p.y + 0.5) * s];
@@ -367,17 +388,21 @@
     const k = Math.max(16, canvas.width / 18);
     for (const b of camp.bushes) if (!b.picked && explored[b.y * map.w + b.x]) badge('item_' + b.herb, b, k);
     for (const f of finds) if (f.shown || (!f.done && explored[f.y * map.w + f.x])) badge('sign_' + f.sign, f, k);
-    badge('pot', camp.pot, k * 1.3);
+    if (!map.biome) badge('pot', camp.pot, k * 1.3);
     const size = canvas.width / 23;
-    for (const z of zones) {
-      const r = map.zones.find((q) => q.id === z.id);
-      const [x, y] = at({ x: r.x + (r.w - 1) / 2, y: r.y + (r.h - 1) / 2 });
-      const { color } = ZONES[z.id];
-      if (z.id === chosen) { g.strokeStyle = color; g.lineWidth = Math.max(2, s / 2); g.strokeRect(r.x * s, r.y * s, r.w * s, r.h * s); }
-      if (!z.seen) { title(g, '?', x, y, size * 2, color); continue; }
-      g.font = '700 ' + Math.round(size) + 'px "Segoe UI", Roboto, sans-serif';
-      const half = g.measureText(z.name).width / 2 + 4;
-      title(g, z.name, Math.min(canvas.width - half, Math.max(half, x)), y, size, color);
+    for (const q of exits) {
+      if (!q.seen && !q.spotted && q.to !== 'camp') continue;
+      const [x, y] = at(q);
+      const { name, color } = trailOf(q);
+      if (q.to === chosen) { g.strokeStyle = color; g.lineWidth = Math.max(2, s / 2); g.strokeRect(x - k * 0.7, y - k * 0.7, k * 1.4, k * 1.4); }
+      if (!q.seen) { title(g, '?', x, y, size * 1.6, color); continue; }
+      g.fillStyle = color; // цвет тот же, что у строки в списке
+      g.fillRect(x - k * 0.55, y + k * 0.42, k * 1.1, Math.max(3, k * 0.16));
+      badge('signpost', q, k * 1.1);
+      if (q.to === 'camp') continue;
+      g.font = '700 ' + Math.round(size * 0.85) + 'px "Segoe UI", Roboto, sans-serif';
+      const half = g.measureText(name).width / 2 + 4;
+      title(g, name, Math.min(canvas.width - half, Math.max(half, x)), Math.min(canvas.height - size, y + k), size * 0.85, color);
     }
     const [x, y] = at(hero);
     g.beginPath();
@@ -396,5 +421,5 @@
     return text === '?' ? NAMES : text.split(/\s+/).filter((name) => NAMES.includes(name));
   }
 
-  root.CampArt = { NAMES, GUARDS, draw, dress, glow, role, title, chart, files };
+  root.CampArt = { NAMES, GUARDS, add, draw, late, forget, dress, glow, role, title, chart, files };
 })(typeof self !== 'undefined' ? self : this);

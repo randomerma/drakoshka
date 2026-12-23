@@ -54,11 +54,21 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #camp i svg { width: 18px; height: 18px; display: block; color: var(--muted); }
 #camp i img { width: 24px; height: 24px; display: block; image-rendering: pixelated; }
 #camp .chip.herbs { grid-template-columns: minmax(0, 1fr); padding: 0 1px; }
-#camp .herbs i, #camp .herbs small { display: none; }
+#camp .herbs i, #camp .herbs small, #camp .herbs.none b { display: none; }
+#camp .herbs.none small { display: block; text-align: center; }
 #camp .herbs b { display: flex; justify-content: space-around; font-size: 13px; line-height: 1.05; color: var(--muted); }
 #camp .herbs span { display: grid; justify-items: center; opacity: .55; }
 #camp .herbs span.on { opacity: 1; color: #8ff0b0; }
 #camp .herbs img { width: 20px; height: 20px; display: block; image-rendering: pixelated; }
+/* Четыре вида — два ряда по два, больше — два ряда по четыре, и число лежит на углу значка. */
+#camp:has(.many) { grid-template-columns: 1.22fr 1.02fr .95fr .98fr; }
+#camp .herbs.four b, #camp .herbs.many b { display: grid; grid-template-columns: 1fr 1fr; font-size: 12px; }
+#camp .herbs.four span { display: flex; align-items: center; justify-content: center; }
+#camp .herbs.four img { width: 17px; height: 17px; }
+#camp .herbs.many b { grid-template-columns: repeat(4, 1fr); font-size: 11px; }
+#camp .herbs.many span { display: block; height: 21px; padding-top: 10px; text-align: right; opacity: 1; position: relative; text-shadow: 0 0 2px #000, 1px 1px 0 #000, -1px 0 0 #000, 0 -1px 0 #000; }
+#camp .herbs.many img { width: 17px; height: 17px; position: absolute; left: 0; top: 0; z-index: -1; }
+#camp .herbs.many { position: relative; z-index: 0; }
 #camp .tea { grid-template-columns: minmax(0, 1fr); }
 #camp .tea i { display: none; }
 #camp b { font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -80,6 +90,7 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #hurt.on { opacity: 1; transition: none; }
 #fade { background: #000; z-index: 7; transition: opacity .18s; }
 #fade.on { opacity: 1; }
+#fade b { position: absolute; inset: 0; display: grid; place-content: center; padding: 0 16px; text-align: center; font: 700 26px/1.2 Consolas, "Courier New", monospace; color: #ffd27a; }
 #tags { position: absolute; left: 8px; top: 8px; display: grid; gap: 4px; justify-items: start; pointer-events: none; }
 #tags span { padding: 3px 8px; font-size: 13px; background: rgba(15,12,17,.88); border-left: 3px solid var(--ember); }
 #tags .pink { border-color: var(--pink); }
@@ -152,6 +163,9 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #choice .wave li b { color: #ff9c88; }
 #choice .wave li.ok { border-color: #8ff0b0; color: inherit; }
 #choice .wave li.ok b { color: #8ff0b0; }
+#choice .wave h3 { margin: 10px 0 6px; font-size: 16px; }
+#choice .wave ul.aid li { min-height: 36px; }
+#choice .wave p.aid { margin: 8px 0 0; color: #ffd27a; }
 #choice .wave dl { margin: 6px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #choice .wave dl div { padding: 8px 12px; background: #1d1820; text-align: center; }
 #choice .wave dt { color: var(--muted); font-size: 14px; }
@@ -330,6 +344,9 @@ button:disabled { opacity: .45; cursor: default; }
 #sheet .who b { font-size: 17px; }
 #sheet .who p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
 #sheet .gear { display: grid; gap: 10px 16px; }
+#sheet .moss { display: grid; grid-template-columns: 40px 1fr; gap: 10px; align-items: center; }
+#sheet .moss img { width: 40px; height: 40px; }
+#sheet .moss span { display: grid; }
 #sheet .facts { grid-template-columns: 1fr auto; gap: 4px 12px; }
 #sheet .facts dt { font-weight: 400; color: var(--muted); }
 #sheet .facts dd { color: var(--text); font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }

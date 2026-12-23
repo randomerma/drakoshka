@@ -1,23 +1,21 @@
-/* Эффекты трёх зон второго уровня (перенос с арены, docs/zones-result.md): логика без DOM. Числа — Rules.CAMP.fx.
- * Подключать после camp.js, до combat.js. Браузер: глобал ZoneFx. Node: require('./zone-fx.js').
+/* Эффекты луга, обрывов и низины (перенос с арены, docs/zones-result.md) и общие правила для эффектов всех локаций (kit): логика без DOM. Числа — Rules.CAMP.fx.
+ * Подключать после camp.js, до biomes.js. Браузер: глобал ZoneFx. Node: require('./zone-fx.js').
+ * Локации описывает и расставляет src/biome-wilds.js, зовёт реестр biomes.js: врезки (hooks) — часть их описаний (def, docs/biomes.md).
  *
- * Всё лежит в state.camp.fx; нет поля (старое сохранение, карта без площадок) — эффектов нет, остальное работает.
- *   at — какая зона сейчас живёт (в ней герой) | null; left [зона] — ход, когда герой из неё вышел;
- *   hits { turn, list } — кого какой источник уже задел в этом ходу; rolled { turn, ok } — проверка героя в этом ходу: вторая зона не бросает,
- *     а берёт её исход; wind { d, turned } — куда дует (DIRS) и в каком круге флюгер уже повернули;
+ * Всё лежит в state.camp.fx нынешнего места:
+ *   hits { turn, list } — кого какой источник уже задел в этом ходу; rolled { turn, ok } — проверка героя в этом ходу: второй источник не бросает,
+ *     а берёт её исход;
  *   meadow { toads [{ x, y, mute }], mounds [{ x, y, up }], fly [{ id, x, y, dx, dy, left, load, pilot }], next }
- *   cliffs { vanes [{ x, y }], plates [{ x, y, vx, vy, up, shake }] } — vx, vy — ось; край «+» смотрит на провал, над краем «-» мешок;
+ *   cliffs { vanes [{ x, y }], wind { d, turned } — куда дует (DIRS) и в каком круге флюгер уже повернули, plates [{ x, y, vx, vy, up, shake }] } — vx, vy — ось; край «+» смотрит на провал, над краем «-» мешок;
  *     shake { side, by, turn } — плита дрожит, сторону side подбросит в следующий ход
  *   lowland { caps [{ x, y, up }] }; up — ход, с которого пузырь вырос, мешок подняли, шляпка раскрылась.
- * Место эффекта — площадка зоны (map.zones[].site). Работает, пока герой в прямоугольнике зоны, и одинаково для всех на площадке.
+ * Эффект работает на всей карте локации и одинаково для всех, кто на ней.
  *
  * ФАЗЫ берутся от номера хода, копить нечего: песня — turn % 7 (5 поют, 2 молчат), порыв — в ход turn % 5 === 4.
- * wake(w, id, missed) — зона проснулась, пропустив missed ходов. Рост и сжатие и так записаны номером хода, досчитывать нечего; обрываются
- *   только незаконченные полёты пузырей и дрожь плит. Повторный вызов безвреден. Зовёт её Camp.HOOKS.wake (если он есть) и сам модуль, когда
- *   герой входит в зону. Пока Camp.awake(state, id) === false, эффект зоны не считается.
+ * wake(w) — герой вернулся. Рост и сжатие и так записаны номером хода, досчитывать нечего; обрываются только незаконченные полёты пузырей и дрожь плит.
  *
- * ПОРЯДОК ХОДА: действие героя (acted) → before: порыв, дрожащие плиты, пузыри → враги (turn перед ходом каждого) → after: проснулась ли зона.
- * ЗАКОНЫ: удар зоны отмечен за ход (marks); источник бьёт одного раз за ход; в провал — только через спасбросок; у героя одна проверка за ход;
+ * ПОРЯДОК ХОДА: действие героя (acted) → before: порыв, дрожащие плиты, пузыри → враги (turn перед ходом каждого) → after.
+ * ЗАКОНЫ: удар отмечен за ход (marks); источник бьёт одного раз за ход; в провал — только через спасбросок; у героя одна проверка за ход;
  *   НАД ПРОВАЛОМ: порыв сносит — Сила 16, устоял: упал у края без урона; качели подбросили — Ловкость 13 (тяжёлым 10), устоял: повис на краю, 3к8 и упал.
  *   провал проверки меняет положение: упавший герой сбит с толку, упавший враг лежит (e.prone): пропускает ход, вплотную по нему легче попасть;
  *   снова упадёт не раньше хода e.sure.
@@ -45,16 +43,8 @@
 
   // ---------- где и что живёт ----------
 
-  const inside = (z, p) => p.x >= z.x && p.y >= z.y && p.x < z.x + z.w && p.y < z.y + z.h;
-  const zoneAt = (s, p) => (s.map.zones || []).find((z) => z.site && inside(z, p)) || null;
-  /* Часть состояния зоны id, если она сейчас живёт. */
-  function live(s, id) {
-    const fx = s.camp && s.camp.fx;
-    if (!fx || !fx[id]) return null;
-    const z = zoneAt(s, s.hero);
-    return z && z.id === id && (!Camp.awake || Camp.awake(s, id)) ? fx[id] : null;
-  }
-  const onSite = (s, id, p) => { const z = s.map.zones.find((q) => q.id === id); return !!z && inside(z.site, p); };
+  /* Данные эффекта id, если герой там. */
+  const live = (s, id) => (s.camp && s.camp.fx && s.place === id && s.camp.fx[id]) || null;
   const beings = (w) => [w.s.hero, ...w.s.enemies].filter((b) => b.hp > 0 && !b.aloft && !b.disguised);
   const isHero = (w, b) => b === w.s.hero;
   const idOf = (w, b) => (isHero(w, b) ? 'hero' : b.id);
@@ -114,6 +104,10 @@
   }
 
   // ---------- движение силой зоны ----------
+
+  /* Кто-то встал на клетку: дальше решает эффект места (biomes.js подставляет сюда своё). */
+  const outside = { entered() {} };
+  const entered = (w, who, from, willed) => { if (!w.dream && w.s.camp && w.s.camp.fx && who.hp > 0 && !w.s.over) outside.entered(w, who, from, willed); };
 
   /* Поставить на свободную клетку: ловушки, шляпки и плиты под ногами срабатывают. */
   function put(w, who, to, how, willed = false) {
@@ -319,8 +313,8 @@
   const phase = (s) => s.turn % V.every;
   const until = (s) => V.every - phase(s); // 1 — порыв в конце этого действия
   const round = (s) => Math.floor(s.turn / V.every);
-  const wind = (s) => DIRS[s.camp.fx.wind.d];
-  const loose = (s) => until(s) > V.lock && s.camp.fx.wind.turned !== round(s);
+  const wind = (s) => DIRS[s.camp.fx.cliffs.wind.d];
+  const loose = (s) => until(s) > V.lock && s.camp.fx.cliffs.wind.turned !== round(s);
   /* Куда подует, если ударить флюгер p с места a: от ударившего; наискосок — сторона дальше по часовой. */
   function wayFrom(a, p) {
     const dx = p.x - a.x;
@@ -341,7 +335,7 @@
     }
     return null;
   }
-  const crates = (w) => w.s.map.objects.filter((o) => o.type === 'crate' && onSite(w.s, 'cliffs', o));
+  const crates = (w) => w.s.map.objects.filter((o) => o.type === 'crate');
   function cratePath(w, o) {
     const [dx, dy] = wind(w.s);
     const out = [];
@@ -357,7 +351,7 @@
     const [dx, dy] = wind(w.s);
     const front = (p, q) => (q.x * dx + q.y * dy) - (p.x * dx + p.y * dy) || cell(p) - cell(q);
     const kept = new Set(); // ящик и срыв в один порыв не складываются
-    w.emit({ kind: 'gust', d: fx.wind.d });
+    w.emit({ kind: 'gust', d: fx.cliffs.wind.d });
     for (const o of crates(w).sort(front)) {
       for (let i = 0; i < V.crateFar && !w.s.over; i++) {
         const to = add(o, dx, dy);
@@ -369,7 +363,7 @@
         if (!w.shiftCrate(o, dx, dy, true) || !w.s.map.objects.includes(o)) break;
       }
     }
-    for (const who of beings(w).filter((b) => onSite(w.s, 'cliffs', b)).sort(front)) {
+    for (const who of beings(w).sort(front)) {
       if (w.s.over) return;
       if (who.hp <= 0 || kept.has(who) || who.prone || who.mode === 'sleep' || R.BOSSES.includes(who.type) || (isHero(w, who) && (w.braced || w.flown))) continue;
       for (let i = 0; i < (HEAVY.has(who.type) ? 1 : V.far) && who.hp > 0 && !w.s.over; i++) {
@@ -397,7 +391,7 @@
   const tailwind = (w, a, b) => (along(w, a, b) > 0 ? V.tail : 0);
   function leapTo(w) {
     const { hero } = w.s;
-    if (!live(w.s, 'cliffs') || until(w.s) !== 1 || !onSite(w.s, 'cliffs', hero)) return null;
+    if (!live(w.s, 'cliffs') || until(w.s) !== 1) return null;
     const [dx, dy] = wind(w.s);
     for (let i = 1; i < V.leap; i++) { const q = add(hero, dx, dy, i); if (wallish(w, q) || (w.solid(cell(q)) && !w.isPit(cell(q)))) return null; }
     const to = add(hero, dx, dy, V.leap);
@@ -624,11 +618,9 @@
       for (const m of meadow.mounds) if (grown(w, m)) set(m, 'bubble');
     }
     if (cliffs) for (const v of cliffs.vanes) set(v, 'vane');
-    w.heroAt = xy(s.hero);
   }
   /* Кто-то встал на клетку. from — откуда, willed — сам. */
-  function entered(w, who, from, willed) {
-    if (w.dream || !w.s.camp || !w.s.camp.fx || who.hp <= 0 || w.s.over) return;
+  function trod(w, who, from, willed) {
     const dx = Math.sign(who.x - from.x);
     const dy = Math.sign(who.y - from.y);
     if (capAt(w.s, who) && !riding(w.s, idOf(w, who))) return fly(w, who, dx, dy, willed);
@@ -644,7 +636,7 @@
   /* После действия героя, до хода врагов. */
   function acted(w, action, from) {
     const { s } = w;
-    if (!s.camp || !s.camp.fx || s.over) return;
+    if (s.over) return;
     if (action.type === 'wait') w.braced = true;
     const b = riding(s, 'hero');
     if (b && !same(b, s.hero)) pop(w, b, true);
@@ -657,7 +649,6 @@
   }
   /* После действия героя, перед врагами. */
   function before(w) {
-    if (!w.s.camp || !w.s.camp.fx) return;
     if (live(w.s, 'cliffs')) {
       if (until(w.s) === 1) gust(w);
       if (!w.s.over) shakeAll(w);
@@ -671,36 +662,33 @@
   const SHY = new Set(['rats', 'skeleton_archer', 'shaman', 'sporeling']);
   function shuns(w, e) {
     const { s } = w;
-    if (!s.camp || !s.camp.fx) return null;
-    const id = (zoneAt(s, s.hero) || {}).id;
-    if (id === 'meadow') return FROZEN.has(e.type) && beat(s) >= F.choir.sing - 1 ? (c) => !!toadNear(s, point(c)) : null;
-    if (id === 'cliffs' && s.camp.fx.cliffs) {
+    if (live(s, 'meadow')) return FROZEN.has(e.type) && beat(s) >= F.choir.sing - 1 ? (c) => !!toadNear(s, point(c)) : null;
+    if (live(s, 'cliffs')) {
       const shaking = s.camp.fx.cliffs.plates.filter((p) => p.shake).flatMap((p) => edge(p, p.shake.side));
       const windy = CAREFUL.has(e.type) && until(s) > 1 && until(s) <= V.lock + 1;
       if (!windy && !shaking.length) return null;
       const flying = windy ? crates(w).flatMap((o) => cratePath(w, o)) : [];
-      return (c) => { const p = point(c); return shaking.some((q) => same(p, q)) || (windy && onSite(s, 'cliffs', p) && (!!fallsTo(w, p) || flying.some((q) => same(p, q)))); };
+      return (c) => { const p = point(c); return shaking.some((q) => same(p, q)) || (windy && (!!fallsTo(w, p) || flying.some((q) => same(p, q)))); };
     }
-    if (id === 'lowland' && s.camp.fx.lowland) {
+    if (live(s, 'lowland')) {
       const cells = new Set(s.enemies.filter((q) => q !== e && q.telegraph && /^(spore|cap_jump)/.test(q.telegraph.attack)).flatMap((q) => q.telegraph.cells.map(cell)));
       const shy = SHY.has(e.type);
       return cells.size || shy ? (c) => cells.has(c) || (shy && open(s, capAt(s, point(c)))) : null;
     }
     return null;
   }
-  AI.HOOKS.shuns = shuns;
-  AI.HOOKS.zone = (w, e) => turn(w, e);
   Object.assign(AI.STRIKES, STRIKES);
 
+  /* Лежачий встаёт: ход потрачен. */
+  function rise(w, e) {
+    if (!e.prone) return false;
+    e.prone = false;
+    w.emit({ kind: 'rise', who: e.id });
+    return true;
+  }
   /* Перед ходом врага: true — ход потрачен. */
   function turn(w, e) {
     const { s } = w;
-    if (e.prone) {
-      e.prone = false;
-      w.emit({ kind: 'rise', who: e.id });
-      return true;
-    }
-    if (w.dream || !s.camp || !s.camp.fx) return false; // dream — враг доживает ходы, пропущенные без героя: зона его не бьёт
     if (riding(s, e.id)) return true;
     const awake = e.mode === 'chase' && !e.open && w.heroSees(cell(e));
     if (live(s, 'meadow')) {
@@ -710,7 +698,7 @@
       }
       return awake && !e.telegraph && (e.type === 'rats' || e.type === 'larva') && s.turn % 2 === 1 && board(w, e);
     }
-    if (live(s, 'cliffs') && awake && !e.telegraph && CAREFUL.has(e.type)) return until(s) === 2 && onSite(s, 'cliffs', e) && !!fallsTo(w, e) ? dodge(w, e) : rock(w, e);
+    if (live(s, 'cliffs') && awake && !e.telegraph && CAREFUL.has(e.type)) return until(s) === 2 && !!fallsTo(w, e) ? dodge(w, e) : rock(w, e);
     if (live(s, 'lowland') && awake && !e.telegraph) {
       if (e.type === 'sporeling') return ripen(w, e);
       if (HEAVY.has(e.type) && (e.type !== 'slime' || e.rested)) return crouch(w, e);
@@ -782,31 +770,20 @@
     return false;
   }
 
-  /* Конец хода: герой вошёл в зону или вышел; кого сдвинули в тишине, того тянет язык. */
+  /* Конец хода: кого сдвинули в тишине, того тянет язык. */
   function after(w) {
     const { s } = w;
-    const fx = s.camp && s.camp.fx;
-    if (!fx || s.over) return;
+    if (s.over) return;
     if (w.heroStood && !same(w.heroStood, s.hero)) lash(w, s.hero, w.heroStood, { soft: true });
-    const z = zoneAt(s, s.hero);
-    const id = z && fx[z.id] ? z.id : null;
-    if (fx.at !== id) {
-      if (fx.at) fx.left = { ...fx.left, [fx.at]: s.turn };
-      if (id) wake(w, id, fx.left[id] === undefined ? s.turn : s.turn - fx.left[id]);
-      fx.at = id;
-    }
-    if (id === 'meadow') {
-      const next = (s.turn + 1) % ROUND;
-      if (next === F.choir.sing || next === 0) w.emit({ kind: 'hush', on: next === F.choir.sing });
-    }
+    if (!live(s, 'meadow')) return;
+    const next = (s.turn + 1) % ROUND;
+    if (next === F.choir.sing || next === 0) w.emit({ kind: 'hush', on: next === F.choir.sing });
   }
-  function wake(w, id, missed) {
-    const fx = w.s.camp && w.s.camp.fx;
-    if (!fx || !fx[id] || !(missed > 0)) return;
-    if (id === 'meadow') fx.meadow.fly = [];
-    if (id === 'cliffs') for (const p of fx.cliffs.plates) p.shake = null;
+  function wake(w) {
+    const { meadow, cliffs } = w.s.camp.fx;
+    if (meadow) meadow.fly = [];
+    if (cliffs) for (const p of cliffs.plates) p.shake = null;
   }
-  if (Camp.HOOKS && Camp.HOOKS.wake) Camp.HOOKS.wake.push((w, { id, missed }) => wake(w, id, missed));
 
   // ---------- действия героя ----------
 
@@ -832,15 +809,15 @@
       if (!w.heroSees(c)) return no('no_sight');
     }
     if (type === 'vane' && !loose(s)) return no('vane_stuck');
-    if (type === 'vane' && wayFrom(hero, a) === s.camp.fx.wind.d) return no('vane_same');
+    if (type === 'vane' && wayFrom(hero, a) === s.camp.fx.cliffs.wind.d) return no('vane_same');
     w.emit({ kind: 'attack', who: 'hero', target: null, style: close ? 'melee' : 'shoot', from: xy(hero), to: xy(a) });
     w.fought = true;
     if (type === 'toad') {
       f.toads.find((t) => same(t, a)).mute = Math.floor(s.turn / ROUND);
       w.emit({ kind: 'toad', ...xy(a) });
     } else if (type === 'vane') {
-      s.camp.fx.wind = { d: wayFrom(hero, a), turned: round(s) };
-      w.emit({ kind: 'vane', d: s.camp.fx.wind.d, ...xy(a) });
+      s.camp.fx.cliffs.wind = { d: wayFrom(hero, a), turned: round(s) };
+      w.emit({ kind: 'vane', d: s.camp.fx.cliffs.wind.d, ...xy(a) });
     } else if (!close) float(w, a.x, a.y, Math.sign(a.x - hero.x), Math.sign(a.y - hero.y));
     else pop(w, loose_ || launch(w, f.mounds.find((m) => same(m, a)), 0, 0));
     return true;
@@ -943,7 +920,7 @@
     }
     const q = live(s, 'cliffs');
     if (q) {
-      if (loose(s)) for (const v of q.vanes) if (wayFrom(hero, v) !== fx.wind.d && (near(w, v, hero) || seen(v, V.shot))) out.push({ type: 'attack', what: 'vane', ...xy(v), way: wayFrom(hero, v) });
+      if (loose(s)) for (const v of q.vanes) if (wayFrom(hero, v) !== fx.cliffs.wind.d && (near(w, v, hero) || seen(v, V.shot))) out.push({ type: 'attack', what: 'vane', ...xy(v), way: wayFrom(hero, v) });
       const to = can && leapTo(w);
       if (to) out.push({ type: 'leap', x: hero.x, y: hero.y, to, path: [xy(hero), to], chance: best(V.leapDc) });
       for (const p of q.plates) {
@@ -1005,7 +982,6 @@
     const fx = s.camp && s.camp.fx;
     const out = [];
     if (!fx || s.over) return out;
-    const site = (id) => s.map.zones.find((z) => z.id === id).site;
     const scan = (z, take) => { for (let y = z.y; y < z.y + z.h; y++) for (let x = z.x; x < z.x + z.w; x++) take({ x, y }); };
     if (live(s, 'meadow') && beat(s) >= F.choir.sing - 1) {
       const chance = s.hero.kind === 'bow' ? chanceOf(s.hero, 'stealth', F.choir.sneak) : chanceOf(s.hero, 'str', F.choir.dc);
@@ -1020,7 +996,7 @@
     if (live(s, 'cliffs')) {
       if (until(s) <= V.lock) {
         const chance = chanceOf(s.hero, 'str', V.dc);
-        scan(site('cliffs'), (p) => { if (w.tiles[cell(p)] === FLOOR && !w.solid(cell(p)) && fallsTo(w, p)) out.push({ ...p, in: until(s), kind: 'gust', chance }); });
+        scan({ x: 1, y: 1, w: s.map.w - 2, h: s.map.h - 2 }, (p) => { if (w.tiles[cell(p)] === FLOOR && !w.solid(cell(p)) && fallsTo(w, p)) out.push({ ...p, in: until(s), kind: 'gust', chance }); });
         for (const o of crates(w)) for (const p of cratePath(w, o)) out.push({ ...p, in: until(s), kind: 'crate' });
       }
       for (const p of fx.cliffs.plates) if (p.shake) {
@@ -1037,7 +1013,7 @@
   /* Счётчик фазы: { zone, kind: sing | hush | wind, left, d?, stuck? }; null — считать нечего. */
   function status(s) {
     if (live(s, 'meadow')) return silent(s) ? { zone: 'meadow', kind: 'hush', left: ROUND - beat(s) } : { zone: 'meadow', kind: 'sing', left: F.choir.sing - beat(s) };
-    if (live(s, 'cliffs')) return { zone: 'cliffs', kind: 'wind', left: until(s), d: s.camp.fx.wind.d, stuck: !loose(s) };
+    if (live(s, 'cliffs')) return { zone: 'cliffs', kind: 'wind', left: until(s), d: s.camp.fx.cliffs.wind.d, stuck: !loose(s) };
     return null;
   }
   /* Герою остаётся только ждать, и ничто не торопит: экран сам повторит ожидание. */
@@ -1067,187 +1043,17 @@
         out.push({ id: 'plate', name: p.vx ? 'plate_h' : 'plate_v', ...xy(p), vx: p.vx, vy: p.vy, shake: !!p.shake });
         if (s.turn >= p.up) out.push({ id: 'sack', name: 'sack', ...endOf(p, -1), tall: true, high: true });
       }
-      for (const v of fx.cliffs.vanes) out.push({ id: 'vane', name: 'vane_' + 'nesw'[fx.wind.d], ...xy(v), tall: true, d: fx.wind.d, frozen: !!w && until(s) <= V.lock, left: w ? until(s) : 0 });
+      for (const v of fx.cliffs.vanes) out.push({ id: 'vane', name: 'vane_' + 'nesw'[fx.cliffs.wind.d], ...xy(v), tall: true, d: fx.cliffs.wind.d, frozen: !!w && until(s) <= V.lock, left: w ? until(s) : 0 });
     }
     if (fx.lowland) for (const c of fx.lowland.caps) out.push({ id: 'cap', name: s.turn >= c.up ? 'cap' : 'cap_flat', ...xy(c), left: Math.max(0, c.up - s.turn) });
     return out;
   }
 
-  // ---------- раскладка ----------
+  /* Помощники для эффектов биомов (biomes.js). */
+  const kit = { xy, add, same, isHero, idOf, byId, living, beings, wallish, cut, drop, free, berth, skill, odds, chanceOf, heroRoll, saves, once, hurt, wham, topple, put, plunge, steady, no };
 
-  /* Расставить эффекты на площадках. Свой поток случайных чисел: остальной забег от раскладки не сдвигается. Вернёт места споровиков. */
-  function init(state) {
-    const { map, camp } = state;
-    const zones = (map.zones || []).filter((z) => z.site);
-    if (!zones.length) return [];
-    M.useMap(map);
-    map.tiles = map.tiles.slice();
-    const fx = { at: null, left: {}, hits: null, rolled: null, wind: { d: 0, turned: -1 } };
-    const brood = [];
-    for (const z of zones) {
-      const rng = M.createRng(state.seed + '|zone-fx|' + z.id);
-      const lay = LAY[z.id];
-      if (lay) fx[z.id] = lay(plot(state, z), rng, fx, brood);
-    }
-    camp.fx = fx;
-    return brood;
-  }
-  /* Площадка z: что занято, что можно вырыть. */
-  function plot(state, z) {
-    const { map } = state;
-    const W = map.w;
-    const taken = [];       // занятые эффектами клетки
-    const shut = new Set(); // из них непроходимые
-    const at = (p) => p.y * W + p.x;
-    const solid = new Set(map.objects.filter((o) => o.blocks).map(at));
-    const things = [...map.objects, ...state.enemies, ...(map.goo || [])];
-    const bushes = state.camp.bushes;
-    const bush = bushes.find((b) => inside(z.site, b)) || z.entry;
-    /* Свободная клетка: не ближе gap к занятым, не у входа и не у куста. */
-    const spare = (p, gap = 1) => inside(z.site, p) && map.tiles[at(p)] === FLOOR && !things.some((o) => same(o, p)) && bushes.every((b) => dist(b, p) >= 2) &&
-      dist(z.entry, p) >= 3 && taken.every((q) => dist(q, p) >= gap);
-    function reach(blocked) {
-      const seen = new Set([at(state.hero)]);
-      const queue = [at(state.hero)];
-      for (const c of queue) for (const d of [1, -1, W, -W]) {
-        const n = c + d;
-        if (!seen.has(n) && map.tiles[n] === FLOOR && !solid.has(n) && !blocked.has(n)) { seen.add(n); queue.push(n); }
-      }
-      return seen;
-    }
-    /* Станут ли клетки cells непроходимыми, никого и ничего не заперев. */
-    function harmless(cells) {
-      const now = new Set([...shut, ...cells.map(at)]);
-      const was = reach(shut);
-      const after = reach(now);
-      return [...was].every((c) => after.has(c) || now.has(c)) && pushable(now);
-    }
-    /* У каждого ящика и бочки остаётся прямая, по которой их можно толкнуть. */
-    function pushable(now) {
-      const open = (c) => map.tiles[c] === FLOOR && !solid.has(c) && !now.has(c);
-      return map.objects.every((o) => !['crate', 'oil_barrel'].includes(o.type) || [1, W].some((d) => open(at(o) - d) && open(at(o) + d)));
-    }
-    const grab = (cells) => taken.push(...cells.map(xy));
-    function wall(p) {
-      if (!harmless([p])) return false;
-      shut.add(at(p));
-      grab([p]);
-      return true;
-    }
-    function crate(p) {
-      map.objects.push({ type: 'crate', ...p, blocks: true, opaque: false });
-      return wall(p) || !map.objects.pop();
-    }
-    function dig(cells) {
-      if (!harmless(cells)) return false;
-      for (const c of cells) { map.tiles[at(c)] = CHASM; }
-      grab(cells);
-      return true;
-    }
-    /* Все восемь клеток вокруг открыты: подойти можно с любой стороны. */
-    const airy = (p) => DIRS8.every(([dx, dy]) => { const q = add(p, dx, dy); return inside(z, q) && map.tiles[at(q)] === FLOOR && !solid.has(at(q)) && !shut.has(at(q)); });
-    const some = (rng) => ({ x: rng.int(z.site.x, z.site.x + z.site.w - 1), y: rng.int(z.site.y, z.site.y + z.site.h - 1) });
-    return { z, map, bush, spare, airy, wall, crate, dig, grab, some, taken };
-  }
-  const box = (p, w, h) => { const out = []; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out.push(add(p, x, y)); return out; };
-  const LAY = {
-    meadow(g, rng) {
-      const toads = [];
-      const mounds = [];
-      for (let i = 0, n = 0; i < 200 && n < F.bubbles.ponds; i++) {
-        const pond = box(g.some(rng), 2, 2);
-        if (pond.every((c) => g.spare(c, 4)) && g.dig(pond)) n++;
-      }
-      for (const gap of [5, 4, 3]) for (let i = 0; i < 200 && toads.length < F.choir.toads; i++) {
-        const p = g.some(rng);
-        if (g.spare(p, 2) && dist(p, g.z.entry) >= 4 && toads.every((t) => dist(t, p) >= gap) && g.wall(p)) toads.push({ ...p, mute: -1 });
-      }
-      const plant = (fits, gap) => { for (let i = 0; i < 200; i++) { const p = g.some(rng); if (g.spare(p, 2) && g.airy(p) && fits(p) && mounds.every((q) => dist(q, p) >= gap) && g.wall(p)) return mounds.push({ ...p, up: 0 }); } return 0; };
-      plant((p) => dist(p, g.z.entry) <= 4, 1);
-      plant((p) => dist(p, g.bush) <= 3, 2);
-      while (mounds.length < F.bubbles.mounds && plant(() => true, 3));
-      return { toads, mounds, fly: [], next: 1 };
-    },
-    cliffs(g, rng, fx) {
-      const vanes = [];
-      const plates = [];
-      fx.wind.d = rng.int(0, 3);
-      for (let i = 0; i < 400 && plates.length < S.plates; i++) {
-        const [vx, vy] = rng.pick(DIRS);
-        const p = { ...g.some(rng), vx, vy, up: 0, shake: null };
-        const slab = box(add(p, -1, -1), 3, 3);
-        const at = plates.length ? [2, 3] : [3, 4]; // у первой враг падает в провал, у второй перелетает
-        const pit = at.flatMap((n) => [-1, 0, 1].map((j) => endOf(p, n, j)));
-        if (!slab.every((c) => g.spare(c, 2)) || !pit.every((c) => g.spare(c, 2)) || !g.spare(endOf(p, 5), 1)) continue;
-        if (!g.dig(pit)) continue;
-        g.grab(slab);
-        plates.push(p);
-      }
-      for (const gap of [6, 4, 2]) for (let i = 0; i < 200 && vanes.length < V.count; i++) {
-        const p = g.some(rng);
-        if (g.spare(p, 2) && vanes.every((q) => dist(q, p) >= gap) && g.wall(p)) vanes.push(p);
-      }
-      for (let i = 0, n = 0; i < 300 && n < V.cracks; i++) {
-        const flat = rng.chance(0.5);
-        const len = rng.int(2, 4);
-        const crack = box(g.some(rng), flat ? len : 1, flat ? 1 : len);
-        if (crack.every((c) => g.spare(c, 2)) && g.dig(crack)) n++;
-      }
-      for (let i = 0, n = 0; i < 200 && n < V.crates; i++) {
-        const p = g.some(rng);
-        if (g.spare(p, 2) && g.crate(p)) n++;
-      }
-      return { vanes, plates };
-    },
-    lowland(g, rng, fx, brood) {
-      const caps = [];
-      const cap = (p) => { g.grab([p]); caps.push({ ...p, up: 0 }); };
-      const pair = (a, b) => {
-        if (!g.spare(a, 2) || !g.spare(b, 2) || caps.length + 2 > C.count) return false;
-        cap(a);
-        cap(b);
-        return true;
-      };
-      // две пары на дороге от куста к выходу, цепочкой к нему
-      for (const part of [0.2, 0.55]) {
-        const way = [Math.sign(Math.round((g.z.entry.x - g.bush.x) / 4)), Math.sign(Math.round((g.z.entry.y - g.bush.y) / 4))];
-        const mid = { x: Math.round(g.bush.x + (g.z.entry.x - g.bush.x) * part), y: Math.round(g.bush.y + (g.z.entry.y - g.bush.y) * part) };
-        const spots = box(add(mid, -2, -2), 5, 5).sort((p, q) => dist(p, mid) - dist(q, mid));
-        if (way[0] || way[1]) spots.some((p) => pair(p, add(p, way[0], way[1], C.len)));
-      }
-      for (let i = 0; i < 500 && caps.length < C.count; i++) {
-        const a = g.some(rng);
-        const [dx, dy] = rng.pick(DIRS8);
-        pair(a, add(a, dx, dy, C.len));
-      }
-      for (let i = 0, n = 0; i < 300 && n < C.pits; i++) { // ямы — там, куда добрасывает шляпка
-        const c = rng.pick(caps.length ? caps : [g.some(rng)]);
-        const [dx, dy] = rng.pick(DIRS8);
-        const pit = box(add(c, dx, dy, C.len), rng.int(1, 2), rng.int(1, 2));
-        if (pit.every((q) => g.spare(q, 1) && caps.every((k) => dist(k, q) >= 2)) && g.dig(pit)) n++;
-      }
-      for (const gap of [5, 3]) for (let i = 0; i < 200 && brood.length < P.count; i++) {
-        const p = g.some(rng);
-        if (g.spare(p, 2) && dist(p, g.z.entry) >= 6 && brood.every((q) => dist(p, q) >= gap)) brood.push(p);
-      }
-      return { caps };
-    },
-  };
+  /* Врезки трёх локаций: у каждой своя часть состояния, прочее молчит. */
+  const hooks = { index, acted, before, after, turn, shuns, entered: trod, hit, strike, push, barge: push, bump, shield, headwind, tailwind, wake, options, marks, status, idle, props };
 
-  /* Копия эффектов в уже скопированном state.camp; в старых сохранениях их нет. */
-  function clone(camp) {
-    const { fx } = camp;
-    if (!fx) return camp;
-    const copy = (list) => list.map((q) => ({ ...q }));
-    const { meadow, cliffs, lowland } = fx;
-    camp.fx = {
-      ...fx, wind: { ...fx.wind }, hits: fx.hits && { turn: fx.hits.turn, list: fx.hits.list.slice() },
-      ...(meadow ? { meadow: { ...meadow, toads: copy(meadow.toads), mounds: copy(meadow.mounds), fly: copy(meadow.fly) } } : {}),
-      ...(cliffs ? { cliffs: { ...cliffs, plates: copy(cliffs.plates) } } : {}),
-      ...(lowland ? { lowland: { ...lowland, caps: copy(lowland.caps) } } : {}),
-    };
-    return camp;
-  }
-
-  return { NAMES, ACTIONS, init, clone, index, wake, before, after, acted, turn, strike, push, bump, riding, shield, hit, entered, heroIn, headwind, tailwind, options, marks, status, idle, props, chanceOf };
+  return { kit, outside, hooks, NAMES, ACTIONS, riding, entered, heroIn, rise, chanceOf };
 });

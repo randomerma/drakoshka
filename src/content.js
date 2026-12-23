@@ -33,6 +33,8 @@
     column:        { name: 'Колонна', blocks: true, opaque: true, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, закрывает обзор. Толчком ложится мостом через пропасть' },
     column_broken: { name: 'Обломок колонны', blocks: true, opaque: false, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, видно поверх' },
 
+    stone_ridge:   { name: 'Каменная гряда', blocks: true, opaque: false, floors: [1, 5], weight: 0, place: 'any', group: 'Предметы', hint: 'Поднял Осип. Видно поверх, проход один' },
+
     oil_barrel:    { name: 'Бочка с маслом', blocks: true, opaque: false, floors: [1, 5], weight: 5, place: 'wall', hazard: true, group: 'Опасности', hint: 'Горючее. Можно разбить или сдвинуть' },
     oil_puddle:    { name: 'Лужа масла', blocks: false, opaque: false, floors: [1, 5], weight: 2, place: 'any', hazard: true, group: 'Опасности', hint: 'Можно пройти, горючее' },
     brazier:       { name: 'Жаровня', blocks: true, opaque: false, floors: [1, 5], weight: 6, place: 'wall', light: { radius: 4.6, power: 0.95 }, group: 'Опасности', hint: 'Преграда, источник света' },
@@ -197,6 +199,7 @@
     cocoon:     { name: 'Кокон', hint: 'Скоро из него выйдет жук' },
     beetle:     { name: 'Жук', hint: 'Вырос из личинки' },
     sporeling:  { name: 'Споровик', hint: 'Раздувается и лопается', secret: true },
+    wolf:       { name: 'Волк', hint: 'Быстрый, ходит стаей', secret: true },
     microbe:     { name: 'Микроб', hint: 'Тайный босс', secret: true }, // secret — в легенде только после открытия
   };
 

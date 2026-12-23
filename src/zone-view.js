@@ -1,4 +1,4 @@
-/* Показ эффектов зон (src/zone-fx.js): что рисовать, куда унесёт, кнопки, подсказки и события. Глобал: ZoneView.
+/* Показ эффектов луга, обрывов и низины (src/zone-fx.js): что рисовать, куда унесёт, кнопки, подсказки и события. Глобал: ZoneView.
  * Подключать после fx.js, до game.js. Правил здесь нет: что можно и чем кончится, говорит Combat.zoneOptions.
  *
  * create(d) → для game.js; d — его функции и геттеры (show, run, busy, aiming, game).
@@ -11,18 +11,20 @@
  *   buttons()          [[имя, пояснение, действие, рисунок]] для ряда над полем
  *   risk(c)            почему путь сюда опасен, или ''; avoid(c) — сам путь эту клетку обходит
  *   pushes()           пузыри, которые можно толкнуть; aimed(c) — выбрана клетка полёта; shot(c) — по предмету достаёт стрела
+ *   В прочих локациях за всё это отвечает src/biome-view.js по их описанию.
+ *   teach(what)        true — об этом ещё не говорили (и больше не скажет); trail(g, box, path, rgb, time) — след будущего пути
  *   told               о каких предметах уже сказано: хранится в сохранении */
 (function (root) {
   'use strict';
 
-  const { ZoneFx, Combat, Texts, Fx, Rules, MapGen } = root;
+  const { Biomes, Combat, Texts, Fx, Rules, MapGen, BiomeView } = root;
   const F = Rules.CAMP.fx;
   const same = (a, b) => a.x === b.x && a.y === b.y;
   const WAYS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
   const T = () => Texts.CAMP.zone;
 
   function create(d) {
-    let told = new Set();
+    const told = new Set();
     let opts = [];
     let marks = [];
     let balls = new Map();  // летящие пузыри: номер → { x, y, load, dx, dy — сдвиг показа }
@@ -40,7 +42,7 @@
     const props = () => {
       if (!fx()) return [];
       if (!ready) {
-        ready = ZoneFx.props(d.show);
+        ready = Biomes.fx.props(d.show);
         queueMicrotask(() => { ready = null; });
       }
       return ready;
@@ -59,11 +61,10 @@
     let pools = [null, []];
     function bogs() {
       const { map } = d.show;
-      if (!fx() || !fx().meadow) return [];
+      if (!fx() || !fx().meadow || land.on()) return [];
       if (pools[0] !== map.tiles) {
-        const { site } = map.zones.find((z) => z.id === 'meadow');
         const cells = [];
-        for (let y = site.y; y < site.y + site.h; y++) for (let x = site.x; x < site.x + site.w; x++) if (map.tiles[y * map.w + x] === MapGen.CHASM) cells.push({ x, y });
+        map.tiles.forEach((t, c) => { if (t === MapGen.CHASM && !(map.gap && map.gap.y * map.w + map.gap.x === c)) cells.push({ x: c % map.w, y: Math.floor(c / map.w) }); });
         pools = [map.tiles, cells];
       }
       return pools[1];
@@ -79,20 +80,29 @@
     bar.append(pic, head, note);
     let sign = '';
     function phase() {
-      const s = camp() && !d.show.over ? ZoneFx.status(d.show) : null;
-      const line = s && words(s);
+      const away = land.on();
+      const s = camp() && !d.show.over ? (away ? land.status() : Biomes.fx.status(d.show)) : null;
+      const line = s && (away ? s : words(s));
       const now = JSON.stringify(line || null);
       if (now === sign) return;
       sign = now;
       bar.hidden = !line;
       if (!line) return;
-      bar.className = line.tone;
+      bar.className = line.tone || '';
+      head.textContent = line.head;
+      note.textContent = line.note || '';
+      if (away) { // icon — рисунок или 'arrow'; turn — куда повернуть стрелку, 0 — на север
+        const arrow = s.icon === 'arrow';
+        pic.className = '';
+        pic.style.transform = arrow ? 'rotate(' + ((s.turn || 0) * 90 - 90) + 'deg)' : '';
+        pic.style.backgroundImage = s.icon && !arrow ? 'url(' + d.drawn(s.icon) + ')' : '';
+        pic.replaceChildren(...(arrow ? [d.arrow()] : []));
+        return;
+      }
       pic.className = s.kind === 'wind' ? 'arrow' : 'toad';
       pic.style.transform = s.kind === 'wind' ? 'rotate(' + (s.d * 90 - 90) + 'deg)' : ''; // значок смотрит вправо
       pic.style.backgroundImage = s.kind === 'wind' ? '' : 'url(' + d.drawn(s.kind === 'hush' ? 'toad_awake' : 'toad') + ')';
       pic.replaceChildren(...(s.kind === 'wind' ? [d.arrow()] : []));
-      head.textContent = line.head;
-      note.textContent = line.note;
     }
     function words(s) {
       const t = T();
@@ -113,12 +123,13 @@
     // ---------- после хода ----------
 
     function refresh() {
+      if (land.on()) { opts = []; marks = []; balls = new Map(); land.refresh(); return phase(); }
       opts = Combat.zoneOptions(d.run);
       marks = Combat.zoneMarks(d.run);
       const f = fx() && fx().meadow;
       balls = new Map((f ? f.fly : []).map((b) => [b.id, { x: b.x, y: b.y, load: b.load }]));
       plates.clear();
-      phase();
+      return phase();
     }
 
     // ---------- касания ----------
@@ -185,13 +196,13 @@
       const list = [];
       const add = (type, run, name, chance) => list.push([t.acts[type], [t.notes[type], chance === undefined ? '' : t.sure(chance)].filter(Boolean).join(', '), run, name]);
       const { hero } = d.show;
-      if (marks.some((m) => same(m, hero) && m.in <= 1 && m.kind === 'gust')) add('brace', () => d.perform({ type: 'wait' }), 'vane_' + 'nesw'[fx().wind.d]);
+      if (marks.some((m) => same(m, hero) && m.in <= 1 && m.kind === 'gust')) add('brace', () => d.perform({ type: 'wait' }), 'vane_' + 'nesw'[fx().cliffs.wind.d]);
       if (idle()) add([...balls.values()].some((b) => b.load === 'hero') ? 'drift' : 'lull', d.lull, [...balls.values()].some((b) => b.load === 'hero') ? 'bubble_big' : 'toad_awake');
       for (const type of ['leap', 'stomp', 'sack', 'vault']) {
         const o = opts.find((q) => q.type === type);
-        if (o) add(type, () => go(o), type === 'sack' ? 'sack' : type === 'leap' ? 'vane_' + 'nesw'[fx().wind.d] : 'plate_h', o.chance);
+        if (o) add(type, () => go(o), type === 'sack' ? 'sack' : type === 'leap' ? 'vane_' + 'nesw'[fx().cliffs.wind.d] : 'plate_h', o.chance);
       }
-      const by = [...ZoneFx.props(d.run).filter((p) => p.name === 'bubble' && d.near(p)).map(({ x, y }) => ({ x, y }))];
+      const by = [...Biomes.fx.props(d.run).filter((p) => p.name === 'bubble' && d.near(p)).map(({ x, y }) => ({ x, y }))];
       if (by.length) add('push', () => (by.length > 1 ? d.setAiming({ type: 'push', cells: by }) : d.perform({ type: 'push', ...by[0] })), 'bubble');
       if (by.length && !opts.some((q) => q.type === 'ride')) add('ride', () => d.hint(hero.heldBy !== null ? t.held : t.no_ride), 'bubble');
       for (const type of ['ride', 'bounce']) {
@@ -310,7 +321,7 @@
       const mine = marks.filter((m) => d.seen(m));
       const hush = mine.filter((m) => m.kind === 'hush');
       if (hush.length) rim(g, box, hush, '255,110,160', time, hush[0].in <= 1);
-      const [wx, wy] = WAYS[fx().wind.d];
+      const [wx, wy] = WAYS[fx().cliffs ? fx().cliffs.wind.d : 0];
       for (const kind of ['crate', 'gust', 'shake', 'landing']) {
         const cells = mine.filter((m) => m.kind === kind);
         if (cells.length) Fx.telegraph(g, box, { attack: kind, cells, area: /crate|gust/.test(kind) ? [{ x: 0, y: 0 }, { x: wx, y: wy }] : cells }, time);
@@ -417,7 +428,7 @@
         d.log(L().pop);
       },
       async vane(ev) {
-        if (fx()) fx().wind.d = ev.d;
+        if (fx() && fx().cliffs) fx().cliffs.wind.d = ev.d;
         d.effect(Fx.ring({ x: ev.x, y: ev.y }, 1.3, '#c8f2ff', 420));
         d.sound('trap', 0.7);
         d.log(L().vane + T().way[ev.d], 'good');
@@ -425,10 +436,10 @@
         await d.pause(120);
       },
       async gust(ev) {
-        const z = d.show.map.zones.find((q) => q.id === 'cliffs').site;
+        const { w, h } = d.show.map;
         const [dx, dy] = WAYS[ev.d];
-        for (let y = z.y; y < z.y + z.h; y++) for (let x = z.x; x < z.x + z.w; x++) {
-          if ((x * 7 + y * 5) % 9 || !d.sees({ x, y }) || d.show.map.tiles[y * d.show.map.w + x] === MapGen.WALL) continue;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          if ((x * 7 + y * 5) % 9 || !d.sees({ x, y }) || d.show.map.tiles[y * w + x] === MapGen.WALL) continue;
           d.effect(Fx.trail({ x: x - dx, y: y - dy }, { x: x + dx * 2, y: y + dy * 2 }, '#c8f2ff', 300));
         }
         d.sound('swing');
@@ -492,12 +503,18 @@
       },
     };
 
-    return {
-      bar, shows, refresh, beings, flats, solid, paintGround, paintOver, tap, self, buttons, risk, avoid, aimed,
+    const land = BiomeView.create(d, { rim, tag, trail, told });
+    /* У локации своё описание показа — отвечает оно. */
+    const either = (name, own) => (...rest) => (land.on() ? land[name](...rest) : own(...rest));
+    const own = { beings, flats, solid, paintGround, paintOver, tap, self, buttons, risk, avoid, aimed,
       pushes: () => opts.filter((o) => o.type === 'push').map(({ x, y }) => ({ x, y })),
-      shot: (c) => opts.some((o) => o.type === 'attack' && same(o, c)),
+      shot: (c) => opts.some((o) => o.type === 'attack' && same(o, c)) };
+    return {
+      bar, shows: { ...shows, ...land.shows }, refresh, ...Object.fromEntries(Object.entries(own).map(([name, run]) => [name, either(name, run)])),
+      trail,
+      teach(what) { const fresh = !told.has(what); told.add(what); return fresh; },
       get told() { return [...told]; },
-      set told(list) { told = new Set(Array.isArray(list) ? list : []); },
+      set told(list) { told.clear(); for (const kind of Array.isArray(list) ? list : []) told.add(kind); },
     };
   }
 

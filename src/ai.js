@@ -218,6 +218,20 @@
     if (near(w, e, w.s.hero)) return w.strike(e);
     return approach(w, e);
   }
+  /* Волк: до двух клеток за ход, но на бегу не кусает. */
+  function wolf(w, e) {
+    if (near(w, e, w.s.hero)) return w.strike(e);
+    const from = cell(e);
+    approach(w, e);
+    if (!w.s.over && e.hp > 0 && !e.telegraph && cell(e) !== from && !near(w, e, w.s.hero) && dist(e, w.s.hero) > 1) approach(w, e);
+  }
+  /* Стая бросается вместе: кто-то из своих уже гонится, и он недалеко. */
+  function pack(w, e) {
+    if (w.dream || e.pack === undefined || !RESTING.has(e.mode) || e.raid !== undefined) return false;
+    if (!w.s.enemies.some((a) => a !== e && a.type === 'wolf' && a.pack === e.pack && a.mode === 'chase' && dist(a, e) <= R.NOISE.fight)) return false;
+    notice(w, e);
+    return true;
+  }
 
   // ---------- особенности ----------
 
@@ -529,7 +543,7 @@
   // ---------- осведомлённость ----------
 
   function sees(w, e) {
-    if (w.dream) return false; // доживает ходы, пропущенные без героя: camp-still.js
+    if (w.dream || w.absent) return false; // доживает ходы, пропущенные без героя: camp-still.js
     if (e.baffled === w.s.turn) return false; // «Тихая тетива»: ещё не понял, откуда стреляли
     const d = dist(e, w.s.hero);
     const shift = e.mode === 'chase' ? 0 : w.mind.notice; // «Уверенность» и «Тревога» (reading.js)
@@ -1565,12 +1579,12 @@
 
   const KINDS = {
     ...Bosses.KINDS, spiderling: melee, ...Movers.KINDS,
-    larva, beetle: melee, sporeling: melee, rats, slime, skeleton_archer: archer, shieldbearer, shaman, brute, ghost,
+    larva, beetle: melee, sporeling: melee, wolf, rats, slime, skeleton_archer: archer, shieldbearer, shaman, brute, ghost,
     rat_mother: ratMother, garrick, boss, microbe,
   };
 
   /* Перед обычным ходом вида: true — ход потрачен. Наполняет elites.js. */
-  const HOOKS = {};
+  const HOOKS = { wolf: pack };
 
   // ---------- ход ----------
 

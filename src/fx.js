@@ -1192,6 +1192,7 @@
   });
 
   root.Fx = {
+    TELEGRAPH, GLYPHS, PATTERN,
     acid, aura, thread, strand, rising, plea,
     telegraph, countdown, sight, arc, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, lead, hinder, pointer, pointerAt,
     crowd, pot, flag, speech, text, ring, burst, slash, coins, arrow, bolt, chain, tongue, hook, blast, lob, knives, whirl, pillar, trail, flash,

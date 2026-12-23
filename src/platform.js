@@ -48,13 +48,33 @@
     : c.kind === 'feat' && c.options.every((id) => root.Items.FEATS[id]));
 
   const campOk = (c, cellOk) => !!c && [c.pot, ...c.allies, ...c.bushes].every(cellOk) && c.allies.length > 0 &&
-    [c.pot.lives, c.raid.n, c.raid.inTurns, ...c.allies.map((a) => a.hp)].every(Number.isFinite) && ['n', 'e', 's', 'w'].includes(c.raid.side);
+    [c.pot.lives, c.raid.n, c.raid.inTurns, ...c.allies.map((a) => a.hp)].every(Number.isFinite) && root.CampMap.SIDES.includes(c.raid.side);
 
+  /* Карта лагеря — нынешнего вида? У прежней, большой, местности троп (lands) нет. */
+  const campMap = ({ place = 'camp', places = {}, map }) => (place === 'camp' ? map : (places.camp || {}).map);
+  const newMap = (state) => Array.isArray((campMap(state) || {}).lands);
+  /* Записана проба на прежней большой карте: продолжить её нельзя, readSave сочтёт её негодной. Спрашивать до readSave. */
+  const oldTrial = () => quiet(() => { const { state } = JSON.parse(root.localStorage.getItem(TRIAL_KEY)); return !!state.camp && !state.over && !newMap(state); }, false);
+
+  /* Лагерь и локации: у каждого места своя карта, свои кусты и туман. Срез лагеря нужен всегда. */
+  function placesOk({ state, fogs = {} }) {
+    const { place = 'camp', places = {} } = state;
+    const names = Object.keys(root.Rules.CAMP.biomes).concat(root.Rules.CAMP.secret.id, 'camp');
+    const sizeOf = (id) => (places[id] ? places[id].map.w * places[id].map.h : -1);
+    return newMap(state) && names.includes(place) && (place === 'camp' || !!places.camp) && !places[place] &&
+      Object.entries(places).every(([id, q]) => {
+        const { w, h, tiles } = q.map;
+        const ok = (p) => Number.isInteger(p.x) && Number.isInteger(p.y) && p.x >= 0 && p.y >= 0 && p.x < w && p.y < h;
+        return names.includes(id) && tiles.length === w * h && Number.isFinite(q.turn) && [...q.enemies, ...q.map.objects, ...q.camp.bushes].every(ok) && q.enemies.every((e) => root.Rules.ENEMIES[e.type]);
+      }) &&
+      Object.entries(fogs).every(([id, f]) => typeof f.explored === 'string' && f.explored.length === sizeOf(id) && Array.isArray(f.noted) && Array.isArray(f.tipped));
+  }
   function check(data, trial) {
     const { state, explored } = data;
     const { hero, map, enemies } = state;
     const { w: W = root.MapGen.BASE_W, h: H = root.MapGen.BASE_H } = map;
-    const cellOk = (p) => Number.isInteger(p.x) && Number.isInteger(p.y) && p.x >= 0 && p.y >= 0 && p.x < W && p.y < H;
+    const within = (w, h) => (p) => Number.isInteger(p.x) && Number.isInteger(p.y) && p.x >= 0 && p.y >= 0 && p.x < w && p.y < h;
+    const cellOk = within(W, H);
     const ok = data.v === SAVE_VERSION && !state.over && [W, H].every((n) => Number.isInteger(n) && n > 0) && map.tiles.length === W * H &&
       typeof explored === 'string' && explored.length === W * H &&
       [hero.hp, hero.maxHp, hero.level, hero.xp, hero.potions, state.floor, state.rng].every(Number.isFinite) &&
@@ -62,7 +82,9 @@
       gearOk(hero) && Array.isArray(state.choices) && state.choices.every(choiceOk) &&
       enemies.every((e) => root.Rules.ENEMIES[e.type] && Number.isFinite(e.hp)) &&
       map.objects.every((o) => root.Content.OBJECTS[o.type]) && Array.isArray(map.walls) && Array.isArray(map.rooms);
-    if (!ok || (trial && !campOk(state.camp, cellOk))) return null;
+    if (!ok || (trial && !placesOk(data))) return null;
+    const home = trial && state.place && state.place !== 'camp' ? state.places.camp.map : { w: W, h: H }; // котелок и стража — на карте лагеря
+    if (trial && !(campOk({ ...state.camp, bushes: [] }, within(home.w, home.h)) && state.camp.bushes.every(cellOk))) return null;
     data.state = root.Combat.adopt(state);
     root.Combat.visible(data.state);
     root.Combat.act(data.state, { type: 'wait' }); // пробный ход: состояние не меняется, но негодное упадёт здесь
@@ -150,5 +172,5 @@
     for (const [event, on] of [['activated', false], ['deactivated', true]]) call('onEvent', event, () => { if (root.Sound) root.Sound.sleep('inactive', on); if (root.Scenes) root.Scenes.pause(on); });
   }
 
-  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, readScenes, writeScenes, readWin, writeWin, buzz, initTelegram, SAVE_KEY, TRIAL_KEY, SAVE_VERSION };
+  root.Platform = { writeSave, readSave, oldTrial, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, readScenes, writeScenes, readWin, writeWin, buzz, initTelegram, SAVE_KEY, TRIAL_KEY, SAVE_VERSION };
 })(window);

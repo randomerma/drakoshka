@@ -3,10 +3,10 @@
  * Браузер: глобал CampSquads (после ai, до camp). Node: require('./camp-squads.js').
  *
  * muster(wave, zones, seen, pick) → [{ role, foes: [вид], zone, other }] — состав волны, чистая функция: wave — запись Rules.CAMP.raid.waves,
- *   zones — id зон карты, seen — где герой был, pick(список) — жребий. Гости (wave.guests) приходят из непосещённой зоны вместо крыс,
- *   а если герой был везде — их мало. zone — откуда гости отряда, иначе null.
- * plan(w) кладёт в camp.raid.squads отряды [{ id, role, side, gate, zone, n, foes, x, y, door, hold, delay }]: gate — ворота, side — с какой стороны
- *   котелка ударит, x, y — место на его дороге, откуда ждать; door — вход в лагерь, к которому идёт обход, у прочих null; hold — в скольких шагах
+ *   zones — id локаций за тропами, seen — где герой был, pick(список) — жребий. Гости (wave.guests) приходят из непосещённой локации вместо крыс, своими
+ *   отрядами; а если герой был везде — их мало. zone — откуда отряд гостей, у прочих null.
+ * plan(w) кладёт в camp.raid.squads отряды [{ id, role, side, gate, zone, n, foes, x, y, door, hold, delay }]: gate — ворота: сторона из map.gates, а у гостей
+ *   номер выхода из map.exits, их тропы; side — с какой стороны котелка ударит, x, y — место на его дороге, откуда ждать; door — вход в лагерь, к которому идёт обход, у прочих null; hold — в скольких шагах
  *   от котелка ждут остальных; delay — через сколько ходов после начала налёта выходят из ворот. tell(squads) — то же для событий.
  * Поля налёта: since — ход начала; go — ждать больше некого; waited — сколько ходов ждали.
  * Поля врага: band — номер отряда; inside — обход дошёл до входа; spot — место стрелка; blind — ходов без цели; volley — выстрелов с места;
@@ -24,7 +24,7 @@
   const C = R.CAMP.raid;
   const ORDER = ['flank', 'wedge', 'archers', 'crawlers']; // в каком порядке выходят из ворот
   /* В какой отряд идёт гость. */
-  const ROLE = { raider: 'flank', hookman: 'flank', skeleton_archer: 'archers', shaman: 'archers', slime: 'crawlers', larva: 'crawlers' };
+  const ROLE = { raider: 'flank', hookman: 'flank', wolf: 'flank', skeleton_archer: 'archers', shaman: 'archers', slime: 'crawlers', larva: 'crawlers' };
   const SHOOTERS = new Set(['skeleton_archer', 'shaman']);
   const BREAKS = new Set(['crate', 'urn', 'oil_barrel', 'brazier', 'table', 'bookshelf', 'cage', 'column', 'column_broken']);
   const WAIT_AT = 3; // за сколько шагов до входа в лагерь ждёт обход
@@ -40,15 +40,21 @@
       const type = C.guests[zone][i % C.guests[zone].length];
       const role = ROLE[type] || 'wedge';
       const many = wave.guests.rats;
-      let to = squads.find((q) => q.role === role);
-      const from = to && rats(to) >= 2 * many ? to : squads.slice().sort((a, b) => rats(b) - rats(a))[0]; // из своего отряда, а мало в нём крыс — где их больше
+      const own = squads.find((q) => q.role === role && !q.zone);
+      const from = own && rats(own) >= 2 * many ? own : squads.slice().sort((a, b) => rats(b) - rats(a))[0]; // из своего отряда, а мало в нём крыс — где их больше
       if (rats(from) < many) break;
       for (let k = 0; k < many; k++) from.foes.splice(from.foes.lastIndexOf('rats'), 1);
-      if (!to) squads.push(to = { role, foes: [], zone: null, other: false });
+      let to = squads.find((q) => q.role === role && q.zone);
+      if (!to) squads.push(to = { role, foes: [], zone, other: false });
       to.foes.push(type);
-      to.zone = zone;
     }
     return squads.filter((q) => q.foes.length).sort((a, b) => ORDER.indexOf(a.role) - ORDER.indexOf(b.role));
+  }
+
+  /* Клетки ворот key: сторона или номер выхода. */
+  function mouths(map, key) {
+    const own = map.gates.filter((g) => g.side === key);
+    return own.length ? own : (map.exits || []).filter((q) => q.id === key);
   }
 
   function create({ victims, assault, march, toFire, standing }) {
@@ -133,25 +139,25 @@
     function plan(w) {
       const { camp, map } = w.s;
       const { raid, pot } = camp;
-      const zones = (map.zones || []).map((z) => z.id).filter((id) => id !== 'camp');
+      const zones = (map.exits || []).map((q) => q.to);
       const list = muster(C.waves[raid.n - (raid.active ? 1 : 0)], zones, camp.seen, (all) => w.pick(all));
       const inner = AI.field([cell(pot)], plain(w), w);
       const spare = map.gates.map((g) => g.side).find((s) => s !== raid.side) || raid.side;
       const all = doors(w);
       const routes = {};
       const route = (gate) => routes[gate] || (routes[gate] = (() => {
-        const at = map.gates.filter((g) => g.side === gate);
+        const at = mouths(map, gate);
         const f = all.length ? AI.field(at.map(cell), outside(w), w) : null;
         const ways = all.filter((d) => f[cell(d)] >= 0).map((d) => ({ d, n: f[cell(d)] })).sort((a, b) => a.n - b.n);
         return { at: at[0], f, near: ways[0], far: ways.slice(1).find((q) => dist(q.d, ways[0].d) > 4) };
       })());
       raid.squads = list.map((q, id) => {
-        const gate = q.other ? spare : raid.side;
+        const gate = q.zone ? map.exits.find((e) => e.to === q.zone).id : q.other ? spare : raid.side;
         const r = route(gate);
         const way = q.role === 'flank' && r.far ? r.far : r.near;
         const mark = way ? back(w, r.f, way.d, C.mark) : r.at;
         return {
-          id, role: q.role, zone: q.zone, gate, side: way === r.far && way ? sideOf(pot, way.d) : gate, n: q.foes.length, foes: q.foes, x: mark.x, y: mark.y,
+          id, role: q.role, zone: q.zone, gate, side: way && (q.zone || way === r.far) ? sideOf(pot, way.d) : gate, n: q.foes.length, foes: q.foes, x: mark.x, y: mark.y,
           door: way && way === r.far ? way.d : null, hold: way ? inner[cell(way.d)] + WAIT_AT : 0, delay: 0, way: way ? way.n : 0,
         };
       });
@@ -334,7 +340,7 @@
     }
     const shoots = (e, sq) => sq.role === 'archers' && SHOOTERS.has(e.type);
 
-    return { plan, tell, queue, bandOf, due, pace, follow, open, strayed, shoot, shoots, doors };
+    return { plan, tell, queue, bandOf, due, pace, follow, open, strayed, shoot, shoots, doors, mouths };
   }
 
   return { ORDER, muster, create };
