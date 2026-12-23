@@ -18,7 +18,7 @@
     nothing_to_read: 'Читать здесь нечего', watched: 'Рядом враги, не до чтения',
     not_adjacent: 'Дотянуться можно только до соседней клетки',
     corner: 'Мешает угол: наискось не достать', step_only: 'Сначала сделайте шаг или останьтесь на месте',
-    sweep_only: 'Размах: ударьте отмеченного врага или закончите', sweep_step: 'Шаг в этом ходу уже сделан',
+    sweep_only: 'Выберите отмеченного врага или закончите', sweep_step: 'Шаг в этом ходу уже сделан',
     lever_used: 'Рычаг уже опущен', searched: 'Здесь уже искали', choice: 'Сначала сделайте выбор',
     out_of_range: 'Слишком далеко', no_sight: 'Цель не видна', no_target: 'Там никого нет', bad_choice: 'Так выбрать нельзя',
     enemy: 'Здесь враг', npc: 'Встречный вам не враг', dragon: 'Дракошку трогать нельзя',
@@ -73,7 +73,9 @@
     hamstring: ['подрезан', 'Подрезать: враг не может отойти', 'foe'], skulker: ['тихо', 'Тихая тетива: вас не услышали'],
     piercer: ['', 'Навылет: стрела летит дальше'], rebound: ['отскок', 'Отскок: можно сделать шаг'],
   };
-  const SWEEP = 'Размах: выберите цель';
+  /* Выбор цели на остаток ударов (Combat.sweep); bow — герой с луком. */
+  const sweep = ({ blows, plain }, bow) => (!plain ? 'Размах: выберите цель' + (blows > 1 ? ', ударов: ' + blows : '')
+    : 'Ещё ' + (blows > 1 ? blows + ' ' : '') + (bow ? 'выстрел' : 'удар') + (blows > 1 ? 'а' : '') + ': выберите цель');
   const STANCE = { off: 'выключено', on: 'включено' };
   const CLUES = { crack: 'Следопыт: здесь скрытый вход', mimic: 'Следопыт: это не дверь, а мимик' };
   const DIARY = {
@@ -256,6 +258,10 @@
 
   const SHOVE = 'Бочка с маслом катится по прямой и разбивается о первую преграду, у огня сразу вспыхивает. Враг, влетевший в стену, мебель или другого врага, ранен, а его следующая атака идёт с помехой. Жаровня опрокидывается, угли жгут тех, кто за ней, и прожигают ящики. Колонна падает на две клетки, а через пропасть не шире двух клеток ложится мостом. Удачный толчок даёт один шаг, неудачный нет.';
 
+  /* Умения героя с любого уровня: [название, пояснение]. Второе дыхание — и в справке, и на экране героя. */
+  const WIND = ['Второе дыхание', 'Лечит ' + dice(R.HERO.secondWind) + ' и ещё столько, какой у вас уровень. Если враг на виду или стоять опасно, после лечения можно отойти на клетку, и только потом ходят враги. Заряд возвращает отдых, с ' + R.HERO.windLevel + ' уровня их два.'];
+  const LEFTOVER = ['Удары за ход', 'Убили врага, а удары или стрелы хода ещё есть: выберите, в кого потратить остаток, или закончите ход.'];
+
   /* Легенда: [рисунок, название, пояснение]. */
   const LEGEND = [
     ['stairs_down', 'Лестница', 'Спуск. По пути лечат кости лечения'],
@@ -323,5 +329,5 @@
     },
   };
 
-  root.Texts = { CAMP, ALLY_LINES, INTRO, KINDS, CRYING, FOUND, REASONS, MESSAGES, USE_REASONS, FEAT_USED, SWEEP, STANCE, CLUES, DIARY, FUMBLES, CURSE, TOGGLES, USES, MOVES, SPAWNS, NPC, ABOUT, MIMICS, MODES, DEATHS, ENDINGS, SCENES, STORY, SOUNDS, CONTROLS, FAR, SHOVE, LEGEND, dice };
+  root.Texts = { WIND, LEFTOVER, CAMP, ALLY_LINES, INTRO, KINDS, CRYING, FOUND, REASONS, MESSAGES, USE_REASONS, FEAT_USED, sweep, STANCE, CLUES, DIARY, FUMBLES, CURSE, TOGGLES, USES, MOVES, SPAWNS, NPC, ABOUT, MIMICS, MODES, DEATHS, ENDINGS, SCENES, STORY, SOUNDS, CONTROLS, FAR, SHOVE, LEGEND, dice };
 })(window);

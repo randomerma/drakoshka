@@ -540,6 +540,7 @@
     return { sprites, loaded };
   }
 
+  const FLY = [1, 2, 3, 4].map((n) => 'dragon_fly_' + n); // взмах: вверх, середина, вниз, середина
   /* Рисунки лагеря нужны только в лагере: до него не запрашиваются. Нет файла — рисунок из camp-art.js. */
   function campSprites(sprites, loaded, onLoad) {
     const Art = root.CampArt;
@@ -551,7 +552,7 @@
     };
     for (const name of Art.NAMES) sprites[name] = Art.draw(name);
     sprites.dragon_fire = sprites.dragon_walk = sprites.dragon;
-    [...Art.files(), 'dragon_fire', 'dragon_walk'].forEach(fetchOne);
+    [...Art.files(), 'dragon_fire', 'dragon_walk', ...FLY].forEach(fetchOne);
     /* Стражник перекрашен из щитоносца, когда тот загружен. */
     return () => { if (loaded.shieldbearer) for (const name of Art.GUARDS) if (!loaded[name]) sprites[name] = Art.dress(name, sprites.shieldbearer) || sprites[name]; };
   }
@@ -1042,6 +1043,8 @@
       }
       actors.push({ ...hero, name: hero.kind === 'bow' ? 'hero_bow' : 'hero' });
       actors.sort((a, b) => a.y + (a.dy || 0) - b.y - (b.dy || 0));
+      const { flyer } = state; // дракошка в полёте: тень на земле, сам поверх всех
+      if (flyer && known(Math.round(flyer.x), Math.round(flyer.y))) flyerShade(flyer);
       for (const a of actors) drawActor(a);
 
       const [wide, high] = [x1 - x0 + 1, y1 - y0 + 1];
@@ -1053,6 +1056,7 @@
       // Фигуры чуть светлее пола, иначе тёмные рисунки теряются.
       g.globalCompositeOperation = 'source-over';
       for (const a of actors) if (visible[idx(a.x, a.y)] || reveal) drawActor(a, true);
+      if (flyer) drawFlyer(flyer);
       g.globalAlpha = 1;
       g.globalCompositeOperation = 'lighter';
       for (const a of actors) if (OBJECTS[a.name] && OBJECTS[a.name].light) drawGlow(a.x, a.y + 0.4, a.name === 'campfire' ? 1.7 : 1.25, visible[idx(a.x, a.y)] || reveal);
@@ -1070,8 +1074,33 @@
         g.drawImage(sprites[name], ox + x * s + shift, oy + y * s + shift, size, size);
       }
 
+      function flyerShade({ x, y, lift }) {
+        const r = s * 0.5 * Math.max(0.35, 1 - lift * 0.32);
+        g.fillStyle = `rgba(0,0,0,${Math.max(0.16, 0.36 - lift * 0.09)})`;
+        g.beginPath();
+        g.ellipse(ox + (x + 0.5) * s, oy + (y + 0.9) * s, r, r * 0.3, 0, 0, 7);
+        g.fill();
+      }
+      /* pose — сидит на земле; squash — насколько присел (0..1), lean — наклон вперёд. Рисунок смотрит вправо. */
+      function drawFlyer({ x, y, lift, frame, left, lean = 0, squash = 0, alpha = 1, pose }) {
+        const name = pose || (loaded['dragon_fly_' + frame] ? 'dragon_fly_' + frame : 'dragon_walk');
+        const size = Math.round(s * (pose ? SCALE[pose] : 1.7));
+        const foot = pose ? FOOT[pose] : 0.86;
+        g.save();
+        g.globalAlpha = alpha;
+        g.translate(ox + Math.round((x + 0.5) * s), oy + Math.round((y + 0.93 - lift) * s));
+        g.scale((left ? -1 : 1) * (1 + squash * 0.18), 1 - squash * 0.24);
+        if (Math.abs(lean) > 0.02) {
+          g.translate(0, -size * 0.45);
+          g.rotate(lean);
+          g.translate(0, size * 0.45);
+        }
+        g.drawImage(sprites[name], -(size >> 1), -Math.round(size * foot), size, size);
+        g.restore();
+      }
+
       function drawActor(a, highlight) {
-        const { dx = 0, dy = 0, lift = 0, alpha = 1, grow = 1, tilt = 0, flash } = a; // lift — подпрыгнул: тень остаётся на полу
+        const { dx = 0, dy = 0, lift = 0, alpha = 1, grow = 1, tilt = 0, sway = 0, flash } = a; // lift — подпрыгнул: тень остаётся на полу; sway — висит и качается
         if (alpha <= 0 || grow <= 0) return;
         const size = Math.round(s * (SCALE[a.name] || 1) * grow * (1 + 0.09 * (a.grown || 0))); // grown — отъелся на трупах
         const middleX = ox + Math.round((a.x + dx + 0.5) * s);
@@ -1079,7 +1108,7 @@
         const shade = oy + Math.round((a.y + dy + 0.93) * s);
         const ground = shade - Math.round(lift * s);
         g.globalAlpha = alpha;
-        if (!highlight) {
+        if (!highlight && !a.held) { // у того, кого несут, тень общая с несущим
           g.fillStyle = 'rgba(0,0,0,.3)';
           g.beginPath();
           g.ellipse(middleX, shade - size * 0.03, size * 0.32, size * 0.08, 0, 0, 7);
@@ -1095,6 +1124,12 @@
           g.save();
           g.translate(middleX * 2, 0);
           g.scale(-1, 1);
+        }
+        if (sway) { // качается вокруг плеч
+          g.save();
+          g.translate(middleX, ground - size * 0.75);
+          g.rotate(sway);
+          g.translate(-middleX, size * 0.75 - ground);
         }
         if (flash && highlight) {
           tintCtx.globalCompositeOperation = 'copy';
@@ -1118,6 +1153,7 @@
           g.drawImage(img, middleX - (size >> 1), ground - Math.round(size * foot), size, size);
           g.globalCompositeOperation = 'source-over';
         }
+        if (sway) g.restore();
         if (mirrored) g.restore();
         g.globalAlpha = 1;
       }

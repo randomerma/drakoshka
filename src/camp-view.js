@@ -10,7 +10,9 @@
  * potView(pot, turn)       имя рисунка котелка
  * recipe(state)            травы для чая, который можно сварить сейчас, или null
  * call(state)              { text, no } — подпись кнопки дракошки и почему нельзя (null — можно). Старое состояние без camp.call — нельзя
- * flight(camp, hero)       где рисовать дракошку в полёте: { x, y, lift } | null
+ * flight(camp, hero, from) куда дракошке лететь в этот ход: { x, y, lift } | null; from — откуда он возвращается (опустил героя).
+ *                          На обратном пути героя и котелок собой не закрывает: держится сбоку
+ * glide(at, v, to, time, dt) плавное движение к цели, которая может сдвинуться: [где, скорость]; wings(beat) — { frame: 1..4, bob } по фазе взмаха
  * group(points, reach)     соседние точки собрать в кучки [{ px, py, n, first }] — стрелки у края */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./rules.js'), require('./camp.js'));
@@ -121,14 +123,36 @@
     if (!c.ready) return { text: 'Дракошка', no: 'Дракошка уже прилетал. Снова сможет после налёта' };
     return { text: 'Позвать', no: dist(s.hero, s.camp.pot) <= CALL_FROM ? 'Лагерь рядом. Дракошку зовут издалека' : null };
   }
-  function flight(camp, hero) {
+  /* Летящий закрывает собой клетку выше и край следующей. Ближайшее место в том же ряду, откуда не закрыт никто из keep. */
+  const WIDE = 1.3;
+  function aside(at, keep) {
+    const near = keep.filter((p) => p.y > at.y - 1.95 && p.y < at.y - 0.05);
+    const free = (x) => near.every((p) => Math.abs(p.x - x) > WIDE - 1e-6);
+    return [at.x, ...near.flatMap((p) => [p.x - WIDE, p.x + WIDE])].filter(free).sort((a, b) => Math.abs(a - at.x) - Math.abs(b - at.x))[0];
+  }
+  function flight(camp, hero, from) {
     const { call: c } = camp;
     const a = camp.allies.find((q) => q.type === 'drake');
     if (!c || !c.phase || !a) return null;
-    const total = 3;
-    const k = Math.min(1, Math.max(0, 1 - c.left / total));
-    if (c.phase === 'back') return { x: a.x, y: a.y, lift: 0.5 * (1 - k) };
-    return { x: a.post.x + (hero.x - a.post.x) * k, y: a.post.y + (hero.y - a.post.y) * k, lift: 0.9 };
+    const back = c.phase === 'back';
+    const k = Math.min(1, Math.max(0, back ? 1 - (c.left - 1) / C.call.back : 1 - c.left / C.call.to)); // назад — на шаг вперёд: сразу в путь
+    const [p, q] = back ? [from || a, a] : [a.post, hero];
+    const at = { x: p.x + (q.x - p.x) * k, y: p.y + (q.y - p.y) * k, lift: 0.9 };
+    return back ? { ...at, x: aside(at, [hero, camp.pot]) } : at;
+  }
+  /* Пружина без перелёта: устойчива при любом dt. time и dt — в секундах. */
+  function glide(at, v, to, time, dt) {
+    const w = 2 / Math.max(time, 1e-3);
+    const x = w * dt;
+    const fade = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+    const off = at - to;
+    const push = (v + w * off) * dt;
+    return [to + (off + push) * fade, (v - w * push) * fade];
+  }
+  /* Кадры: крылья вверх, середина, вниз, середина. На махе вниз тело подбрасывает. */
+  function wings(beat) {
+    const part = beat - Math.floor(beat);
+    return { frame: 1 + Math.floor(part * 4), bob: 0.06 * Math.cos((part - 0.7) * Math.PI * 2) };
   }
 
   function group(points, reach) {
@@ -141,5 +165,5 @@
     return out;
   }
 
-  return { FROM, AT, TURN, TEAS, CALL_FROM, byLevel, nextXp, levelNews, MARKS, freshMarks, tally, marks, sideTo, turns, total, status, goal, potView, recipe, call, flight, group };
+  return { FROM, AT, TURN, TEAS, CALL_FROM, byLevel, nextXp, levelNews, MARKS, freshMarks, tally, marks, sideTo, turns, total, status, goal, potView, recipe, call, flight, glide, wings, group };
 });

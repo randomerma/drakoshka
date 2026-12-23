@@ -101,6 +101,7 @@
     },
     get corpses() { return show.corpses; },
     get beings() { return [...show.enemies.filter((e) => known(e) && !e.aloft).map(dressed), show.map.npc, show.map.dragon, ...campBeings()].filter(Boolean); },
+    get flyer() { return flyer(); },
     get flats() { return show.camp ? show.camp.bushes.map((b) => ({ x: b.x, y: b.y, name: b.picked ? 'mint_bush_picked' : 'mint_bush' })) : []; },
     get explored() { return explored; },
     get visible() { return visible; },
@@ -132,6 +133,7 @@
     if (speed === 'off' || calm.matches || show.hero.hp <= 0) return null;
     const now = performance.now();
     if (now - heroHurt < HURT_MS) return ['hurt', (now - heroHurt) / HURT_MS];
+    if (carrying) return ['walk', (now % 640) / 640]; // болтает ногами
     if (heroAct) return heroAct;
     if (swing && swing.who === 'hero') return ['attack', 0]; // замах, пока катится кубик
     return ['idle', (now % IDLE_MS) / IDLE_MS];
@@ -1721,6 +1723,7 @@
     },
     async drake_fire(ev) {
       const a = ally('drake');
+      if (a) await touchDown(a);
       if (a) { if (ev.to.x !== a.x) a.left = ev.to.x < a.x; a.act = 'dragon_fire'; setTimeout(() => { delete a.act; view.dirty = true; }, ms(420)); }
       effect(Fx.lob({ ...ev.from }, { ...ev.to }, ['#ff9a3d', '#fff0a8'], { life: ms(170), size: 0.45, high: 0.2 }));
       await pause(150);
@@ -1812,6 +1815,8 @@
     },
     async drake_call(ev) {
       show.camp.call = { ready: false, phase: 'to', left: ev.left === undefined ? 3 : ev.left };
+      const a = ally('drake');
+      if (a && !still()) air = { ...onAir(a, 0), left: !!a.left, crouch: performance.now() };
       speak('drake', Texts.CAMP.drake.fly);
       sound('magic');
       log('Дракошка летит к вам', 'good');
@@ -1819,24 +1824,17 @@
     },
     async drake_carry(ev) {
       const { hero } = show;
-      const a = ally('drake');
-      speak('drake', Texts.ALLY_LINES.drake.carry);
-      carried = true;
-      sound('swing');
-      carrying = true;
-      turnHero(ev.from, ev.to);
+      const id = game;
       following = true;
-      await tween(700, (t) => {
-        const k = t * t * (3 - 2 * t);
-        Object.assign(hero, { dx: (ev.to.x - ev.from.x) * k, dy: (ev.to.y - ev.from.y) * k, lift: Math.sin(t * Math.PI) * 0.9 });
-        if (a) a.fly = { x: hero.x + hero.dx, y: hero.y + hero.dy - 0.55, lift: hero.lift + 0.35 };
-      });
-      carrying = false;
-      for (const key of ['dx', 'dy', 'lift']) delete hero[key];
-      if (a) delete a.fly;
+      carried = true;
+      if (still()) speak('drake', Texts.ALLY_LINES.drake.carry);
+      else await ride(hero, ev);
+      if (id !== game) return; // забег сменился
       Object.assign(hero, ev.to);
+      if (air) home = { ...ev.to };
       if (run.camp.call) syncCamp('call');
       look();
+      dust(ev.to, 14);
       effect(Fx.ring({ ...ev.to }, 1.4, '#f08bb0', 500));
       sound('collide', 0.6);
       Platform.buzz('good');
@@ -1860,6 +1858,132 @@
   const heroSees = (p) => inside(p.x, p.y) && own[cellOf(p)] === 1;
   let carried = false;     // «Держись крепче!» уже прозвучало
   let carrying = false;    // дракошка несёт героя
+
+  /* Полёт дракошки. Место в ход даёт CampView.flight, экран плавно ведёт его туда между ходами и ничего не ждёт.
+   * air — где он сейчас: { x, y, lift, vx, vy, vl — скорости, beat — фаза взмаха, left, lean, alpha, crouch | sat — с какого мига присел перед взлётом | сел }. */
+  let air = null;
+  let home = null;         // где опустил героя: оттуда летит на пост
+  const GRIP = 0.7;        // лапы над ногами героя, клеток
+  const CROUCH_MS = 170;
+  const still = () => speed === 'off' || calm.matches;
+  const onAir = (p, lift) => ({ x: p.x, y: p.y, lift, vx: 0, vy: 0, vl: 0, beat: 0, left: false, lean: 0, alpha: 1, crouch: 0, sat: 0 });
+  const dust = (p, n) => { if (heroSees(p)) effect(Fx.burst({ x: p.x, y: p.y + 0.35 }, ['#b7a08c', '#8d7a66', '#d8c8b0'], n, 0.8, 420)); };
+  const course = () => (show && show.camp ? CampView.flight(show.camp, show.hero, home) : null);
+  /* Что рисовать; null — сидит на месте как обычный союзник. */
+  function flyer() {
+    const at = air || course();
+    if (!at) return null;
+    if (still() || !air) return { x: at.x, y: at.y, lift: at.lift, frame: 2, left: at.left };
+    const low = air.crouch || air.sat;
+    if (low) return { x: air.x, y: air.y, lift: 0, left: air.left, pose: 'dragon', squash: Math.sin(Math.min(1, (performance.now() - low) / (CROUCH_MS * SPEEDS[speed][1])) * Math.PI) };
+    const { frame: wing, bob } = CampView.wings(air.beat);
+    return { ...air, lift: Math.max(0, air.lift + bob * Math.min(1, air.lift * 2)), frame: wing };
+  }
+  /* Над врагами и героем полупрозрачен, над котелком — чуть. */
+  function clearness() {
+    const over = (p) => Math.abs(p.x - air.x) < 1.2 && Math.abs(p.y - (air.y - air.lift - 0.3)) < 1.2;
+    if (over(show.hero) || show.enemies.some((e) => spotted(e) && over(e))) return 0.5;
+    return over(show.camp.pot) ? 0.75 : 1;
+  }
+  /* Один шаг полёта; true — на экране что-то изменилось. dt в секундах. */
+  function soar(now, dt) {
+    if (!show.camp) { air = home = null; return false; }
+    const goal = course();
+    const a = ally('drake');
+    if (!a || (!goal && !air)) return false;
+    if (air && (carrying || air.dive)) { air.beat += dt / 0.36; return true; } // место задаёт показ подъёма или посадки
+    if (still()) {
+      const was = air;
+      air = goal ? { ...onAir(goal, goal.lift), left: (show.camp.call.phase === 'to' ? show.hero.x : a.x) < goal.x } : null;
+      if (!goal) home = null;
+      return !was !== !air || (!!air && (was.x !== air.x || was.y !== air.y));
+    }
+    if (!air) air = onAir(goal, goal.lift); // продолжили сохранённую пробу посреди полёта
+    const k = SPEEDS[speed][1];
+    air.beat += dt / (k * (air.vl > 0.6 ? 0.36 : 0.52));
+    if (air.crouch) {
+      if (now - air.crouch < CROUCH_MS * k) return true;
+      Object.assign(air, { crouch: 0, vl: 5, beat: 0.25 });
+      dust(air, 12);
+      return true;
+    }
+    if (air.sat) {
+      if (now - air.sat >= CROUCH_MS * k) air = home = null;
+      return true;
+    }
+    const to = goal || { x: a.x, y: a.y, lift: 0 };
+    const far = Math.hypot(to.x - air.x, to.y - air.y);
+    const high = !goal ? Math.min(0.9, Math.max(0, far - 0.4)) : to.lift + Math.min(0.7, far * 0.14); // по дуге: чем дальше, тем выше; садится полого, не поверх героя
+    [air.x, air.vx] = CampView.glide(air.x, air.vx, to.x, 0.32 * k, dt);
+    [air.y, air.vy] = CampView.glide(air.y, air.vy, to.y, 0.32 * k, dt);
+    [air.lift, air.vl] = CampView.glide(air.lift, air.vl, high, 0.2 * k, dt);
+    const ahead = Math.abs(air.vx) > 0.5 ? air.vx : (show.camp.call && show.camp.call.phase === 'to' ? show.hero.x : a.x) - air.x;
+    if (Math.abs(ahead) > 0.3) air.left = ahead < 0;
+    air.lean += (Math.max(-0.16, Math.min(0.24, Math.abs(air.vx) * 0.035 - air.vl * 0.05)) - air.lean) * Math.min(1, dt * 10);
+    air.alpha += (clearness() - air.alpha) * Math.min(1, dt * 8);
+    if (!goal && far < 0.08 && air.lift < 0.06) {
+      Object.assign(air, { x: a.x, y: a.y, lift: 0, sat: now });
+      a.left = air.left;
+      dust(a, 10);
+    }
+    return true;
+  }
+  /* Пора дышать огнём, а он ещё снижается: садится сразу. */
+  async function touchDown(a) {
+    if (!air) return;
+    const id = game;
+    const start = air;
+    if (!start.sat && !still()) {
+      start.dive = true;
+      const { x, y, lift } = start;
+      await tween(130, (t) => Object.assign(start, { x: x + (a.x - x) * t, y: y + (a.y - y) * t, lift: lift * (1 - t * t), lean: 0, alpha: 1 }));
+      if (id !== game) return;
+      dust(a, 10);
+    }
+    air = home = null;
+  }
+  const airborne = () => !!air && Math.abs(air.x + 0.5 - view.x) < canvas.width / view.cell / 2 + 2 && Math.abs(air.y - view.y) < canvas.height / view.cell / 2 + 3;
+  /* Подлетел, подхватил, отнёс, опустил. */
+  async function ride(hero, { from, to }) {
+    if (!air || air.crouch || air.sat) air = onAir(course() || from, 0.9);
+    const id = game;
+    const start = { ...air };
+    const smooth = (t) => t * t * (3 - 2 * t);
+    const path = Math.hypot(to.x - from.x, to.y - from.y);
+    const left = to.x === from.x ? start.left : to.x < from.x;
+    const hang = () => Object.assign(air, { x: hero.x + (hero.dx || 0), y: hero.y + (hero.dy || 0), lift: (hero.lift || 0) + GRIP });
+    carrying = true;
+    if (Math.abs(from.x - start.x) > 0.3) air.left = from.x < start.x;
+    air.alpha = 1;
+    try {
+      sound('swing', 0.6);
+      await tween(300, (t) => { // подлёт сверху
+        const k = smooth(t);
+        Object.assign(air, { x: start.x + (from.x - start.x) * k, y: start.y + (from.y - start.y) * k, lift: start.lift + (GRIP - start.lift) * k + Math.sin(t * Math.PI) * 0.25, lean: Math.sin(t * Math.PI) * 0.2 });
+      });
+      if (id !== game) return; // забег сменился
+      speak('drake', Texts.ALLY_LINES.drake.carry);
+      hero.held = true;
+      air.left = left;
+      turnHero(from, to);
+      await tween(110, (t) => { hero.lift = -0.05 * Math.sin(t * Math.PI); hang(); air.lean = 0; });
+      if (id !== game) return;
+      dust(from, 12);
+      sound('swing');
+      await tween(740, (t) => {
+        const k = smooth(t);
+        const up = Math.min(1, t / 0.3);
+        const down = Math.min(1, (1 - t) / 0.32);
+        Object.assign(hero, { dx: (to.x - from.x) * k, dy: (to.y - from.y) * k, lift: smooth(Math.min(up, down)) * (0.7 + Math.min(0.5, path * 0.05)), sway: Math.sin(t * Math.PI * 4) * 0.16 * Math.min(up, down) });
+        hang();
+        air.lean = Math.sin(t * Math.PI) * (to.x === from.x ? 0.05 : 0.2);
+      });
+    } finally {
+      carrying = false;
+      for (const key of ['dx', 'dy', 'lift', 'sway', 'held']) delete hero[key];
+    }
+    if (id === game) Object.assign(air, { vx: 0, vy: 0, vl: 2.5 });
+  }
   /* Части лагеря, которые событие не описывает целиком, берём из забега. */
   function syncCamp(...keys) {
     const fresh = Camp.clone(run.camp);
@@ -1871,7 +1995,8 @@
     const a = ally(id);
     if (!a || !words) return;
     const head = goalBox.hidden ? 0 : (goalBox.offsetTop + goalBox.offsetHeight) * (canvas.width / (canvas.clientWidth || canvas.width)); // не под строкой цели
-    effect(Fx.speech(a, words, id === 'drake' ? '#f08bb0' : '#5f95ea', head), true);
+    const up = id === 'drake' && air; // говорит оттуда, где летит
+    effect(Fx.speech(up ? { get x() { return up.x; }, get y() { return up.y - up.lift - 0.5; } } : a, words, id === 'drake' ? '#f08bb0' : '#5f95ea', head), true);
     log(Camp.NAMES[id] + ': «' + words + '»');
   }
   function strikePose(a) {
@@ -1903,13 +2028,11 @@
   function campBeings() {
     const { camp } = show;
     if (!camp) return [];
-    const fly = CampView.flight(camp, show.hero);
     return [{ x: camp.pot.x, y: camp.pot.y, name: CampView.potView(camp.pot, show.turn), type: CampView.potView(camp.pot, show.turn), always: true },
-      ...camp.allies.map((a) => {
+      ...camp.allies.filter((a) => a.type !== 'drake' || !flyer()).map((a) => {
         const drake = a.type === 'drake';
-        const up = drake && (a.fly || (!carrying && fly));
-        const air = up ? { dx: up.x - a.x, dy: up.y - a.y, lift: up.lift } : {};
-        return { ...a, ...air, always: true, look: up ? 'dragon_walk' : a.act || (drake ? 'dragon' : a.down ? 'guard_tikhon_down' : 'guard_tikhon'), flip: drake ? !!a.left : a.left === false };
+        const flip = drake ? !!a.left !== (a.act === 'dragon_fire') : a.left === false; // с огнём он нарисован влево
+        return { ...a, always: true, look: a.act || (drake ? 'dragon' : a.down ? 'guard_tikhon_down' : 'guard_tikhon'), flip };
       })];
   }
 
@@ -2442,7 +2565,7 @@
     return perform({ type: 'move', x: c.x, y: c.y });
   }
 
-  /* Шаг после толчка: ровно один, дальняя клетка задаёт только направление. */
+  /* Шаг после толчка, «Отскока» и «Второго дыхания»: ровно один, дальняя клетка задаёт только направление. */
   const pitAt = (p) => show.map.objects.some((o) => same(o, p) && o.type === 'pit');
   const around = () => DIRS.map(([dx, dy]) => ({ x: show.hero.x + dx, y: show.hero.y + dy })).filter((p) => inside(p.x, p.y) && near(p));
   const stepCells = () => around().filter((p) => passable(p.x, p.y) || pitAt(p));
@@ -2455,7 +2578,7 @@
     return perform({ type: 'move', ...path[0] });
   }
 
-  /* «Размах»: касание цели — удар (до дальней герой дойдёт сам), свободной клетки рядом — шаг, себя — закончить. */
+  /* Остаток ударов: касание цели — удар или выстрел, себя — закончить. У «Размаха» до дальней цели герой дойдёт сам, свободная клетка рядом — шаг. */
   const sweepAt = (c) => sweeps.find((q) => same(q, c));
   function sweepTo(c) {
     if (sweepAt(c)) return perform({ type: 'attack', x: c.x, y: c.y });
@@ -2769,7 +2892,7 @@
     if (show.story.medicine && show.story.dragon !== 'cured') list.push(['Лекарство у вас', 'pink']);
     if (aiming && aiming.type === 'use') list.push(['Цель для вещи: ' + aiming.name, '']);
     if (show.hero.freeStep) list.push(['Можно сделать шаг', '']);
-    if (show.hero.sweep) list.push([Texts.SWEEP, '']);
+    if (show.hero.sweep && Combat.sweep(run)) list.push([Texts.sweep(Combat.sweep(run), run.hero.kind === 'bow'), '']);
     if (show.hero.surge) list.push(['Всплеск: ход без ответа', '']);
     if (Feats.has(show.hero, 'charger') && show.hero.run && show.hero.run.n >= Rules.FEATS.charger.cells) list.push(['Разбег готов', '']);
     for (const q of (show.reading ? show.reading.effects : []).map(Reading.describeEffect)) list.push([q.name + ': ' + q.left, q.good ? '' : 'bad']);
@@ -2785,10 +2908,10 @@
     $('tags').replaceChildren(...list.map(([text, className]) => el('span', { textContent: text, className })));
   }
   let calling = false;      // на кнопке «Спуститься» сейчас «Позвать»
-  let steps = [];           // куда можно шагнуть после толчка
-  let sweeps = [];          // цели «Размаха»: via — куда герой для этого встанет
+  let steps = [];           // куда можно шагнуть бесплатно
+  let sweeps = [];          // цели на остаток ударов: via — куда для «Размаха» встанет герой
   let sweepTime = 0;        // когда выбор появился
-  let targets = new Map(); // до кого достают выстрел и копьё: номер → с помехой ли
+  let targets = new Map(); // дальние, до кого достают выстрел и копьё: номер → с помехой ли
   const aimOf = (e) => (Combat.aim && !run.over ? Combat.aim(run, e.x, e.y) : null);
   function refresh() {
     hud();
@@ -2797,15 +2920,16 @@
     const step = !run.over && !!run.hero.freeStep;
     steps = step ? stepCells() : [];
     const sweep = Combat.sweep(run);
+    if (sweeps.length && !sweep && /выберите цель/.test($('hint').textContent)) $('hint').classList.remove('on'); // выбор сделан
     sweeps = sweep ? sweep.targets.map((q) => { const a = aimOf(q); return { ...q, hard: !!a && a.adv < 0 }; }) : [];
     buttons.wait.text.textContent = step ? 'Остаться' : run.hero.sweep ? 'Закончить' : 'Ждать';
     if (sweep) {
       sweepTime = performance.now();
       dice.hide(); // догорающая панель закрыла бы цели
-      hint(Texts.SWEEP, 4000);
+      hint(Texts.sweep(sweep, run.hero.kind === 'bow'), 4000);
     }
     if (step && quiet && !run.choices.length) hint('Можно сделать шаг', 4000);
-    targets = new Map(run.over || step || run.hero.sweep ? [] : show.enemies.filter((e) => spotted(e) && !near(e) && Combat.canAttack(run, e.x, e.y)).map((e) => { const a = aimOf(e); return [e.id, !!a && a.adv < 0]; }));
+    targets = new Map(run.hero.sweep ? sweeps.filter((q) => !q.via && !near(q)).map((q) => [q.id, q.hard]) : run.over || step ? [] : show.enemies.filter((e) => spotted(e) && !near(e) && Combat.canAttack(run, e.x, e.y)).map((e) => { const a = aimOf(e); return [e.id, !!a && a.adv < 0]; }));
     useButtons();
     campButtons();
     const call = run.camp && CampView.call(run);
@@ -3108,13 +3232,13 @@
     const taken = new Set([...show.enemies.filter(spotted), show.hero].map(cellOf));
     for (const b of show.swollen) if (sees(b) && taken.has(cellOf(b)) === under) Fx.swollen(g, box, b, MapRender.tinted(view.sprites.larva, 'acid'), paintTime);
   }
-  /* Цели «Размаха»: вплотную — залитая рамка; через шаг — уголки, пунктир и клетка, куда встанет герой (красная — там опасно). */
+  /* Цели на остаток ударов: достаёт отсюда — залитая рамка; через шаг — уголки, пунктир и клетка, куда встанет герой (красная — там опасно). */
   function paintSweep(g, box) {
     const via = new Map(sweeps.filter((q) => q.via).map((q) => [cellOf(q.via), q]));
     for (const q of via.values()) Fx.choice(g, box, q.via, paintTime, q.risky ? '226,82,63' : '127,224,208');
     for (const q of sweeps) {
       if (q.via) { Fx.lead(g, box, q.via, q); Fx.aim(g, box, q); } else Fx.choice(g, box, q, paintTime);
-      if (q.hard) Fx.hinder(g, box, q);
+      if (q.hard && !targets.has(q.id)) Fx.hinder(g, box, q); // дальним стрелку рисует рамка прицела
     }
   }
   function paintOver(g, box) {
@@ -3561,7 +3685,7 @@
       body.append(el('h3', { textContent: 'Особые враги' }), el('p', { textContent: 'Значок слева у врага и приставка к имени. Такие враги опаснее' + (run && run.camp ? '.' : ', но дают больше опыта и золота.') }),
         el('ul', { className: 'moves' }, ...Object.entries(TRAITS).map(([id, t]) => li(el('img', { src: Fx.traitIcon(id, 84), alt: '' }), t.name, t.about + ' ' + t.answer))));
     }
-    body.append(el('h3', { textContent: 'Толчок' }), el('p', { textContent: Texts.SHOVE }));
+    body.append(...[['Толчок', Texts.SHOVE], Texts.WIND, Texts.LEFTOVER].flatMap(([textContent, text]) => [el('h3', { textContent }), el('p', { textContent: text })]));
     const { FOUND } = Texts;
     const found = [];
     if (run && run.story.medicine) found.push(FOUND.medicine);
@@ -3647,10 +3771,13 @@
     ];
   }
 
-  /* Умения уровней выше восьмого. */
+  /* Умения: второе дыхание, остаток ударов — когда удар за ход не один, и умения уровней выше восьмого. */
   function skills(hero) {
     const list = Object.entries(Texts.CAMP.levels).filter(([level, q]) => q.name && hero.level >= level);
-    return list.length ? [el('h3', { textContent: 'Умения' }), el('div', { className: 'feats' }, ...list.map(([, q]) => el('p', {}, el('b', { textContent: q.name }), q.text)))] : [];
+    const { gear } = hero;
+    const many = Rules.HERO.attacks[hero.level] > 1 || Object.values(gear).some((it) => it && (Rules.ITEMS[it.id].extra || Rules.ITEMS[it.id].second));
+    const all = [Texts.WIND, ...(many ? [Texts.LEFTOVER] : []), ...list.map(([, q]) => [q.name, q.text])];
+    return [el('h3', { textContent: 'Умения' }), el('div', { className: 'feats' }, ...all.map(([name, text]) => el('p', {}, el('b', { textContent: name }), text)))];
   }
 
   /* Экран «Герой»: вещи, черты, показатели, удача. */
@@ -3694,6 +3821,7 @@
     aiming = null;
     tipped = new Set(marks.tipped);
     carrying = false;
+    air = home = null;
     wave = earned = { ...CampView.freshMarks(), ...marks.wave };
     /* В старых сохранениях пометок нет: там мимик ещё не умел прятаться заново, и разведанный значит увиденный. */
     noted = new Map(marks.noted || run.enemies.filter((e) => e.disguised && known[cellOf(e)]).map((e) => [e.id, cellOf(e)]));
@@ -3765,6 +3893,7 @@
       if (part < 1) t.step(Math.max(0, part));
     }
     for (let i = effects.length - 1; i >= 0; i--) if (time - effects[i].start >= effects[i].life) { effects.splice(i, 1); view.dirty = true; }
+    if (soar(time, Math.min(1, Math.max(0, now - lastFrame) / 1000)) && (still() || (airborne() && now - lastPaint > 24))) view.dirty = true;
     moveCamera(now, lastFrame);
     lastFrame = now;
     if (view.dirty || tweens.size || effects.length || hold || (!calm.matches && now - lastPaint > 90)) {

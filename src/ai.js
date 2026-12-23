@@ -233,11 +233,13 @@
   // ---------- честность ударов по области ----------
 
   const ROOTED = new Set(['smash', 'charge']); // сдвинули с места — удар сорван
+  /* Ходил ли уже враг в эту вражескую фазу; в ход героя done ещё нет. */
+  const acted = (w, e) => !!w.done && w.done.has(e.id);
 
   /* Объявленные удары и раздутые тельца: клетки и сколько действий героя до каждого. Те, что сработают ещё в эту вражескую фазу, не в счёт. */
   function areas(w) {
     return w.s.enemies.filter((e) => e.telegraph).map((e) => ({
-      cells: new Set(e.telegraph.cells.map(cell)), in: e.telegraph.in - (w.done && w.done.has(e.id) ? 0 : 1),
+      cells: new Set(e.telegraph.cells.map(cell)), in: e.telegraph.in - (acted(w, e) ? 0 : 1),
     })).concat(w.s.swollen.map((b) => ({ cells: new Set(b.cells.map(cell)), in: b.at === w.s.turn ? 1 : 0, body: true })))
       .filter((a) => a.in > 0);
   }
@@ -317,7 +319,7 @@
     const c = cell(e);
     if (!R.SPECIALS.on || e.pinned || hero.heldBy !== null || !near(w, e, hero)) return false;
     if (w.tiles[c] !== FLOOR || w.solid(c) || !terrain(w, e)(cell(hero))) return false;
-    if (w.s.enemies.some((a) => a !== e && a.telegraph && !w.done.has(a.id) && a.telegraph.in <= 1 &&
+    if (w.s.enemies.some((a) => a !== e && a.telegraph && !acted(w, a) && a.telegraph.in <= 1 &&
       a.telegraph.cells.some((p) => cell(p) === c))) return false;
     const all = areas(w);
     if (!all.length) return true;
@@ -338,7 +340,7 @@
     const c = cell(to);
     const all = areas(w);
     if (!w.canShove(to, hero) || w.dropAt(c)) return true;
-    if (w.s.enemies.some((a) => a.telegraph && !w.done.has(a.id) && a.telegraph.in <= 1 && a.telegraph.cells.some((p) => cell(p) === c))) return false;
+    if (w.s.enemies.some((a) => a.telegraph && !acted(w, a) && a.telegraph.in <= 1 && a.telegraph.cells.some((p) => cell(p) === c))) return false;
     if (!all.length) return true;
     const was = { x: hero.x, y: hero.y, mired: hero.mired };
     w.who[cell(hero)] = null;
