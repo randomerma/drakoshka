@@ -18,15 +18,16 @@
 })(typeof self !== 'undefined' ? self : this, function (Content, M, R, BossKit, MoverKit) {
   'use strict';
 
-  const { W, H, WALL, FLOOR } = M;
+  const { WALL, FLOOR } = M;
   const CHASM = M.CHASM === undefined ? 2 : M.CHASM;
   const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
-  const STEP = [-W, 1, W, -1];
+  const STEP = [0, 1, 0, -1]; // DIRS в номерах клеток
   /* Восемь сторон: первые четыре — прямые, как в DIRS, дальше вверх-вправо, вниз-вправо, вниз-влево, вверх-влево. */
   const DIRS8 = [...DIRS, [1, -1], [1, 1], [-1, 1], [-1, -1]];
   const RING = [0, 4, 1, 5, 2, 6, 3, 7]; // стороны по часовой стрелке
   const PLACE = RING.map((_, d) => RING.indexOf(d));
-  const N = W * H;
+  let W, N; // ширина и число клеток нынешней карты
+  M.onSize((w, h) => { W = w; N = w * h; STEP[0] = -w; STEP[2] = w; });
 
   const dist = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)); // шагов по 8 направлениям
   const cell = (p) => p.y * W + p.x;
@@ -1622,6 +1623,7 @@
     if (e.mode === 'flee') return garrickFlee(w, e);
     if (e.mode === 'deal') return garrickDeal(w, e);
     if (HOOKS[e.type] && HOOKS[e.type](w, e)) return;
+    if (w.s.camp && HOOKS.camp(w, e)) return; // враг в лагере выбирает цель сам: camp.js
 
     const seen = sees(w, e);
     const hurt = e.hurt;
@@ -1653,6 +1655,6 @@
     calm(w, e);
   }
 
-  const kit = { announce, approach, moveToward, stepAway, bounce, archer, melee, calm, goHome, wander, tick, ready, blast }; // для elites.js
+  const kit = { announce, approach, moveToward, stepAway, bounce, archer, melee, calm, goHome, wander, tick, ready, blast, turned }; // для elites.js и camp.js
   return { KINDS, HOOKS, LUNGERS, PRESSING, kit, CHASM, DIRS, DIRS8, STEP, near, around, corner, gap, fan, aligned, turnGap, dist, cell, point, dirTo, smell, reached, field, terrain, isChoke, ambush, takeTurn, ROOTED, STRIKES, escapable, fairShove, seals, trait, dodgeOf, hop, lit, MITES, Bosses, Movers };
 });

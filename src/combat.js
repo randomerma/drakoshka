@@ -1,6 +1,6 @@
 /* Пошаговый бой: createRun(seed, { kind, map, floor }) → состояние, act(state, action) → { state, events }.
  * Чистая логика: без DOM, часов и Math.random. Вход не меняется, состояние целиком пишется в JSON.
- * Браузер: глобал Combat (подключать после content, mapgen, story, rules, feats, items, bosses, movers, ai, elites, reading). Node: require('./combat.js').
+ * Браузер: глобал Combat (подключать после content, mapgen, camp-map, story, rules, feats, items, bosses, movers, ai, elites, camp, reading). Node: require('./combat.js').
  *
  * Ещё наружу: visible(state) — видимые клетки; canAttack(state, x, y) — достанет ли удар или выстрел до врага
  * (замаскированный мимик врагом не считается); canUse(state, slot, x, y) — примет ли действие use;
@@ -79,6 +79,10 @@
  *   choices: [ { kind: item, from: chest|elite|boss|mimic, options: [вещь] } | { kind: feat, level, options: [id] } ]
  *   exitOpen — выход map.exit открыт; map.secret.open; foes — счёт убитых; object.searched — шкаф, клетка обысканы
  *
+ * Второй уровень: state.camp, действия post, brew, drink_tea, call и их события — docs/camp-trial.md и шапка camp.js;
+ *   canPost(state, ally, x, y) — примет ли приказ post; visible там общее: герой, стражники на ногах, дракошка.
+ *   canCall(state) — можно ли позвать дракошку; lures(state) → [{ id, x, y, left }] — кто из налётчиков греется у жаровни x, y (left — ходов до того,
+ *   как опрокинет) или свернёт к ней, если его не отвлечёт защитник (left: null); вне лагеря — [].
  * Поля черт третьего выпуска — шапка feats.js; их события — docs/feats-events.md.
  *
  * СОБЫТИЯ { kind, ... } идут в порядке показа. who/target — 'hero', 'dragon', номер врага (enemy.id)
@@ -202,14 +206,15 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./story.js'),
-      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'));
-  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites);
-})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites) {
+      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'));
+  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp);
+})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp) {
   'use strict';
 
-  const { W, H, WALL, FLOOR } = M;
+  const { WALL, FLOOR } = M;
   const { CHASM, DIRS, DIRS8, STEP, dist, near, around, cell, point } = AI;
-  const N = W * H;
+  let W, H, N; // размер нынешней карты; его ставит мир, см. World
+  M.onSize((w, h) => { W = w; H = h; N = w * h; });
   const { OBJECTS } = Content;
   const UNAWARE = new Set(['sleep', 'patrol', 'return', 'investigate', 'search']);
   const HUNTING = new Set(['chase', 'search']);
@@ -217,6 +222,7 @@
   const NAMES = {
     hero: 'Герой', dragon: 'Дракошка', area: 'Все на клетках', fire: 'Огонь', spikes: 'Шипы',
     fall: 'Падение', infection: 'Зараза', barrel: 'Бочка', collide: 'Столкновение', acid: 'Едкая слизь', snare: 'Капкан', acid_pool: 'Едкая лужа',
+    ...Camp.NAMES,
   };
   const xy = (p) => ({ x: p.x, y: p.y });
 
@@ -237,12 +243,13 @@
     const full = [...words, name].join(' ').toLowerCase();
     return full[0].toUpperCase() + full.slice(1);
   }
-  const statsOf = (e) => (e.bit ? R.MICROBE_BIT : AI.Movers.keen(e) ? AI.Movers.keenStats(e) : R.ENEMIES[e.type]);
+  const statsOf = (e) => (e.bit ? R.MICROBE_BIT : AI.Movers.keen(e) ? AI.Movers.keenStats(e) : e.hard ? Camp.hardStats(e) : R.ENEMIES[e.type]);
 
   // ---------- мир: состояние плюс быстрые таблицы клеток на время одного действия ----------
 
   class World {
     constructor(state) {
+      M.useMap(state.map);
       this.s = state;
       this.events = [];
       this.index();
@@ -268,6 +275,7 @@
       for (const f of this.s.acid || []) this.infected[cell(f)] = AI.Bosses.ACID;
       this.anyGoo = !!this.s.goo && this.s.goo.length > 0;
       Elites.index(this);
+      Camp.index(this);
       this.fov = null;
       this.strikers = new Set();
       this.fought = false;
@@ -317,7 +325,7 @@
       return { die: 'd20', rolls, used, bonus, total: used + bonus };
     }
     emitRoll(who, target, purpose, rest) {
-      const side = who === 'hero' || who === 'dragon' ? 'hero' : 'enemy';
+      const side = who === 'hero' || who === 'dragon' || Camp.ours(who) ? 'hero' : 'enemy';
       this.emit({
         kind: 'roll', side, who: this.nameOf(who), target: this.nameOf(target),
         whoId: who, targetId: target, purpose, ...rest,
@@ -357,6 +365,7 @@
       const r = this.throwD20(bonus, adv);
       const ok = r.used > 1 && r.total >= vs;
       this.emitRoll(who, target, purpose, { ...r, vs, outcome: ok ? 'success' : 'fail', ...show });
+      if (!ok && who === 'hero' && purpose === 'save' && Camp.steel(this)) return this.check(who, target, purpose, bonus, vs, extra);
       if (!ok && this.reroll(who)) return this.check(who, target, purpose, bonus, vs, extra);
       if (r.used === 1) this.flubCheck(who, purpose);
       return ok;
@@ -538,6 +547,7 @@
       if (this.s.over) return;
       this.s.over = { result, ending, cause, floor: this.s.floor, turn: this.s.turn };
       this.s.choices = [];
+      Camp.cancel(this);
       this.emit({ kind: 'end', result, ending, cause, score: score(this.s) });
     }
 
@@ -646,9 +656,10 @@
       if (Elites.mourn(this, e)) { /* близнец ещё жив: добыча — со второго */ }
       else if (ELITE.has(e.type) || R.BOSSES.includes(e.type)) this.eliteLoot(e);
       else if (e.swallowed) { if (!this.s.over) this.offer({ kind: 'item', from: 'mimic', options: [e.swallowed.item] }); }
+      else if (this.s.camp) { /* в лагере награда — за волну */ }
       else if (e.xp >= 1 || (e.xp > 0 && this.chance(e.xp))) this.gainGold(this.int(1, Math.max(1, Math.round(e.xp * R.LOOT.foeGold))), e.type, e);
       if (this.gear.killHeal && hero.hp > 0 && e.brood === undefined && !AI.MITES.has(e.type)) this.restore(hero, this.gear.killHeal, 'blood', 'hero');
-      this.gainXp(e.xp);
+      if (!this.s.camp) this.gainXp(e.xp);
       if (e.type === 'larva' && cause !== 'fall') this.pop(e);
       if (R.BOSSES.includes(e.type)) {
         this.emit({ kind: 'message', id: 'boss_dead' });
@@ -691,6 +702,7 @@
         this.emit({ kind: 'burst', who: b.id, ...xy(b) });
         const total = this.dice('damage', 'acid', 'area', R.LARVA.acid);
         if (inside.has(cell(s.hero))) this.hurtHero(total, 'acid', 'acid');
+        Camp.blast(this, inside, total, 'acid');
         for (const a of s.enemies.filter((q) => !q.disguised && !this.walled(q) && inside.has(cell(q)))) {
           if (s.over) return;
           if (a.hp > 0) this.hurtEnemy(a, total, 'acid', 'acid');
@@ -836,8 +848,9 @@
     }
     gainXp(xp) {
       const { hero } = this.s;
+      const table = R.heroOf(this.s);
       hero.xp += xp;
-      while (hero.level < R.HERO.maxLevel && hero.xp >= R.HERO.xp[hero.level + 1]) {
+      while (hero.level < table.maxLevel && hero.xp >= table.xp[hero.level + 1]) {
         this.refit(() => { hero.level++; });
         hero.hitDice++;
         const add = R.HERO.hpPerLevel + R.HERO.con + (has(hero, 'tough') ? R.FEATS.tough.hp : 0);
@@ -846,7 +859,7 @@
         if (hero.level === R.HERO.surgeLevel) hero.actionSurge = 1;
         if (hero.level === R.HERO.windLevel) hero.secondWind = Math.min(2, hero.secondWind + 1); // в старом сохранении могло быть уже два
         this.emit({ kind: 'levelup', level: hero.level, hp: hero.hp, maxHp: hero.maxHp });
-        if (R.HERO.featLevels.includes(hero.level)) {
+        if (table.featLevels.includes(hero.level)) {
           this.offer({ kind: 'feat', level: hero.level, options: Items.rollFeats(this, hero, 3) });
         }
       }
@@ -904,6 +917,7 @@
       });
     }
     firm(e) { return Feats.firm(this, e); }
+    armor(e, from) { return armorOf(e, from); } // для camp.js
     walled(e) { return this.tiles[cell(e)] === WALL && e.type !== 'mimic'; }
     /* Похоже на то, чем притворяется мимик: замаскированный мимик или настоящий предмет. */
     suspect(c) {
@@ -1082,6 +1096,7 @@
       if (!this.heroSees(c)) return 'no_sight';
       const e = this.who[c];
       if (!e || e.disguised) return 'no_target'; // мимика ничем не выдаём
+      if (e.camp) return e.camp;
       if (!e.id) return e.type === 'npc' ? 'npc' : 'dragon';
       if (e.aloft) return 'aloft';
       return this.walled(e) ? 'no_sight' : null;
@@ -1319,24 +1334,27 @@
       return true;
     }
     /* Опрокинуть жаровню: угли на клетку за ней и две соседние. */
-    tipBrazier(o, dx, dy) {
+    tipBrazier(o, dx, dy, by = null) { // by — враг, который её опрокинул; null — герой
       const cells = AI.fan(o, dx, dy).filter((p) => this.tiles[cell(p)] !== WALL && AI.corner(this, cell(o), cell(p)) < 0);
       this.changeObject(o, 'rubble');
       this.emit({ kind: 'tip', ...xy(o), cells: cells.map(xy) });
       for (const p of cells) {
         const e = this.who[cell(p)];
-        if (e && e.id && !e.disguised) this.hurtEnemy(e, this.dice('damage', 'hero', e.id, R.FIRE.damage), 'fire', 'hero');
+        if (e && e.id && !e.disguised) {
+          const who = by ? by.id : 'hero';
+          this.hurtEnemy(e, this.dice('damage', who, e.id, R.FIRE.damage), 'fire', who);
+        }
         if (e && e.id) this.strip(e);
         if (this.s.over) return;
       }
       for (const p of cells) { // ящики угли прожигают: содержимое — герою, клетка горит как обычная
         const q = this.obj[cell(p)];
-        if (q && q.type === 'crate') this.smashObject(q);
+        if (q && q.type === 'crate') this.smashObject(q, !by);
       }
       for (const p of cells) {
         const q = this.obj[cell(p)];
-        if (q && (q.type === 'oil_puddle' || q.type === 'oil_barrel')) this.igniteOil(cell(p));
-        else if (!this.solid(cell(p))) this.scorch(cell(p), R.FIRE.coals);
+        if (q && (q.type === 'oil_puddle' || q.type === 'oil_barrel')) this.igniteOil(cell(p), by && by.type);
+        else if (!this.solid(cell(p))) this.scorch(cell(p), R.FIRE.coals, by && by.type);
       }
     }
     /* Мост, который ляжет, если колонну o повалить в сторону dx, dy: { cells — клетки пропасти под ним, to — пол другого берега }.
@@ -1630,7 +1648,7 @@
       this.emit({ kind: 'fall', who: 'hero', x: hero.x, y: hero.y });
       this.hurtHero(this.dice('damage', 'fall', 'hero', R.FALL), 'fall', 'fall');
       if (this.s.over) return;
-      if (this.s.floor >= M.MAX_FLOOR) { // ниже ничего нет — выбирается обратно
+      if (this.s.floor >= M.MAX_FLOOR || this.s.camp) { // ниже ничего нет — выбирается обратно
         const at = xy(hero);
         this.place(hero, back);
         this.emit({ kind: 'move', who: 'hero', from: at, to: xy(back), how: 'walk' });
@@ -1644,6 +1662,7 @@
       const c = cell(hero);
       this.openDoor(c, 'hero', 'open');
       if (this.isTrap(c) && !Elites.spring(this, hero)) this.hurtHero(this.dice('damage', 'spikes', 'hero', R.SPIKES), 'spikes', 'spikes');
+      Camp.pick(this);
       const o = this.obj[c];
       if (!this.s.over && o && o.type === 'medicine') {
         this.s.story = Story.takeMedicine(this.s.story);
@@ -1684,6 +1703,7 @@
       else if (attack === 'lightning') this.lightning(e, cells);
       else if (AI.STRIKES[attack]) AI.STRIKES[attack](this, e, cells, told);
       else this.chain(e, cells);
+      Camp.struck(this, e, attack, cells);
     }
     smash(e, cells) {
       const { hero } = this.s;
@@ -1982,6 +2002,7 @@
       this.halted = null;
       this.popSwollen();
       if (s.over) return;
+      Camp.before(this);
       const order = s.enemies.slice().sort((a, b) => dist(a, s.hero) - dist(b, s.hero) || (a.type === 'larva') - (b.type === 'larva') || a.id - b.id); // личинки последними: ударят только трое
       if (this.fought) this.fightNoise();
       for (const e of order) {
@@ -2009,6 +2030,7 @@
       for (const body of s.corpses.filter((k) => k.eaten >= R.RATS.eatTurns)) this.dropCorpse(body, 'eaten');
       Items.afterTurn(this);
       this.prowl();
+      Camp.after(this);
       s.turn++;
     }
     /* Действие записок идёт к концу. */
@@ -2053,6 +2075,7 @@
         else if (b.hp > 0) this.hurtEnemy(b, this.dice('damage', 'fire', b.id, R.FIRE.damage), 'fire', 'fire');
         if (s.over) return;
       }
+      Camp.burn(this);
       for (const body of s.corpses.filter((k) => this.fire[cell(k)])) this.dropCorpse(body, 'burned');
       const burning = s.fires.slice(); // огонь перекидывается на соседнее масло
       const out = [];
@@ -2206,6 +2229,7 @@
     if (src.type === 'brute') e.open = false;
     if (AI.Movers.keen(e)) AI.Movers.hone(e, s.floor);
     if (e.traits && e.xp) e.xp = Math.round(e.xp * R.TRAITS.reward * (e.xp < 1 ? 4 : 1)) / (e.xp < 1 ? 4 : 1); // мелочь — до четвертей
+    if (s.camp) Camp.harden(e);
     return e;
   }
 
@@ -2221,6 +2245,7 @@
   }
 
   function setFloor(s, map, rng) {
+    M.useMap(map);
     const { spawn } = map;
     delete map.spawn;
     s.map = map;
@@ -2246,10 +2271,23 @@
     for (const n of laid.notes) map.objects.find((o) => o.type === 'table' && dist(o, n) === 0).note = n.id;
   }
 
-  /* options.kind — sword | bow; options.known — id записок, прочитанных в прошлых забегах (Diary.known); options.map — готовая карта вместо сгенерированной, options.floor — её этаж (для тестов и проб). */
+  /* Герой пробы второго уровня: сразу опытный и одетый. Черты выберет первым делом, подряд (owedFeats). */
+  function seasoned(hero) {
+    const { level, potions, gear } = R.CAMP_HERO;
+    hero.level = level; // от уровня зависят характеристики, а от них — числа вещей
+    hero.gear = { ...hero.gear };
+    for (const [slot, [id, tier]] of Object.entries(gear[hero.kind])) hero.gear[slot] = Items.make(id, tier);
+    const st = Items.stats(hero);
+    const maxHp = hero.maxHp + (level - 1) * (R.HERO.hpPerLevel + R.HERO.con) + st.hp;
+    Object.assign(hero, { potions, xp: R.HERO.xp[level], hitDice: level, actionSurge: level >= R.HERO.surgeLevel ? 1 : 0, secondWind: level >= R.HERO.windLevel ? 2 : 1, ac: st.ac, maxHp, hp: maxHp });
+  }
+
+  /* options.level — 'camp': проба второго уровня (docs/camp-trial.md) со своей картой и готовым героем; без него — обычное подземелье.
+   * options.kind — sword | bow; options.known — id записок, прочитанных в прошлых забегах (Diary.known); options.map — готовая карта вместо сгенерированной, options.floor — её этаж (для тестов и проб). */
   function createRun(seed, options = {}) {
     const max = R.HERO.baseHp + R.HERO.con;
     const kind = options.kind === 'bow' ? 'bow' : 'sword';
+    const camp = options.level === 'camp';
     const s = {
       seed: String(seed), rng: M.hashString(String(seed) + '|combat') | 0, floor: options.floor || 1, turn: 0, nextId: 1,
       over: null, story: Story.newRun(), reading: Reading.fresh(options.known),
@@ -2266,8 +2304,15 @@
     const rng = { // тот же генератор, что в мире, но до его появления
       chance: (p) => World.prototype.next.call({ s }) < p,
       int: (lo, hi) => lo + Math.floor(World.prototype.next.call({ s }) * (hi - lo + 1)),
+      next: () => World.prototype.next.call({ s }),
+      pick: (list) => list[Math.floor(World.prototype.next.call({ s }) * list.length)],
     };
-    setFloor(s, prepareMap(options.map || M.generate(s.seed, s.floor), s), rng);
+    if (camp) seasoned(s.hero);
+    const map = options.map || (camp ? CampMap.build(M.createRng(s.seed + '|camp')) : M.generate(s.seed, s.floor));
+    setFloor(s, prepareMap(map, s), rng);
+    if (!camp) return s;
+    Camp.init(s, rng); // кладёт state.camp
+    s.choices = owedFeats(s);
     return s;
   }
 
@@ -2287,6 +2332,7 @@
       swollen: (s.swollen || []).slice(), // тельца на месте не правят, только заменяют
       smoke: (s.smoke || []).map((q) => ({ ...q })), // в старых сохранениях дыма нет
       lurkers: (s.lurkers || []).map((e) => ({ ...e })),
+      ...(s.camp ? { camp: Camp.clone(s.camp) } : {}),
     };
   }
 
@@ -2358,7 +2404,8 @@
       const c = cell(a);
       const being = w.who[c];
       const o = w.obj[c];
-      if (being) {
+      const ally = being && being.camp === 'ally' ? being : null; // с союзником меняется местами
+      if (being && !ally) {
         if (being.disguised) { bite(w, being); return true; }
         if (being.mode === 'deal' && being.type === 'anselm') return Elites.trade(w, being) || refuse(w, 'no_potion', a);
         if (being.mode === 'deal') {
@@ -2369,14 +2416,14 @@
           w.gainXp(being.xp);
           return true;
         }
-        return refuse(w, being.id ? 'enemy' : being.type === 'npc' ? 'npc' : 'dragon', a);
+        return refuse(w, being.id ? 'enemy' : being.camp || (being.type === 'npc' ? 'npc' : 'dragon'), a);
       }
       if (atLever(w, a)) return lever(w, a);
       const drop = w.isPit(c);
       if (w.tiles[c] === CHASM) return refuse(w, 'chasm', a);
       if (w.tiles[c] !== FLOOR) return refuse(w, 'wall', a);
       if (drop && !a.confirm) return refuse(w, 'pit', a);
-      if (Items.rooted(w) && w.canStand(c)) return refuse(w, 'cursed', a);
+      if (Items.rooted(w) && (ally || w.canStand(c))) return refuse(w, 'cursed', a);
       if (hero.heldBy !== null) {
         const adv = hero.clumsy ? -1 : 0;
         hero.clumsy = false;
@@ -2415,6 +2462,7 @@
       const from = xy(hero);
       w.place(hero, a);
       w.emit({ kind: 'move', who: 'hero', from, to: xy(a), how: 'walk' });
+      if (ally) Camp.trade(w, ally, from);
       if (drop) w.fallHero(from);
       else w.enterCell();
       return true;
@@ -2432,7 +2480,7 @@
       const c = cell(a);
       const { hero } = w.s;
       const being = w.who[c];
-      if (being && !being.id) return refuse(w, being.type === 'npc' ? 'npc' : 'dragon', a);
+      if (being && !being.id) return refuse(w, being.camp || (being.type === 'npc' ? 'npc' : 'dragon'), a);
       if (being && being.aloft) return refuse(w, 'aloft', a);
       if (being) {
         if (being.type === 'ghost' && w.tiles[c] === WALL) {
@@ -2488,7 +2536,7 @@
       if (!adjacent(w, a)) return refuse(w, farOff(w, a), a);
       const { hero } = w.s;
       const e = w.who[cell(a)];
-      if (e && !e.id) return refuse(w, e.type === 'npc' ? 'npc' : 'dragon', a);
+      if (e && !e.id) return refuse(w, e.camp || (e.type === 'npc' ? 'npc' : 'dragon'), a);
       if (e && e.aloft) return refuse(w, 'aloft', a);
       w.fought = true;
       let ok = false; // шаг даёт только удавшийся толчок
@@ -2649,8 +2697,17 @@
     },
   };
 
+  /* Приказ Тихону, варка, чай, зов: сами действия — в camp.js. */
+  for (const [type, run] of Object.entries(Camp.ACTIONS)) {
+    ACTIONS[type] = (w, a) => {
+      const out = run(w, a);
+      return out.no ? refuse(w, out.no, a) : out;
+    };
+  }
+
   function act(state, action) {
     if (state.over) return { state, events: [{ kind: 'invalid', reason: 'over' }] };
+    if (!state.camp && action && Camp.ACTIONS[action.type]) action = null; // лагерные действия — только в лагере
     const run = action && Object.prototype.hasOwnProperty.call(ACTIONS, action.type) ? ACTIONS[action.type] : null;
     if (state.choices.length && !(run && action.type === 'choose')) return { state, events: [{ kind: 'invalid', reason: 'choice' }] };
     if (!run) return { state, events: [{ kind: 'invalid', reason: 'unknown_action' }] };
@@ -2679,6 +2736,7 @@
     const spent = target ? w.sweepAt(chain, target) || true : run(w, action);
     if (!spent) return { state, events: w.events };
     if (spent !== FREE) Feats.track(w, action, from);
+    const swift = !chain && !state.hero.freeStep && Camp.swift(w, action, from); // мятный чай: шаг без хода врагов
     if (spent !== FREE) Elites.note(w, action, state.hero.freeStep || chain);
     if (chain && action.type === 'move') w.sweeping = { step: false };
     if (spent !== FREE && w.sweeping && !w.s.over && !w.moved && w.sweepTargets(w.sweeping).length) {
@@ -2699,7 +2757,7 @@
       w.fightNoise(); // шум — от места толчка
       return { state: w.s, events: w.events };
     }
-    if ((spent !== FREE || spentUp) && !w.s.over && !w.moved) {
+    if ((spent !== FREE || spentUp) && !swift && !w.s.over && !w.moved) {
       w.storyStep();
       if (w.s.hero.surge) w.s.hero.surge = false;
       else if (!w.s.over) {
@@ -2716,10 +2774,11 @@
     const w = new World(state);
     const fov = M.computeFov(state.hero.x, state.hero.y, radius, (x, y) => w.opaque(x, y));
     for (const e of state.enemies) if (AI.Movers.shown(w, cell(e))) fov[cell(e)] = 1;
-    return fov;
+    return Camp.look(w, fov, radius); // в лагере зрение общее
   }
 
   function canAttack(state, x, y) {
+    M.useMap(state.map);
     if (state.over || state.choices.length || !M.inside(x, y)) return false;
     if (state.hero.sweep) return sweep(state).targets.some((q) => q.x === x && q.y === y);
     const e = state.enemies.find((q) => q.x === x && q.y === y);
@@ -2757,6 +2816,7 @@
 
   /* Какой мост ляжет, если герой толкнёт колонну на x, y: { cells, to } или null. */
   function bridge(state, x, y) {
+    M.useMap(state.map);
     const { hero } = state;
     if (state.over || !M.inside(x, y) || !isNear(state, { x, y }, hero)) return null;
     const w = new World(state);
@@ -2765,10 +2825,19 @@
   }
 
   function canProbe(state, x, y) {
+    M.useMap(state.map);
     if (state.over || state.choices.length || state.hero.freeStep || state.hero.sweep || !M.inside(x, y) || dist({ x, y }, state.hero) < 2) return false;
     const w = new World(state);
     return w.suspect(cell({ x, y })) && w.outOfReach({ x, y }) === 'no_target';
   }
+
+  /* Можно ли приказать союзнику встать на x, y. */
+  const canPost = (state, ally, x, y) => !!state.camp && !state.over && !state.choices.length && !state.hero.freeStep && !state.hero.sweep &&
+    Camp.postRefusal(new World(state), { ally, x, y }) === null;
+
+  const canCall = (state) => !!state.camp && !state.over && !state.choices.length && !state.hero.freeStep && !state.hero.sweep &&
+    Camp.callRefusal(new World(state)) === null;
+  const lures = (state) => (state.camp && !state.over ? Camp.lures(new World(state)) : []);
 
   const marks = (state) => Feats.marks(state, visible(state));
 
@@ -2796,7 +2865,7 @@
   function owedFeats(state) {
     const { hero, choices } = state;
     const waiting = choices.filter((c) => c.kind === 'feat').length;
-    const levels = R.HERO.featLevels.filter((l) => l <= hero.level).slice(hero.feats.length + waiting);
+    const levels = R.heroOf(state).featLevels.filter((l) => l <= hero.level).slice(hero.feats.length + waiting);
     if (state.over || !levels.length) return choices;
     return [...choices, ...levels.map((level) => ({
       kind: 'feat', level, options: Items.rollFeats(M.createRng(state.seed + '|feat|' + level), hero, 3),
@@ -2825,5 +2894,5 @@
     };
   }
 
-  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, bridge, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, lures, bridge, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

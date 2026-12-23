@@ -1,0 +1,190 @@
+/* Временные рисунки лагеря (docs/camp-trial.md): рисует код, пока в assets/textures нет файла с тем же именем. Глобал: CampArt.
+ * Настоящий файл подхватывает render.js, здесь ничего менять не надо.
+ *
+ * NAMES                все имена из договора
+ * draw(name)           рисунок 32x32 (canvas)
+ * dress(name, img)     стражник из готового рисунка щитоносца: синий щит и плащ; null — перекрасить нельзя (страница открыта с диска)
+ * files(root)          какие файлы запрашивать: сборка вписывает в <meta name="camp-art"> те, что есть; «?» — список неизвестен, пробуем все */
+(function (root) {
+  'use strict';
+
+  const N = 32;
+  const NAMES = ['grass_1', 'grass_2', 'grass_3', 'path_1', 'forest_top', 'forest_front', 'reeds', 'puddle', 'tent', 'pot', 'pot_brewing', 'pot_cracked', 'pot_tipped',
+    'mint_bush', 'mint_bush_picked', 'item_mint', 'guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];
+  const GUARDS = ['guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];
+  const noise = (x, y, k) => (root.MapGen.hashString(x + ',' + y + ',' + k) % 1000) / 1000;
+
+  /* p: r — прямоугольник, blob — ком с тенью снизу и светом сверху (цвета: тень, основа, свет), line — отрезок. wrap — рисунок продолжается за край. */
+  function paint(draw, { outline = true, wrap = false } = {}) {
+    const grid = new Array(N * N).fill(null);
+    const set = (x, y, color) => {
+      if (wrap) { x = (x + N) % N; y = (y + N) % N; }
+      if (x >= 0 && y >= 0 && x < N && y < N) grid[y * N + x] = color;
+    };
+    const p = {
+      set,
+      r(x, y, w, h, color) { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) set(i, j, color); },
+      blob(cx, cy, rx, ry, [dark, base, light]) {
+        for (let y = Math.floor(cy - ry); y <= cy + ry; y++) {
+          for (let x = Math.floor(cx - rx); x <= cx + rx; x++) {
+            const [u, v] = [(x - cx) / rx, (y - cy) / ry];
+            const rough = (noise(x, y, cx) - 0.5) * 0.3;
+            if (u * u + v * v > 1 + rough * 0.6) continue;
+            const k = u * 0.45 + v + rough;
+            set(x, y, k > 0.42 ? dark : k < -0.45 ? light : base);
+          }
+        }
+      },
+      line(x0, y0, x1, y1, color, w = 1) {
+        const n = Math.max(1, Math.abs(x1 - x0), Math.abs(y1 - y0));
+        for (let i = 0; i <= n; i++) p.r(Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), w, 1, color);
+      },
+    };
+    draw(p);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = N;
+    const g = canvas.getContext('2d');
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const at = (i, j) => i >= 0 && j >= 0 && i < N && j < N && grid[j * N + i];
+        const color = at(x, y) || (outline && (at(x - 1, y) || at(x + 1, y) || at(x, y - 1) || at(x, y + 1)) ? '#0d0a0d' : null);
+        if (!color) continue;
+        g.fillStyle = color;
+        g.fillRect(x, y, 1, 1);
+      }
+    }
+    return canvas;
+  }
+
+  const TILE = { outline: false, wrap: true };
+  /* Трава тёмная и ровная: на ней должны читаться фигуры. */
+  const grass = (k) => [(p) => {
+    p.r(0, 0, N, N, '#33422c');
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const n = noise(x, y, 'g' + k); if (n < 0.09) p.set(x, y, '#2b3926'); else if (n > 0.95) p.set(x, y, '#3d4e33'); }
+    for (let i = 0; i < 3 + k; i++) {
+      const [x, y] = [Math.floor(noise(i, k, 'bx') * N), Math.floor(noise(i, k, 'by') * N)];
+      p.r(x, y, 1, 3, '#475b39'); p.r(x + 2, y + 1, 1, 2, '#475b39'); p.set(x + 1, y + 3, '#263322');
+    }
+    if (k === 3) for (const [x, y] of [[8, 9], [22, 20]]) { p.set(x, y, '#b9b48c'); p.set(x + 1, y, '#8d8a68'); }
+  }, TILE];
+
+  const LEAF = ['#0d1911', '#1a3322', '#2f5a38'];
+  const LEAF2 = ['#0b160f', '#17301f', '#28503a'];
+  const canopy = (p) => {
+    p.r(0, 0, N, N, '#070d09');
+    for (const [x, y, r, dark] of [[8, 27, 9, 1], [25, 25, 9, 0], [16, 17, 10, 1], [2, 13, 9, 0], [28, 10, 9, 1], [11, 6, 9, 0]]) p.blob(x, y, r, r * 0.85, dark ? LEAF2 : LEAF);
+  };
+  const POT = ['#17171b', '#33343d', '#6c7080'];
+  const flames = (p, y) => { for (const [x, h] of [[8, 4], [12, 6], [16, 5], [20, 6], [23, 4]]) { p.r(x, y - h + 3, 2, h, '#e0561c'); p.r(x, y - h + 5, 2, h - 3, '#ffb53d'); } p.r(6, y + 3, 20, 2, '#5b321a'); p.r(9, y + 2, 14, 1, '#7c4723'); };
+  const pot = (p, inside, shine) => {
+    flames(p, 26);
+    p.blob(16, 17, 11, 9, POT);
+    p.r(4, 9, 24, 3, '#8a8f9f'); p.r(4, 11, 24, 1, '#4a4c58');
+    p.r(6, 8, 20, 2, inside); p.r(9, 8, 8, 1, shine);
+    p.r(2, 11, 2, 5, '#8a8f9f'); p.r(28, 11, 2, 5, '#8a8f9f');
+  };
+  const MINT = ['#1f6b45', '#3fbf78', '#b4ffcf'];
+  const sprig = (p, x, y, big) => { p.r(x, y, 1, 7, '#2a7a4c'); for (const [dx, dy] of [[-3, 1], [2, 0], [-3, 4], [2, 3]]) p.blob(x + dx, y + dy, big ? 3 : 2, 2, MINT); p.blob(x, y - 2, 2, 2, ['#3fbf78', '#8ff0b0', '#e6fff0']); };
+
+  const guard = (p, dx = 0) => {
+    p.r(13 + dx, 4, 8, 7, '#8fa2bd'); p.r(15 + dx, 7, 6, 2, '#1a2130'); p.r(13 + dx, 3, 8, 2, '#c5d2e6'); p.r(16 + dx, 1, 3, 2, '#f0cd6a');
+    p.r(12 + dx, 11, 11, 11, '#2f63b8'); p.r(12 + dx, 11, 11, 2, '#5f95ea'); p.r(12 + dx, 20, 11, 2, '#8a5a30');
+    p.r(13 + dx, 22, 4, 7, '#3a4456'); p.r(19 + dx, 22, 4, 7, '#3a4456');
+    p.r(4 + dx, 9, 10, 16, '#2a5cc0'); p.r(5 + dx, 10, 8, 13, '#4c86e6'); p.r(8 + dx, 10, 2, 14, '#f0cd6a'); p.r(5 + dx, 15, 8, 2, '#f0cd6a');
+  };
+
+  const ART = {
+    grass_1: grass(1), grass_2: grass(2), grass_3: grass(3),
+    path_1: [(p) => {
+      p.r(0, 0, N, N, '#5d4d3a');
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const n = noise(x, y, 'path'); if (n < 0.12) p.set(x, y, '#524331'); else if (n > 0.93) p.set(x, y, '#6b5a45'); }
+      for (const [x, y, w] of [[5, 6, 3], [22, 11, 4], [12, 21, 3], [26, 27, 3]]) { p.r(x, y, w, 2, '#7d6d58'); p.r(x, y + 2, w, 1, '#3f3325'); }
+    }, TILE],
+    forest_top: [canopy, TILE],
+    /* Опушка: кроны, под ними стволы и чёрная чаща. */
+    forest_front: [(p) => {
+      p.r(0, 0, N, N, '#060a07');
+      for (const x of [4, 14, 25]) { p.r(x, 14, 4, 17, '#4a3424'); p.r(x, 14, 1, 17, '#6d4d34'); p.r(x + 3, 14, 1, 17, '#2c1f16'); p.r(x - 1, 29, 6, 2, '#3a291c'); }
+      for (const [x, y, r] of [[5, 5, 9], [27, 6, 9], [16, 9, 10], [16, 1, 8]]) p.blob(x, y, r, r * 0.85, LEAF);
+      p.r(0, 31, N, 1, '#0a0f0b');
+    }, { outline: false }],
+    reeds: [(p) => { for (const [x, y] of [[4, 12], [8, 7], [13, 10], [18, 5], [23, 11], [27, 8]]) { p.line(x, 31, x + 1, y + 5, '#6d8a4a'); p.r(x, y, 2, 6, '#8a5a30'); p.r(x, y, 1, 6, '#b5753a'); } }],
+    puddle: [(p) => { p.blob(16, 18, 13, 7, ['#1c3440', '#27485a', '#3f6d82']); p.r(9, 15, 8, 1, '#8fc0d0'); p.r(19, 20, 5, 1, '#6d9db0'); }, { outline: false }],
+    tent: [(p) => { for (let y = 4; y < 29; y++) { const w = Math.round((y - 3) * 0.56); p.r(16 - w, y, w, 1, '#a08a62'); p.r(16, y, w, 1, '#7d6a4a'); } for (let y = 13; y < 29; y++) { const w = Math.round((y - 12) * 0.3); p.r(16 - w, y, w * 2, 1, '#1d1610'); } p.r(15, 1, 2, 5, '#5b321a'); p.r(17, 1, 6, 3, '#3f7ad8'); }],
+    pot: [(p) => pot(p, '#1a2a30', '#3f5a62')],
+    pot_brewing: [(p) => {
+      pot(p, '#5fdc92', '#d0ffe0');
+      for (const [x, y] of [[8, 6], [14, 5], [20, 6]]) p.r(x, y, 3, 2, '#a8f5c4');
+      for (const [x, y] of [[10, 1], [11, 3], [18, 0], [17, 2], [22, 2]]) p.r(x, y, 2, 1, '#dfeee6');
+    }],
+    pot_cracked: [(p) => { pot(p, '#1a2a30', '#3f5a62'); for (const [x, y] of [[15, 11], [14, 12], [14, 13], [15, 14], [16, 15], [16, 16], [15, 17], [14, 18], [14, 19], [15, 20], [16, 21], [17, 15], [18, 14], [19, 14], [13, 18], [12, 19]]) p.r(x, y, 2, 1, '#ff7a3c'); }],
+    pot_tipped: [(p) => { p.blob(9, 26, 8, 3, ['#2a7a4c', '#3fae70', '#8ff0b0']); p.blob(19, 19, 10, 9, POT); p.r(8, 11, 4, 16, '#8a8f9f'); p.r(9, 13, 3, 12, '#0c0f12'); p.r(3, 25, 6, 3, '#5fdc92'); p.r(18, 9, 5, 2, '#8a8f9f'); }],
+    mint_bush: [(p) => { p.blob(16, 23, 13, 7, ['#17452c', '#25683f', '#358a55']); for (const [x, y] of [[7, 15], [13, 10], [19, 14], [25, 16], [16, 18]]) sprig(p, x, y, true); }],
+    mint_bush_picked: [(p) => { p.blob(16, 26, 11, 4, ['#1b2a1e', '#27402c', '#33553a']); for (const x of [9, 14, 19, 23]) p.r(x, 20, 1, 5, '#4a5a3c'); }],
+    item_mint: [(p) => { p.line(16, 30, 16, 6, '#2a7a4c', 2); for (const [x, y, rx, ry] of [[9, 22, 7, 4], [24, 21, 7, 4], [10, 13, 6, 4], [23, 12, 6, 4], [16, 5, 4, 5]]) p.blob(x, y, rx, ry, MINT); }],
+    guard_tikhon: [(p) => { guard(p); p.r(26, 6, 2, 13, '#dfe6ec'); p.r(24, 18, 6, 2, '#f0cd6a'); }],
+    guard_tikhon_attack: [(p) => { guard(p, -2); p.r(20, 13, 12, 2, '#eef3f7'); p.r(20, 11, 2, 6, '#f0cd6a'); }],
+    guard_tikhon_down: [(p) => {
+      p.r(11, 10, 8, 7, '#8fa2bd'); p.r(12, 13, 5, 2, '#1a2130'); p.r(11, 9, 8, 2, '#c5d2e6');
+      p.r(10, 17, 11, 9, '#2f63b8'); p.r(10, 17, 11, 2, '#5f95ea'); p.r(8, 25, 17, 4, '#3a4456'); p.r(23, 23, 4, 6, '#2b3342');
+      p.r(1, 26, 9, 3, '#4c86e6'); p.r(4, 25, 3, 4, '#f0cd6a');
+    }],
+  };
+  const made = new Map();
+  function draw(name) {
+    if (!made.has(name)) made.set(name, paint(...ART[name]));
+    return made.get(name);
+  }
+
+  /* Щитоносец смотрит влево и стоит слева за щитом: дерево щита и одежда становятся синими, сталь светлее. */
+  function dress(name, img) {
+    try {
+      const S = 64;
+      const base = document.createElement('canvas');
+      base.width = base.height = S;
+      const g = base.getContext('2d', { willReadFrequently: true });
+      g.imageSmoothingEnabled = false;
+      g.drawImage(img, 0, 0, S, S);
+      const image = g.getImageData(0, 0, S, S);
+      const d = image.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (!d[i + 3]) continue;
+        const light = (d[i] * 3 + d[i + 1] * 5 + d[i + 2] * 2) / 10;
+        const warm = d[i] - d[i + 2];
+        const x = (i / 4) % S;
+        const k = warm > 12 ? (x < 34 ? 0.85 : 0.6) : 0.12; // дерево и кожа — в синее, сталь только холоднее
+        const lift = x < 34 ? 1.35 : 1.6;
+        const to = [light * 0.5 * lift, light * 0.82 * lift + 4, light * 1.45 * lift + 20];
+        for (let c = 0; c < 3; c++) d[i + c] = Math.min(255, d[i + c] * lift * (1 - k) + to[c] * k);
+      }
+      g.putImageData(image, 0, 0);
+      const out = document.createElement('canvas');
+      out.width = out.height = S;
+      const q = out.getContext('2d');
+      q.imageSmoothingEnabled = false;
+      if (name === 'guard_tikhon_down') { // сидит: ноги подогнуты, щит лежит рядом
+        q.drawImage(base, 30, 6, 32, 34, 20, 24, 32, 34);
+        q.save();
+        q.translate(14, 54);
+        q.rotate(-1.35);
+        q.drawImage(base, 8, 8, 26, 50, -8, -12, 15, 28);
+        q.restore();
+      } else if (name === 'guard_tikhon_attack') {
+        q.translate(32, 60);
+        q.rotate(-0.16);
+        q.drawImage(base, -36, -58, S, S);
+      } else q.drawImage(base, 0, 0);
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  function files() {
+    const meta = document.querySelector('meta[name="camp-art"]');
+    const text = meta ? meta.content.trim() : '?';
+    return text === '?' ? NAMES : text.split(/\s+/).filter((name) => NAMES.includes(name));
+  }
+
+  root.CampArt = { NAMES, GUARDS, draw, dress, files };
+})(typeof self !== 'undefined' ? self : this);

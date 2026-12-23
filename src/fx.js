@@ -20,6 +20,7 @@
     web: ['215,210,235', '#f0ecff', 'strands', 'web'], sting: ['235,60,60', '#ff8a80', 'hatch', 'sting'], drop: ['130,90,160', '#d8b4f8', 'shadow', 'leap'],
     flask_acid: ['120,220,50', '#b4f060', 'bubbles', 'flask'], flask_fire: ['255,125,20', '#ffb04a', 'flames', 'flask'], flask_smoke: ['170,165,185', '#dcd8e8', 'puffs', 'flask'],
     cocoons: ['60,40,70', '#d0a8e8', 'hole', 'web'], flasks: ['60,40,70', '#b4f060', 'hole', 'flask'],
+    pot_threat: ['255,70,40', '#ff6a4c', 'hatch', 'hit'],
     swell: ['190,215,20', '#eaff5a', 'bubbles', 'pop'],
     hook: ['150,175,200', '#dbe8f4', 'cable', 'hook'], pounce: ['255,110,85', '#ffa08c', 'rings', 'leap'], aim: ['255,225,74', '#ffe14a', 'ray', 'eye'],
     summon: ['60,40,70', '#d0a8e8', 'hole', 'paw'], sack: ['60,40,70', '#d0a8e8', 'hole', 'paw'],
@@ -780,6 +781,60 @@
     g.restore();
   }
 
+  /* Стрелка на кучку врагов: внутри сколько их. at — { px, py, r } у края экрана, to — куда смотрит. */
+  function crowd(g, box, at, to, n, color) {
+    const angle = Math.atan2(box.oy + (to.y + 0.5) * box.s - at.py, box.ox + (to.x + 0.5) * box.s - at.px);
+    const r = at.r * 1.15;
+    g.save();
+    g.translate(at.px, at.py);
+    g.rotate(angle);
+    g.beginPath();
+    g.moveTo(r * 1.35, 0);
+    g.lineTo(-r * 0.8, -r);
+    g.lineTo(-r * 0.8, r);
+    g.closePath();
+    g.lineJoin = 'round';
+    g.lineWidth = r * 0.45;
+    g.strokeStyle = '#0d0a0d';
+    g.stroke();
+    g.fillStyle = color;
+    g.fill();
+    g.restore();
+    if (n > 1) label(g, String(n), at.px - Math.cos(angle) * r * 1.9, at.py - Math.sin(angle) * r * 1.9, box.s * 0.36, color);
+  }
+
+  /* Котелок: сколько ещё ударов выдержит — точки сверху; варка — полоска, part от 0 до 1. */
+  function pot(g, { s, ox, oy, px }, p, max, part) {
+    const x = ox + p.x * s;
+    const y = oy + p.y * s;
+    const d = Math.round(s * 0.17);
+    for (let i = 0; i < max; i++) {
+      const left = Math.round(x + s / 2 + (i - max / 2) * d * 1.5 + d * 0.25);
+      g.fillStyle = '#0d0a0d';
+      g.fillRect(left - px, Math.round(y - s * 0.3) - px, d + px * 2, d + px * 2);
+      g.fillStyle = i < p.lives ? '#8ff0b0' : '#5a2a22';
+      g.fillRect(left, Math.round(y - s * 0.3), d, d);
+    }
+    if (part === null) return;
+    const h = Math.max(3, px * 2);
+    g.fillStyle = '#0d0a0d';
+    g.fillRect(x + s * 0.08, y + s - h - px * 2, s * 0.84, h + px * 2);
+    g.fillStyle = part >= 1 ? '#fff0a8' : '#5fdc92';
+    g.fillRect(x + s * 0.1, y + s - h - px, s * 0.8 * Math.max(0.04, part), h);
+  }
+  /* Пост союзника: флажок на клетке. */
+  function flag(g, { s, ox, oy, px }, c, color) {
+    const x = ox + (c.x + 0.42) * s;
+    const y = oy + (c.y + 0.2) * s;
+    g.fillStyle = '#0d0a0d';
+    g.fillRect(x - px, y - px, px * 3, s * 0.66);
+    g.fillRect(x, y - px, s * 0.34, s * 0.26);
+    g.fillStyle = '#c9b79c';
+    g.fillRect(x, y, px, s * 0.6);
+    g.fillStyle = color;
+    g.fillRect(x + px, y, s * 0.28, s * 0.18);
+  }
+
   // ---------- короткие эффекты: { life, draw(g, box, t) }, t от 0 до 1 ----------
 
   const center = (box, p) => [box.ox + (p.x + 0.5) * box.s, box.oy + (p.y + 0.5) * box.s];
@@ -790,6 +845,46 @@
       const [x, y] = center(box, p);
       g.globalAlpha = t > 0.7 ? (1 - t) / 0.3 : 1;
       label(g, value, x, y - box.s * (0.35 + 0.75 * Math.sqrt(t)), box.s * size, color);
+    },
+  });
+  /* Реплика над головой. Говорящий за краем экрана — плашка прижата к краю. */
+  const speech = (p, words, color, head = 0, life = 2400) => ({
+    life,
+    draw(g, box, t) {
+      const [cx, cy] = [box.ox + (p.x + (p.dx || 0) + 0.5) * box.s, box.oy + (p.y + (p.dy || 0)) * box.s];
+      const size = Math.max(12, Math.round(box.s * 0.36));
+      g.globalAlpha = t < 0.06 ? t / 0.06 : t > 0.88 ? (1 - t) / 0.12 : 1;
+      g.font = '600 ' + size + 'px "Segoe UI", Roboto, system-ui, sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      const most = Math.min(g.canvas.width * 0.7, size * 13);
+      const lines = [''];
+      for (const word of words.split(' ')) {
+        const last = lines[lines.length - 1];
+        if (last && g.measureText(last + ' ' + word).width > most) lines.push(word);
+        else lines[lines.length - 1] = last ? last + ' ' + word : word;
+      }
+      const w = Math.max(...lines.map((q) => g.measureText(q).width)) + size * 1.1;
+      const h = lines.length * size * 1.2 + size * 0.6;
+      const edge = size * 0.4;
+      const x = Math.min(g.canvas.width - w - edge, Math.max(edge, cx - w / 2));
+      const y = Math.min(g.canvas.height - h - size, Math.max(edge + head, cy - h - box.s * 0.42));
+      g.fillStyle = '#0d0a0d';
+      g.fillRect(x - box.px * 2, y - box.px * 2, w + box.px * 4, h + box.px * 4);
+      g.fillStyle = '#f4ead8';
+      g.fillRect(x, y, w, h);
+      g.fillStyle = color;
+      g.fillRect(x, y, w, box.px * 2);
+      if (cx > x && cx < x + w && cy > y + h) {
+        g.fillStyle = '#f4ead8';
+        g.beginPath();
+        g.moveTo(cx - size * 0.35, y + h - 1);
+        g.lineTo(cx + size * 0.35, y + h - 1);
+        g.lineTo(cx, y + h + size * 0.55);
+        g.fill();
+      }
+      g.fillStyle = '#241a1c';
+      lines.forEach((q, i) => g.fillText(q, x + w / 2, y + size * 0.3 + (i + 0.55) * size * 1.2));
     },
   });
   const ring = (p, radius, color, life = 650) => ({
@@ -1085,6 +1180,6 @@
   root.Fx = {
     acid, aura, thread, strand, rising, plea,
     telegraph, countdown, sight, arc, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, lead, hinder, pointer, pointerAt,
-    text, ring, burst, slash, coins, arrow, bolt, chain, tongue, hook, blast, lob, knives, whirl, pillar, trail, flash,
+    crowd, pot, flag, speech, text, ring, burst, slash, coins, arrow, bolt, chain, tongue, hook, blast, lob, knives, whirl, pillar, trail, flash,
   };
 })(window);

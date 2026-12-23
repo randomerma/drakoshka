@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function (Content, M, R) {
   'use strict';
 
-  const { W, WALL, FLOOR } = M;
+  const { WALL, FLOOR } = M;
   const ACID = 2;
   const FLASKS = ['acid', 'fire', 'smoke'];
   const WEAVERS = new Set(['spinner', 'spiderling']); // в паутине не вязнут

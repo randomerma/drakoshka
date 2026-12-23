@@ -135,7 +135,7 @@
   const active = (hero, slot) => !!hero.gear[slot] && (slot !== 'offhand' ||
     !R.ITEMS[hero.gear.weapon.id].twoHanded || !!R.ITEMS[hero.gear.offhand.id].floats);
 
-  const gainOf = (hero) => (hero.level >= R.HERO.strGainLevel ? R.HERO.strGain : 0);
+  const gainOf = (hero) => R.HERO_CAMP.strGainLevels.filter((l) => l <= hero.level).length * R.HERO.strGain;
   const mainOf = (hero) => R.HERO.str + gainOf(hero);
   const strOf = (hero) => (hero.kind === 'bow' ? R.HERO.dex : mainOf(hero));
   const dexOf = (hero) => (hero.kind === 'bow' ? mainOf(hero) : R.HERO.dex);
@@ -488,6 +488,7 @@
     if (!w.heroSees(c)) return 'no_sight';
     const e = w.who[c];
     if (!e || e === hero || e.disguised) return 'no_target'; // мимика ничем не выдаём
+    if (e.camp) return e.camp; // союзник или котелок
     if (!e.id) return e.type === 'npc' ? 'npc' : 'dragon';
     if (e.aloft) return 'aloft'; // Пряха на потолке
     if (inWall(w, e) && (d > 1 || e.type === 'ghost')) return 'no_sight';

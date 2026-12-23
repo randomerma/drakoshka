@@ -324,6 +324,7 @@
 
   /* Тайник, пока закрыт, на план не попадает. Мимик-сундук отмечен как сундук: пропуск на плане его бы выдал. */
   function planOf(map, enemies) {
+    M.useMap(map);
     const closed = map.secret && !map.secret.open ? map.secret : null;
     const room = closed && map.rooms.find((r) => r.id === closed.room);
     const hidden = (x, y) => !!room && x >= room.x && x < room.x + room.w && y >= room.y && y < room.y + room.h;

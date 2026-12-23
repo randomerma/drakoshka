@@ -4,6 +4,7 @@
   'use strict';
 
   const SAVE_KEY = 'dungeon.save';
+  const TRIAL_KEY = 'dungeon.trial'; // проба лагеря: своё место, обычный забег не трогает
   const PREF_KEY = 'dungeon.speed';
   const SOUND_KEYS = { sounds: 'dungeon.sounds', music: 'dungeon.music' };
   const BEST_KEY = 'dungeon.best';
@@ -20,19 +21,20 @@
 
   // ---------- сохранение ----------
 
-  /* data: { state, explored, talked }. Возвращает false, если браузер не дал записать. */
-  const writeSave = (data) => quiet(() => {
-    root.localStorage.setItem(SAVE_KEY, JSON.stringify({ v: SAVE_VERSION, ...data }));
+  const keyOf = (trial) => (trial ? TRIAL_KEY : SAVE_KEY);
+  /* data: { state, explored, talked }; trial — сохранение пробы. Возвращает false, если браузер не дал записать. */
+  const writeSave = (data, trial) => quiet(() => {
+    root.localStorage.setItem(keyOf(trial), JSON.stringify({ v: SAVE_VERSION, ...data }));
     return true;
   }, false);
-  const clearSave = () => quiet(() => root.localStorage.removeItem(SAVE_KEY));
+  const clearSave = (trial) => quiet(() => root.localStorage.removeItem(keyOf(trial)));
 
   /* Негодное сохранение удаляется и считается отсутствующим. */
-  function readSave() {
-    const text = quiet(() => root.localStorage.getItem(SAVE_KEY), null);
+  function readSave(trial) {
+    const text = quiet(() => root.localStorage.getItem(keyOf(trial)), null);
     if (!text) return null;
-    const data = quiet(() => check(JSON.parse(text)), null);
-    if (!data) clearSave();
+    const data = quiet(() => check(JSON.parse(text), trial), null);
+    if (!data) clearSave(trial);
     return data;
   }
 
@@ -45,19 +47,22 @@
     : c.kind === 'gift' ? c.options.every((id) => root.Reading.GIFTS[id])
     : c.kind === 'feat' && c.options.every((id) => root.Items.FEATS[id]));
 
-  function check(data) {
-    const { W, H } = root.MapGen;
+  const campOk = (c, cellOk) => !!c && [c.pot, ...c.allies, ...c.bushes].every(cellOk) && c.allies.length > 0 &&
+    [c.pot.lives, c.raid.n, c.raid.inTurns, ...c.allies.map((a) => a.hp)].every(Number.isFinite) && ['n', 'e', 's', 'w'].includes(c.raid.side);
+
+  function check(data, trial) {
     const { state, explored } = data;
     const { hero, map, enemies } = state;
-    const cellOk = (p) => Number.isInteger(p.x) && Number.isInteger(p.y) && root.MapGen.inside(p.x, p.y);
-    const ok = data.v === SAVE_VERSION && !state.over && map.tiles.length === W * H &&
+    const { w: W = root.MapGen.BASE_W, h: H = root.MapGen.BASE_H } = map;
+    const cellOk = (p) => Number.isInteger(p.x) && Number.isInteger(p.y) && p.x >= 0 && p.y >= 0 && p.x < W && p.y < H;
+    const ok = data.v === SAVE_VERSION && !state.over && [W, H].every((n) => Number.isInteger(n) && n > 0) && map.tiles.length === W * H &&
       typeof explored === 'string' && explored.length === W * H &&
       [hero.hp, hero.maxHp, hero.level, hero.xp, hero.potions, state.floor, state.rng].every(Number.isFinite) &&
       hero.hp > 0 && [hero, ...enemies, ...map.objects].every(cellOk) &&
       gearOk(hero) && Array.isArray(state.choices) && state.choices.every(choiceOk) &&
       enemies.every((e) => root.Rules.ENEMIES[e.type] && Number.isFinite(e.hp)) &&
       map.objects.every((o) => root.Content.OBJECTS[o.type]) && Array.isArray(map.walls) && Array.isArray(map.rooms);
-    if (!ok) return null;
+    if (!ok || (trial && !campOk(state.camp, cellOk))) return null;
     data.state = root.Combat.adopt(state);
     root.Combat.visible(data.state);
     root.Combat.act(data.state, { type: 'wait' }); // пробный ход: состояние не меняется, но негодное упадёт здесь
@@ -145,5 +150,5 @@
     for (const [event, on] of [['activated', false], ['deactivated', true]]) call('onEvent', event, () => { if (root.Sound) root.Sound.sleep('inactive', on); if (root.Scenes) root.Scenes.pause(on); });
   }
 
-  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, readScenes, writeScenes, readWin, writeWin, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
+  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, readScenes, writeScenes, readWin, writeWin, buzz, initTelegram, SAVE_KEY, TRIAL_KEY, SAVE_VERSION };
 })(window);

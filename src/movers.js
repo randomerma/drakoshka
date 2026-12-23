@@ -14,8 +14,9 @@
 })(typeof self !== 'undefined' ? self : this, function (M, R) {
   'use strict';
 
-  const { W, H, WALL, FLOOR, CHASM } = M;
-  const N = W * H;
+  const { WALL, FLOOR, CHASM } = M;
+  let W, N; // ширина и число клеток нынешней карты
+  M.onSize((w, h) => { W = w; N = w * h; });
   const LOW = new Set(['rats', 'larva', 'cocoon', 'beetle', 'slime', 'spiderling', 'mimic']); // через них перепрыгивают
   const TALL = new Set(['cage', 'guard_statue', 'flask_shelf']); // сквозь них видно, но не перепрыгнуть; остальное высокое непрозрачно
 

@@ -4,12 +4,14 @@
  * Состояние вида: { map, hero, explored, visible, opened, reveal, opaque(x, y), target? } и необязательное для игры:
  *   beings   существа вместо map.enemies/boss/npc/dragon; corpses — тела; lights — [{ x, y, radius, power }]
  *   exit     клетка открытого выхода или null
+ *   flats    плоские рисунки на полу: [{ name, x, y }]; у существа always — рисовать и на разведанной, но не видимой клетке
  *   paintGround(g, box), paintOver(g, box) — свои рисунки под фигурами и поверх света; box = { s, ox, oy, px }
+ * Карта с map.ground (лагерь) рисуется лесом, травой и тропой; временные рисунки к ней — camp-art.js.
  * У существа и героя могут быть поля анимации: dx, dy (сдвиг в клетках), alpha, grow, tilt, flash (цвет). */
 (function (root) {
   'use strict';
 
-  const { W, H, WALL, FLOOR, CHASM, idx, inside, hashString, computeFov } = root.MapGen;
+  const { WALL, FLOOR, CHASM, hashString, computeFov, useMap } = root.MapGen;
   const { OBJECTS, WALLS, ENEMIES, MARKERS, LOOKS } = root.Content;
   const PX = 16;         // сторона процедурного спрайта
   const SUB = 4;         // ячеек карты света на клетку
@@ -538,6 +540,40 @@
     return { sprites, loaded };
   }
 
+  /* Рисунки лагеря нужны только в лагере: до него не запрашиваются. Нет файла — рисунок из camp-art.js. */
+  function campSprites(sprites, loaded, onLoad) {
+    const Art = root.CampArt;
+    const fetchOne = (name) => {
+      const img = new Image();
+      img.onload = () => { sprites[name] = img; loaded[name] = true; onLoad(name); };
+      img.onerror = () => {};
+      img.src = 'assets/textures/' + name + '.png';
+    };
+    for (const name of Art.NAMES) sprites[name] = Art.draw(name);
+    sprites.dragon_fire = sprites.dragon_walk = sprites.dragon;
+    [...Art.files(), 'dragon_fire', 'dragon_walk'].forEach(fetchOne);
+    /* Стражник перекрашен из щитоносца, когда тот загружен. */
+    return () => { if (loaded.shieldbearer) for (const name of Art.GUARDS) if (!loaded[name]) sprites[name] = Art.dress(name, sprites.shieldbearer) || sprites[name]; };
+  }
+  /* Мелочь лесной карты: лужи и камыш у луга, палатка на опушке лагеря. Место считается от зерна, на ходьбу не влияет. */
+  function scenery(map) {
+    const out = new Map();
+    const { w } = map;
+    const zone = (id) => (map.zones || []).find((z) => z.id === id);
+    const within = (z, x, y, pad) => !!z && x >= z.x - pad && y >= z.y - pad && x < z.x + z.w + pad && y < z.y + z.h + pad;
+    const [camp, meadow] = [zone('camp'), zone('meadow')];
+    const busy = new Set([...map.objects, ...((map.camp && map.camp.bushes) || [])].map((p) => p.y * w + p.x));
+    map.tiles.forEach((t, c) => {
+      const x = c % w;
+      const y = (c - x) / w;
+      if (t === FLOOR && within(meadow, x, y, 0) && !busy.has(c) && noise(x, y, map.seed + 'puddle') < 0.07) out.set(c, 'puddle');
+    });
+    const edge = map.walls.filter((q) => within(camp, q.x, q.y, 1)).sort((a, b) => noise(a.x, a.y, map.seed + 'tent') - noise(b.x, b.y, map.seed + 'tent'));
+    for (const q of map.walls) if (within(meadow, q.x, q.y, 1) && noise(q.x, q.y, map.seed + 'reeds') < 0.35) out.set(q.y * w + q.x, 'reeds');
+    if (edge.length) out.set(edge[0].y * w + edge[0].x, 'tent');
+    return out;
+  }
+
   /* Обысканная мебель темнее нетронутой. */
   const dimmed = new Map();
   function dim(img) {
@@ -611,7 +647,7 @@
   }
 
   /* Запасной значок для рисунка на странице, если файла нет. */
-  const spare = (name) => (PROCEDURAL[name] ? makeSprite(...PROCEDURAL[name]).toDataURL() : '');
+  const spare = (name) => (root.CampArt && root.CampArt.NAMES.includes(name) ? root.CampArt.draw(name).toDataURL() : PROCEDURAL[name] ? makeSprite(...PROCEDURAL[name]).toDataURL() : '');
 
   /* Погашенный костёр: тот же круг камней, вместо пламени зола. */
   function coldFire(img) {
@@ -678,23 +714,42 @@
     mimic_chest: 1.25, mimic_door: 1.22, mimic_bookshelf: 1.35, corpse: 1.1,
     sister_needle: 1.35, mute_guard: 1.4, morn_blade: 1.3, morn_bow: 1.3, anselm: 1.35, cooper_rum: 1.35, blind_widow: 1.4,
     guard_statue: 1.3, spinner: 1.9, alchemist: 1.7, spiderling: 1, web_floor: 1.08, web_cocoon: 1.2, flask_shelf: 1.35,
+    guard_tikhon: 1.25, guard_tikhon_attack: 1.25, guard_tikhon_down: 1.2, pot: 1.25, pot_brewing: 1.25, pot_cracked: 1.25, pot_tipped: 1.25, mint_bush: 1.1, mint_bush_picked: 1.1,
+    dragon_fire: 1.6, dragon_walk: 1.6,
   };
   /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
   const FOOT = { hookman: 0.92, raider: 0.9, keen_archer: 0.98, rats: 0.78, larva: 1.06, /* выше полоски здоровья */ cocoon: 0.92, beetle: 0.92, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, table_note: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86,
-    mute_guard: 0.95, morn_bow: 0.96, anselm: 0.95, cooper_rum: 0.93, blind_widow: 0.94, spinner: 0.95, alchemist: 0.95, spiderling: 0.95, flask_shelf: 0.95, guard_statue: 0.93 };
+    mute_guard: 0.95, morn_bow: 0.96, anselm: 0.95, cooper_rum: 0.93, blind_widow: 0.94, spinner: 0.95, alchemist: 0.95, spiderling: 0.95, flask_shelf: 0.95, guard_statue: 0.93,
+    dragon_fire: 0.92, dragon_walk: 0.92, guard_tikhon: 0.94, guard_tikhon_attack: 0.94, guard_tikhon_down: 0.94 };
   const FOOT_DEFAULT = 0.9;
   const MARK = { hero: '#7fb4e8', hero_bow: '#7fb4e8', exit: '#bfe0f5', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
     medicine: '#f08bb0', dragon_sick: '#f08bb0', dragon: '#f08bb0', microbe: '#9bdc4a',
-    spinner: '#e2452f', alchemist: '#e2452f', sister_needle: '#e6a73a', mute_guard: '#e6a73a', morn_blade: '#e6a73a', morn_bow: '#e6a73a', anselm: '#e6a73a', cooper_rum: '#e6a73a', blind_widow: '#e6a73a' };
+    spinner: '#e2452f', alchemist: '#e2452f', sister_needle: '#e6a73a', mute_guard: '#e6a73a', morn_blade: '#e6a73a', morn_bow: '#e6a73a', anselm: '#e6a73a', cooper_rum: '#e6a73a', blind_widow: '#e6a73a',
+    guard_tikhon: '#5f95ea', guard_tikhon_attack: '#5f95ea', guard_tikhon_down: '#5f95ea', pot: '#8ff0b0', pot_brewing: '#8ff0b0', pot_cracked: '#ff9a5c', pot_tipped: '#ff5a3c', mint_bush: '#8ff0b0', dragon_fire: '#f08bb0', dragon_walk: '#f08bb0' };
 
   function createView(canvas) {
     const g = canvas.getContext('2d', { alpha: false });
-    const { sprites, loaded } = createSprites(() => { view.dirty = true; if (view.onTexture) view.onTexture(); });
+    let dressUp = null; // есть, когда рисунки лагеря уже просили
+    let wild = null;    // мелочь лесной карты: клетка → рисунок; null — обычное подземелье
+    const { sprites, loaded } = createSprites((name) => { if (dressUp && name === 'shieldbearer') dressUp(); view.dirty = true; if (view.onTexture) view.onTexture(); });
     const lightCanvas = document.createElement('canvas');
-    lightCanvas.width = W * SUB;
-    lightCanvas.height = H * SUB;
     const lightCtx = lightCanvas.getContext('2d');
-    const lightImage = lightCtx.createImageData(W * SUB, H * SUB);
+    let lightImage;
+    let W; // размер показанной карты, см. fit
+    let H;
+    let rock; // толща скалы: не рисуется и не освещается
+    const idx = (x, y) => y * W + x;
+    const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
+    function fit(w, h) {
+      if (w === W && h === H) return;
+      W = w;
+      H = h;
+      lightCanvas.width = W * SUB;
+      lightCanvas.height = H * SUB;
+      lightImage = lightCtx.createImageData(W * SUB, H * SUB);
+      rock = new Uint8Array(W * H);
+    }
+    fit(root.MapGen.BASE_W, root.MapGen.BASE_H);
     let glowLayers = [];
     const tint = document.createElement('canvas'); // фигура, залитая цветом вспышки
     tint.width = tint.height = 64;
@@ -710,7 +765,6 @@
 
     const facades = new Map();
     const chasms = new Map(); // готовые рисунки клеток пропасти
-    const rock = new Uint8Array(W * H); // толща скалы: не рисуется и не освещается
     const touchesFloor = (x, y) => {
       for (let j = -1; j <= 1; j++) {
         for (let i = -1; i <= 1; i++) {
@@ -721,7 +775,11 @@
     };
     function setState(next) {
       state = next;
+      useMap(state.map);
+      fit(root.MapGen.W, root.MapGen.H);
       facades.clear();
+      if (state.map.ground && !dressUp) { dressUp = campSprites(sprites, loaded, () => { view.dirty = true; }); dressUp(); }
+      wild = state.map.ground ? scenery(state.map) : null;
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rock[idx(x, y)] = touchesFloor(x, y) ? 0 : 1;
       for (const w of state.map.walls) facades.set(idx(w.x, w.y), w);
       chasms.clear();
@@ -739,6 +797,7 @@
 
     /* Свет каждого огня считается с учётом стен и закрытых дверей. */
     function updateLights() {
+      useMap(state.map); // для computeFov
       const opaque = (x, y) => state.opaque(x, y);
       glowLayers = [0, 1, 2].map(() => new Float32Array(W * H * SUB * SUB));
       const add = (x, y, cy, light, n) => {
@@ -822,13 +881,14 @@
       return Math.max(4, Math.floor(Math.min(canvas.width / W, canvas.height / H)));
     }
 
-    function paintLight(time) {
-      const { map, hero, explored, visible, reveal } = state;
+    /* Только клетки, попавшие на экран: x0..x1, y0..y1. */
+    function paintLight(time, x0, y0, x1, y1) {
+      const { hero, explored, visible, reveal } = state;
       const data = lightImage.data;
       const flick = [0, 1, 2].map((k) =>
         time ? 1 + 0.07 * Math.sin(time / 130 + k * 2.1) + 0.05 * Math.sin(time / 53 + k * 4.4) : 1);
-      for (let y = 0; y < H; y++) {
-        for (let x = 0; x < W; x++) {
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
           const c = idx(x, y);
           const lit = visible[c];
           const known = !rock[c] && (explored[c] || reveal);
@@ -869,7 +929,7 @@
           }
         }
       }
-      lightCtx.putImageData(lightImage, 0, 0);
+      lightCtx.putImageData(lightImage, 0, 0, x0 * SUB, y0 * SUB, (x1 - x0 + 1) * SUB, (y1 - y0 + 1) * SUB);
     }
 
     function draw(time) {
@@ -899,6 +959,7 @@
           if (!known(x, y)) continue;
           if (isFloor(x, y) && !chasms.has(idx(x, y))) {
             tile(floorName(map, x, y), x, y);
+            if (wild && wild.has(idx(x, y))) tile(wild.get(idx(x, y)), x, y);
             g.fillStyle = 'rgba(6,4,8,.42)'; // тень под стеной
             if (isWall(x, y - 1)) g.fillRect(ox + x * s, oy + y * s, s, px * 3);
             if (isWall(x - 1, y)) g.fillRect(ox + x * s, oy + y * s, px, s);
@@ -906,6 +967,16 @@
           }
           if (!isWall(x, y)) {
             g.drawImage(chasms.get(idx(x, y)), ox + x * s, oy + y * s, s, s);
+            continue;
+          }
+          if (wild) { // лес: у пола стволы, дальше кроны
+            if (rock[idx(x, y)]) continue;
+            tile(isWall(x, y + 1) ? 'forest_top' : 'forest_front', x, y);
+            if (wild.has(idx(x, y))) tile(wild.get(idx(x, y)), x, y);
+            g.fillStyle = '#4f7d4a'; // светлая опушка: граница проходимого видна
+            if (!isWall(x, y - 1)) g.fillRect(ox + x * s, oy + y * s, s, px);
+            if (!isWall(x - 1, y)) g.fillRect(ox + x * s, oy + y * s, px, s);
+            if (!isWall(x + 1, y)) g.fillRect(ox + (x + 1) * s - px, oy + y * s, px, s);
             continue;
           }
           if (!isWall(x, y + 1)) {
@@ -953,6 +1024,7 @@
         else if (!obj.blocks && obj.type !== 'chest_open') scaled(obj.type, obj.x, obj.y);
         else actors.push({ name: obj.used ? 'campfire_out' : obj.note && obj.type === 'table' ? 'table_note' : obj.type, x: obj.x, y: obj.y, searched: obj.searched && !obj.note });
       }
+      for (const f of state.flats || []) if (known(f.x, f.y)) scaled(f.name, f.x, f.y);
       for (const k of state.corpses || []) if (known(k.x, k.y)) scaled('corpse', k.x, k.y);
       if (state.paintGround) state.paintGround(g, { s, ox, oy, px });
       for (const e of state.beings || [...map.enemies, map.boss, map.npc, map.dragon, state.microbe]) {
@@ -964,7 +1036,7 @@
             tile(floorName(map, e.x, e.y), e.x, e.y); // под настоящей дверью пол
             drawDoor({ x: e.x, y: e.y, horizontal: isWall(e.x, e.y - 1) && isWall(e.x, e.y + 1) });
           } else actors.push({ name: e.disguise, x: e.x, y: e.y });
-        } else if (visible[c] || reveal || (e === map.dragon && explored[c])) {
+        } else if (visible[c] || reveal || ((e === map.dragon || e.always) && explored[c])) {
           actors.push({ ...e, name: e.look || (e.type === 'mimic' ? 'mimic_' + e.disguise : e.type) });
         }
       }
@@ -972,9 +1044,12 @@
       actors.sort((a, b) => a.y + (a.dy || 0) - b.y - (b.dy || 0));
       for (const a of actors) drawActor(a);
 
-      paintLight(time);
-      g.globalCompositeOperation = 'multiply';
-      g.drawImage(lightCanvas, ox, oy, W * s, H * s);
+      const [wide, high] = [x1 - x0 + 1, y1 - y0 + 1];
+      if (wide > 0 && high > 0) {
+        paintLight(time, x0, y0, x1, y1);
+        g.globalCompositeOperation = 'multiply';
+        g.drawImage(lightCanvas, x0 * SUB, y0 * SUB, wide * SUB, high * SUB, ox + x0 * s, oy + y0 * s, wide * s, high * s);
+      }
       // Фигуры чуть светлее пола, иначе тёмные рисунки теряются.
       g.globalCompositeOperation = 'source-over';
       for (const a of actors) if (visible[idx(a.x, a.y)] || reveal) drawActor(a, true);
@@ -1121,6 +1196,7 @@
 
   function floorName(map, x, y) {
     const n = noise(x, y, map.seed + map.floor);
+    if (map.ground) return map.ground[y * map.w + x] ? (n < 0.5 ? 'grass_1' : n < 0.85 ? 'grass_2' : 'grass_3') : 'path_1';
     return n < 0.7 ? 'floor_1' : n < 0.88 ? 'floor_2' : 'floor_3';
   }
 

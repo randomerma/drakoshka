@@ -13,12 +13,12 @@
     hpPerLevel: 6,         // плюс телосложение за каждый следующий (среднее d10)
     str: 3, dex: 1, con: 2, // у лучника сила и ловкость поменяны местами
     strGainLevel: 4, strGain: 1, // +2 к главной характеристике = +1 к модификатору
-    proficiency: [0, 2, 2, 2, 2, 3, 3, 3, 3], // индекс — уровень
+    proficiency: [0, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], // индекс — уровень; выше maxLevel — только второй уровень, см. HERO_CAMP
     ac: 18,                // кольчуга 16 + щит 2; складывается из ITEMS
     weapon: [1, 8, 2],     // меч d8; +2 — боевой стиль «Дуэлянт»; сила добавляется отдельно
     blade: [1, 6, 0],      // короткий клинок лучника вплотную
-    critFrom: [0, 20, 20, 19, 19, 19, 19, 19, 19],
-    attacks: [0, 1, 1, 1, 1, 2, 2, 2, 2],
+    critFrom: [0, 20, 20, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19],
+    attacks: [0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3],
     surgeLevel: 2,
     featLevels: [4, 6, 7], // на них выбирается черта
     windLevel: 8,          // со второго дыхания — два на отдых
@@ -30,6 +30,14 @@
     maxLevel: 8,
     xp: [0, 0, 5, 13, 25, 44, 61, 77, 93], // опыт для уровня; индекс — уровень
   };
+
+  /* Герой на втором уровне игры: растёт до 12. Там, где есть state.camp, вместо HERO берут эту таблицу — heroOf(state).
+   * strGainLevels — уровни, где главная характеристика растёт на strGain; steelLevel — с него «Несгибаемый». */
+  const HERO_CAMP = {
+    ...HERO, maxLevel: 12, featLevels: [4, 6, 7, 10, 12], strGainLevels: [HERO.strGainLevel, 12], steelLevel: 9,
+    xp: [...HERO.xp, 113, 133, 153, 173],
+  };
+  const heroOf = (state) => (state.camp ? HERO_CAMP : HERO);
 
   /* hp, ac, atk — прибавка к попаданию, dmg — кости урона, str — модификатор силы,
    * dex — модификатор спасброска, xp — опыт, corpse: false — тела не остаётся. */
@@ -221,6 +229,14 @@
     melt: [6, 12, 22, 40], // переплавка вещи, по ступени
     optionsElite: 3, eliteTier: 1,
   };
+  /* Готовый герой пробы второго уровня (docs/camp-trial.md): вещи — [id, ступень], примерно как у прошедшего 5 этаж. */
+  const CAMP_HERO = {
+    level: 8, potions: 3,
+    gear: {
+      sword: { weapon: ['sword', 2], offhand: ['shield', 2], armor: ['chainmail', 2], amulet: ['health', 1], ring: ['guard', 2] },
+      bow: { weapon: ['bow', 2], offhand: ['quiver', 1], armor: ['leather', 2], amulet: ['health', 1], ring: ['guard', 2] },
+    },
+  };
   /* Удача: с какого собранного золота какой уровень и с какими весами выпадают ступени вещей. */
   const LUCK = {
     gold: [0, 50, 120, 210, 320],
@@ -380,9 +396,43 @@
     oath: 10,                         // в каком радиусе враги узнают, где герой
   };
 
+  const rats = (n) => new Array(n).fill('rats');
+  /* Проба второго уровня: лагерь (camp.js, docs/camp-trial.md). Сроки — в ходах, доли — от здоровья. */
+  const CAMP = {
+    pot: { lives: 2, rest: 6 },       // rest — следующий удар не раньше чем через столько ходов
+    raid: {
+      first: 120, next: 140, warn: 20, // до первого налёта, после отбитого, за сколько предупреждают
+      waves: [                        // порядок — в каком входят
+        [...rats(8), 'larva', ...rats(7), 'larva', 'larva'],
+        ['shieldbearer', 'shieldbearer', 'shieldbearer', ...rats(8), 'skeleton_archer', 'skeleton_archer', ...rats(6)],
+      ],
+      perTurn: 12, spread: 4,         // сколько входит за ход; не дальше скольких шагов от ворот
+      lure: 2, wander: 4, patience: 2, // с какого расстояния защитник отвлекает; то же у только что опрокинутого котелка; сколько ходов гонится зря
+      potChance: 1,                   // рядом и котелок, и защитник: шанс, что замахнётся на котелок
+    },
+    /* Прибавки врагам лагеря и луга к их обычным числам (ENEMIES): герой здесь 8 уровня и выше. Кого нет — без прибавок. */
+    foes: {
+      rats: { hp: 3, atk: 5, dmg: 2 },
+      skeleton_archer: { hp: 12, atk: 2, dmg: 1 },
+      slime: { hp: 14, atk: 4, dmg: 3 },
+      shieldbearer: { hp: 24, atk: 2, dmg: 2 },
+      raider: { hp: 12, atk: 4, dmg: 3 },
+      hookman: { hp: 10, atk: 4, dmg: 3 },
+      shaman: { hp: 0, atk: 2, dmg: 2 },
+      beetle: { hp: 8, atk: 4, dmg: 2 },
+    },
+    tikhon: { hp: 48, ac: 18, atk: 8, dmg: [1, 8, 6], guard: 3, up: 0.5 }, // guard — на сколько клеток отходит от поста; up — с какой долей встаёт от чая
+    drake: { hp: 1, ac: 10, every: 4, range: 3, fire: [4, 6, 0] },
+    reward: { xp: [11, 12], gold: [20, 32], mark: 0.25 }, // за отбитую волну: основа по номеру; доля основы за каждую из трёх отметок
+    heat: { seats: 2, turns: 3, walk: 10 }, // жаровня манит налётчиков: сколько мест; сколько ходов греется, прежде чем опрокинуть; дольше не идёт
+    call: { far: 6, to: 3, back: 3 },  // позвать дракошку: только если герой дальше far от котелка; сколько летит к нему и назад
+    brew: 8,
+    mint: { step: 4, ac: 2 },         // раз в сколько ходов шаг бесплатный; прибавка к защите Тихона
+  };
+
   return {
-    HERO, ENEMIES, MICROBE_BIT, AI, NOISE, RATS, LARVA, SLIME, BRUTE, GHOST, HOOKMAN, RAIDER, KEEN, RALLY, MIMIC, SHIELD, SHAMAN, MOTHER, SUMMON, GARRICK,
+    HERO, HERO_CAMP, heroOf, CAMP_HERO, ENEMIES, MICROBE_BIT, AI, NOISE, RATS, LARVA, SLIME, BRUTE, GHOST, HOOKMAN, RAIDER, KEEN, RALLY, MIMIC, SHIELD, SHAMAN, MOTHER, SUMMON, GARRICK,
     BOSS, MICROBE, DRAGON, FIRE, SPIKES, FALL, PUSH, LOOT, LUCK, SCORE, ITEMS, FEATS, DODGE, TRAITS, SPECIALS,
-    WAVE2, MIMIC_GIFT, READING, ELITES, BOSSES, SPINNER, ALCHEMIST,
+    WAVE2, MIMIC_GIFT, READING, ELITES, BOSSES, SPINNER, ALCHEMIST, CAMP,
   };
 });

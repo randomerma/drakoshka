@@ -1,4 +1,8 @@
 /* Генератор этажа рогалика: чистая логика, без DOM и без Math.random.
+ * Размер карты. Обычный этаж — BASE_W x BASE_H; карта с другим размером несёт его в map.w и map.h. Клетка — одно число (y * W + x),
+ * поэтому ширина у всех модулей общая и нынешняя: её ставит useMap(map). Combat зовёт его сам, создавая мир; кто считает клетки
+ * вне Combat (бот, экран, проверки) — зовёт перед счётом. W и H здесь — живые: читать их как MapGen.W, а в переменную
+ * модуля класть через onSize(fn): fn(w, h) вызывается сразу и при каждой смене размера.
  * Браузер: глобал MapGen. Node: require('./mapgen.js'). */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./content.js'), require('./rooms.js'));
@@ -6,8 +10,10 @@
 })(typeof self !== 'undefined' ? self : this, function (Content, Rooms) {
   'use strict';
 
-  const W = 24;
-  const H = 32;
+  const BASE_W = 24;
+  const BASE_H = 32;
+  let W = BASE_W;
+  let H = BASE_H;
   const WALL = 0;
   const FLOOR = 1;
   const CHASM = 2; // не пройти; обзор, стрельбу и запах не держит
@@ -32,6 +38,21 @@
 
   const idx = (x, y) => y * W + x;
   const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
+
+  // ---------- размер карты ----------
+
+  const watchers = [];
+  function useSize(w, h) {
+    if (w === W && h === H) return;
+    W = w;
+    H = h;
+    STEPS[0] = -W;
+    STEPS[2] = W;
+    for (const fn of watchers) fn(W, H);
+  }
+  /* Считать клетки по размеру этой карты; у карт без размера он обычный. */
+  const useMap = (map) => useSize(map.w || BASE_W, map.h || BASE_H);
+  const onSize = (fn) => { watchers.push(fn); fn(W, H); };
 
   // ---------- случайность ----------
 
@@ -258,6 +279,7 @@
   /* Ненормальное место для предмета: обычные сундуки, двери и шкафы так не стоят никогда,
    * мимик под их видом — всегда. В комнате-плане он одиночка посреди пола, рядом кости. type — 'chest' | 'door' | 'bookshelf'. */
   function isSuspicious(map, type, x, y) {
+    useMap(map);
     const tile = (i, j) => (inside(i, j) ? map.tiles[idx(i, j)] : WALL);
     const inRoom = map.rooms.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
     if (type !== 'door' && map.rooms.some((r) => r.plan && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)) { // посреди пола, рядом кости
@@ -1607,6 +1629,7 @@
 
   /* options — для проверок: boss — кто ждёт на 5 этаже вместо выбранного по seed; plans — id планов вместо очереди забега. */
   function generate(seed, floor, options = {}) {
+    useSize(BASE_W, BASE_H);
     const s = String(seed);
     const f = Number(floor);
     if (!Number.isInteger(f) || f < 1 || f > MAX_FLOOR) throw new RangeError('Этаж должен быть от 1 до 5');
@@ -1629,7 +1652,8 @@
   }
 
   return {
-    W, H, WALL, FLOOR, CHASM, MAX_FLOOR, MIN_ENEMY_DISTANCE, MIN_GOAL_DISTANCE,
+    get W() { return W; }, get H() { return H; }, BASE_W, BASE_H, useMap, onSize,
+    WALL, FLOOR, CHASM, MAX_FLOOR, MIN_ENEMY_DISTANCE, MIN_GOAL_DISTANCE,
     generate, runPlan, bossOf, distances, smellDistances, isSuspicious, findPath, computeFov, createRng, hashString, idx, inside,
   };
 });
