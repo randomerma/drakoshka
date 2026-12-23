@@ -209,6 +209,12 @@
     },
   };
 
+  /* Сценки: имена для дневника, говорящие, кнопки. Реплики — в scenes.js, они часть кадров. */
+  const SCENES = {
+    names: { intro: 'Вход в подземелье', medicine: 'Лекарство', flight: 'Полёт' }, who: { hero: 'Герой', dragon: 'Дракошка' },
+    skip: 'Пропустить', tab: 'Сценки', watch: 'Смотреть', blank: 'Ещё не видели', fight: 'Победите Микроба, дракошка поможет огнём',
+  };
+
   const STORY = {
     medicine: ['Лекарство у вас', 'Кому-то внизу оно очень нужно.'],
     secret_boss: ['Дракошка выздоровел!', 'Но болезнь вырвалась наружу. Победите Микроба, дракошка поможет огнём.'],
@@ -277,5 +283,5 @@
     exit: ['exit', 'Выход', 'Встаньте на него, чтобы закончить забег'],
   };
 
-  root.Texts = { INTRO, KINDS, CRYING, FOUND, REASONS, MESSAGES, USE_REASONS, FEAT_USED, SWEEP, STANCE, CLUES, DIARY, FUMBLES, CURSE, TOGGLES, USES, MOVES, SPAWNS, NPC, ABOUT, MIMICS, MODES, DEATHS, ENDINGS, STORY, SOUNDS, CONTROLS, FAR, SHOVE, LEGEND, dice };
+  root.Texts = { INTRO, KINDS, CRYING, FOUND, REASONS, MESSAGES, USE_REASONS, FEAT_USED, SWEEP, STANCE, CLUES, DIARY, FUMBLES, CURSE, TOGGLES, USES, MOVES, SPAWNS, NPC, ABOUT, MIMICS, MODES, DEATHS, ENDINGS, SCENES, STORY, SOUNDS, CONTROLS, FAR, SHOVE, LEGEND, dice };
 })(window);

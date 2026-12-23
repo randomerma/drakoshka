@@ -7,7 +7,7 @@
   'use strict';
 
   const { MapGen, Content, Rules, Items, AI, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
-  const { Feats, Reading, Diary, Sound } = root;
+  const { Feats, Reading, Diary, Sound, Scenes } = root;
   const { W, H, WALL, FLOOR, CHASM, idx, inside } = MapGen;
   const { OBJECTS, ENEMIES, MARKERS, TRAITS = {}, INNATE = {} } = Content;
   const TONGUED = !!(AI.STRIKES && AI.STRIKES.tongue); // умеет ли уже мимик бить языком
@@ -1543,6 +1543,7 @@
     },
     async story(ev) {
       if (ev.id !== 'secret_boss') return;
+      told = await new Promise((done) => firstTime('medicine', done)); // бой уже сохранён: перезагрузка его не отменит
       show.map.dragon.type = 'dragon';
       show.story = run.story;
       say(show.map.dragon, 'здоров!', '#ff9cc8', 0.5);
@@ -1736,7 +1737,10 @@
   }
 
   function save() {
-    if (run.over) return Platform.clearSave();
+    if (run.over) {
+      if (run.over.ending === 'cured') Platform.writeWin(outcomeOf(run)); // впереди сценка, а сохранения уже нет
+      return Platform.clearSave();
+    }
     const known = show && show.floor === run.floor ? explored.slice() : new Uint8Array(W * H);
     Combat.visible(run).forEach((v, c) => { if (v) known[c] = 1; });
     const seen = new Map(show && show.floor === run.floor ? noted : []);
@@ -1748,6 +1752,7 @@
   function afterwards(events) {
     const has = (kind) => events.find((e) => e.kind === kind);
     if (run.over) return setTimeout(showEnding, speed === 'off' ? 150 : 700, game);
+    if (told) { told = false; hint(Texts.SCENES.fight, 4500); log(Texts.SCENES.fight); if (run.choices.length) showChoice(); return; }
     if (has('read')) return noteCard(events);
     if (run.choices.length) return showChoice();
     const story = has('story');
@@ -1793,6 +1798,21 @@
     const { NPC } = Texts;
     tell('npc', ['Встречный', run.story.medicine ? NPC.have : run.floor > 3 ? NPC.late : NPC.hint]);
   }
+  // ---------- сценки ----------
+
+  let told = false; // только что показана сценка про лекарство: карточка уже не нужна
+  function watch(id, kind, onEnd) {
+    Scenes.play({ id, kind, still: speed === 'off' || calm.matches, onEnd });
+  }
+  /* Сама сценка идёт один раз на устройстве. Отметка ставится в начале: перезагрузка посреди её пропустит, но в дневнике она есть.
+   * then(true) — после показа, then(false) — сразу. */
+  function firstTime(id, then) {
+    const seen = Platform.readScenes();
+    if (seen[id]) return then(false);
+    Platform.writeScenes({ ...seen, [id]: run.hero.kind });
+    watch(id, run.hero.kind, () => then(true));
+  }
+
   const tell = (sprite, [title, text]) => card({ sprite, title, text });
 
   // ---------- ходьба ----------
@@ -2878,6 +2898,8 @@
   const bigButton = (label, onclick, primary) => el('button', { type: 'button', textContent: label, className: primary ? 'primary' : '', onclick });
 
   function showTitle() {
+    const won = Platform.readWin(); // закрыли игру между победой и её экраном
+    if (won) return showOutcome(won);
     const saved = Platform.readSave();
     const list = [];
     if (saved) {
@@ -2907,23 +2929,32 @@
 
   function showEnding(id) {
     if (id !== game || !run.over) return;
-    const { result, ending, cause, floor } = run.over;
-    const note = el('p', { className: 'muted', textContent: 'Этаж ' + floor + ', уровень ' + run.hero.level + ', ходов: ' + run.over.turn });
+    const end = outcomeOf(run);
+    if (end.ending !== 'cured') return showOutcome(end);
+    firstTime('flight', () => { if (id === game) showOutcome(end); });
+  }
+  /* Всё, что нужно экрану конца: без самого забега, чтобы пережить перезагрузку. */
+  function outcomeOf({ over, hero, map }) {
+    const { result, ending, cause, floor, turn } = over;
+    return { result, ending, cause, floor, turn, level: hero.level, kind: hero.kind, crying: !!map.secret && !map.secret.open, score: Combat.score(run) };
+  }
+  function showOutcome({ result, ending, cause, floor, turn, level, kind, crying, score: points }) {
+    Platform.writeWin(null);
+    const note = el('p', { className: 'muted', textContent: 'Этаж ' + floor + ', уровень ' + level + ', ходов: ' + turn });
     const again = el('div', { className: 'buttons' }, bigButton('Новый забег', showKinds, true), journalButton());
-    const score = scoreTable();
+    const score = scoreTable(points);
     closeCard();
     Platform.buzz(result === 'win' ? 'good' : 'bad');
     sound(result === 'win' ? 'win' : 'lose');
     if (result === 'win') {
       const { title, sprite, text } = Texts.ENDINGS[ending];
-      return overlay('win', [el('div', { className: 'scene' }, picture(sprite, 'main')), el('h1', { textContent: title }), el('p', { textContent: text + (ending === 'left' && run.map.secret && !run.map.secret.open ? ' ' + Texts.CRYING + '.' : '') }), note, ...score, again]);
+      return overlay('win', [el('div', { className: 'scene' }, picture(sprite, 'main')), el('h1', { textContent: title }), el('p', { textContent: text + (ending === 'left' && crying ? ' ' + Texts.CRYING + '.' : '') }), note, ...score, again]);
     }
-    overlay('lose', [el('div', { className: 'scene' }, picture(run.hero.kind === 'bow' ? 'hero_bow' : 'hero', 'main')), el('h1', { textContent: 'Вы погибли' }),
+    overlay('lose', [el('div', { className: 'scene' }, picture(kind === 'bow' ? 'hero_bow' : 'hero', 'main')), el('h1', { textContent: 'Вы погибли' }),
       el('p', { textContent: (Texts.DEATHS[cause] || 'Подземелье оказалось сильнее') + '. Это случилось на этаже ' + floor + '.' }), note, ...score, again]);
   }
   /* Счёт забега и рекорд устройства. */
-  function scoreTable() {
-    const { gold, floors, foes, ending, total } = Combat.score(run);
+  function scoreTable({ gold, floors, foes, ending, total }) {
     const S = Rules.SCORE;
     const best = Platform.readBest();
     if (total > best) Platform.writeBest(total);
@@ -3000,7 +3031,9 @@
   const journalButton = () => { const b = diaryButton(); b.dataset.diary = '1'; return b; };
 
   function openDiary(id = 'story') {
-    const all = Diary.sections(diary);
+    const seen = Platform.readScenes();
+    const films = Scenes.ORDER.map((film) => ({ id: film, known: !!seen[film] }));
+    const all = [...Diary.sections(diary), { id: 'scenes', title: Texts.SCENES.tab, note: films.filter((f) => f.known).length + ' из ' + films.length, isNew: false, rows: films }];
     const close = el('button', { type: 'button', textContent: 'Закрыть', onclick: closeSheet });
     const tabs = el('div', { className: 'tabs' }, ...all.map((s) => {
       const b = el('button', { type: 'button', onclick: () => openDiary(s.id) }, s.title, ...(s.isNew && s.id !== id ? [dot()] : []), el('small', { textContent: s.note.replace(' из ', '/') }));
@@ -3021,9 +3054,12 @@
       else if (r.state === 'met') box.append(p(Texts.DIARY.locked, 'muted'));
       return el('li', { className: r.state }, picture(r.sprite), box);
     };
+    const filmRow = (f) => (f.known
+      ? el('li', { className: 'film' }, el('b', { textContent: Texts.SCENES.names[f.id] }), bigButton(Texts.SCENES.watch, () => watch(f.id, run ? run.hero.kind : seen[f.id])))
+      : el('li', { className: 'film blank' }, Texts.SCENES.blank));
     const now = all.find((s) => s.id === id);
     const isNotes = id === 'story' || id === 'notes';
-    const list = now.rows.length ? el('ul', { className: 'diary' }, ...now.rows.map(isNotes ? noteRow : foeRow)) : p(Texts.DIARY.empty, 'muted');
+    const list = now.rows.length ? el('ul', { className: 'diary' }, ...now.rows.map(id === 'scenes' ? filmRow : isNotes ? noteRow : foeRow)) : p(Texts.DIARY.empty, 'muted');
     openPage('Дневник', el('div', {}, el('header', {}, el('h2', { textContent: 'Дневник' }), close), tabs, list), close);
     diary = Diary.seen(diary, id);
     Platform.writeDiary(diary);
@@ -3110,6 +3146,9 @@
   function begin(seed, kind = 'sword') {
     enter(Combat.createRun(seed || String(Math.floor(100000 + Math.random() * 900000)), { kind, known: Diary.known(diary) }), new Uint8Array(W * H), []);
     save();
+    firstTime('intro', () => started(kind));
+  }
+  function started(kind) {
     log('Вы спускаетесь в подземелье');
     if (kind === 'bow' && Combat.aim) log('Дальше 3 клеток выстрел с помехой: подходите ближе');
     log(kind === 'bow' ? 'Тап по врагу: выстрелить' : 'Тап: идти. Тап по врагу рядом: ударить');
@@ -3154,6 +3193,9 @@
   Platform.initTelegram();
   showTitle();
   root.requestAnimationFrame(frame);
+  /* Рисунки сценок — после первого экрана и того, что нужно самой игре. */
+  const ahead = () => setTimeout(() => Scenes.preload(), 300);
+  if (document.readyState === 'complete') ahead(); else root.addEventListener('load', ahead, { once: true });
 
   /* Для проверок из консоли и автотестов. */
   root.game = {

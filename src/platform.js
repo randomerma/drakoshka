@@ -8,6 +8,8 @@
   const SOUND_KEYS = { sounds: 'dungeon.sounds', music: 'dungeon.music' };
   const BEST_KEY = 'dungeon.best';
   const DIARY_KEY = 'dungeon.diary';
+  const SCENES_KEY = 'dungeon.scenes';
+  const WIN_KEY = 'dungeon.win';
   const SAVE_VERSION = 2;
   const SCRIPT = 'https://telegram.org/js/telegram-web-app.js';
   const COLOR = { header: '#17131a', back: '#08070a' };
@@ -77,6 +79,23 @@
   const readDiary = () => root.Diary.parse(quiet(() => root.localStorage.getItem(DIARY_KEY), null));
   const writeDiary = (diary) => quiet(() => { root.localStorage.setItem(DIARY_KEY, root.Diary.serialize(diary)); return true; }, false);
 
+  /* Увиденные сценки: { имя: 'sword' | 'bow' } — кем их смотрели. Живут отдельно от забега. */
+  const readScenes = () => {
+    const seen = quiet(() => JSON.parse(root.localStorage.getItem(SCENES_KEY)), null);
+    return Object.fromEntries(Object.entries(seen && typeof seen === 'object' ? seen : {}).filter(([, kind]) => ['sword', 'bow'].includes(kind)));
+  };
+  const writeScenes = (seen) => quiet(() => root.localStorage.setItem(SCENES_KEY, JSON.stringify(seen)));
+
+  /* Победа, чей экран ещё не показан: забег уже стёрт, а перед экраном идёт сценка. null — убрать. */
+  const writeWin = (win) => quiet(() => (win ? root.localStorage.setItem(WIN_KEY, JSON.stringify(win)) : root.localStorage.removeItem(WIN_KEY)));
+  function readWin() {
+    const win = quiet(() => JSON.parse(root.localStorage.getItem(WIN_KEY)), null);
+    const ok = quiet(() => win.result === 'win' && !!root.Texts.ENDINGS[win.ending] && ['sword', 'bow'].includes(win.kind) &&
+      [win.floor, win.level, win.turn, ...['gold', 'floors', 'foes', 'total'].map((k) => win.score[k])].every(Number.isFinite), false);
+    if (win && !ok) writeWin(null);
+    return ok ? win : null;
+  }
+
   // ---------- вибрация ----------
 
   const BUZZ = {
@@ -123,8 +142,8 @@
     };
     insets();
     for (const event of ['safeAreaChanged', 'contentSafeAreaChanged', 'fullscreenChanged']) call('onEvent', event, insets);
-    for (const [event, on] of [['activated', false], ['deactivated', true]]) call('onEvent', event, () => root.Sound && root.Sound.sleep('inactive', on));
+    for (const [event, on] of [['activated', false], ['deactivated', true]]) call('onEvent', event, () => { if (root.Sound) root.Sound.sleep('inactive', on); if (root.Scenes) root.Scenes.pause(on); });
   }
 
-  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
+  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, readScenes, writeScenes, readWin, writeWin, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
 })(window);

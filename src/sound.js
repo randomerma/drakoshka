@@ -4,6 +4,7 @@
  *
  * play(name, volume = 1)  сыграть звук или набор; true — зазвучало
  * wake()                  вызвать внутри касания: создаёт или оживляет контекст, начинает загрузку
+ * loop(name, volume = 1, alone = false)  вести петлю сценки (дождь); null — плавно убрать; alone — фон подземелья на это время молчит
  * set(kind, on), is(kind) kind: 'sounds' | 'music'; хранит настройки Platform
  * sleep(why, on)          пауза по причине why ('hidden', 'inactive'): звучит, когда причин не осталось
  * create(env)             отдельный экземпляр для проверок: env — вместо window */
@@ -20,11 +21,13 @@
     mimic: 0.55, hook: 0.5, trap: 0.5, push: 0.45, collide: 0.55, break_wood: 0.45, break_stone: 0.55, break_glass: 0.42, fire: 0.42, burst: 0.55, thunder: 0.55,
     door: 0.35, door_break: 0.55, chest: 0.45, gold: 0.36, item: 0.4, potion: 0.45, page: 0.4, stairs: 0.4, secret: 0.5, magic: 0.36,
     level: 0.45, feat: 0.42, win: 0.55, lose: 0.5,
+    rain: 0.3, sneeze_1: 0.5, sneeze_2: 0.42,
   };
   const SETS = { step: ['step_1', 'step_2', 'step_3'], hit: ['hit_1', 'hit_2'] };
   const STEADY = new Set(['level', 'feat', 'win', 'lose', 'boss_appear']);           // мелодии высоту не меняют
   const KEY = new Set(['hurt', 'crit', 'boss_appear', 'level', 'feat', 'win', 'lose']); // важные звучат и в толчее
   const LOOP = { from: 0.25, to: 60.25 }; // концы файла повторяют друг друга, стык внутри них: кодек добавляет тишину по краям
+  const LOOPS = { ambience: LOOP, rain: { from: 0.25, to: 16.25 } };
 
   /* Удар объявленного приёма. Чего здесь нет — огонь. '' — звук даст следующее событие. */
   const STRIKE = {
@@ -56,6 +59,8 @@
     let ctx = null;
     let bus = null;
     let music = null;           // { source, gain }
+    let extra = null;           // звучащая петля сценки: { source, gain, name }
+    let asked = null;           // какую петлю просят: { name, volume, alone }
     const buffers = {};         // имя → { buffer, from } — from: где кончается тишина в начале
     const tries = {};
     const asleep = new Set();
@@ -87,7 +92,7 @@
       if (!able || !(on.sounds || on.music)) return;
       asleep.delete('inactive'); // раз касаются, окно открыто
       quiet(() => {
-        if (ctx && ctx.state === 'closed') { ctx = null; music = null; voices = []; }
+        if (ctx && ctx.state === 'closed') { ctx = null; music = null; extra = null; voices = []; }
         if (!ctx) open();
         if (ctx.state !== 'running') {
           const blank = ctx.createBufferSource(); // iPhone включает звук только так
@@ -126,7 +131,8 @@
           const p = ctx.decodeAudioData(data, resolve, reject);
           if (p && p.catch) p.catch(reject);
         });
-        buffers[name] = { buffer, from: name === 'ambience' ? 0 : lead(buffer) };
+        buffers[name] = { buffer, from: LOOPS[name] ? 0 : lead(buffer) };
+        if (asked && asked.name === name) tune();
       } catch { /* без этого звука */ }
     }
     function lead(buffer) {
@@ -179,23 +185,41 @@
       }, false);
     }
 
-    /* Фон: начать, если пора, или плавно убрать. */
+    const swell = (v, from, to, time) => {
+      v.gain.gain.cancelScheduledValues(ctx.currentTime);
+      v.gain.gain.setValueAtTime(from, ctx.currentTime);
+      v.gain.gain.linearRampToValueAtTime(to, ctx.currentTime + time);
+    };
+    function fadeOut(v, time) {
+      swell(v, v.gain.gain.value, 0, time);
+      v.source.stop(ctx.currentTime + time + 0.05);
+    }
+
+    /* Фон и петля сценки: начать, если пора, или плавно убрать. */
     function tune() {
       quiet(() => {
         if (!ctx) return;
-        if (on.music && !music && buffers.ambience && ctx.state === 'running' && !asleep.size) {
+        const name = on.sounds && asked ? asked.name : null;
+        if (extra && extra.name !== name) { fadeOut(extra, 0.5); extra = null; }
+        if (name && !extra && buffers[name] && ctx.state === 'running' && !asleep.size) {
+          extra = voice(name, asked.volume, LOOPS[name]);
+          swell(extra, 0.0001, VOLUME[name] * asked.volume, 0.6);
+        }
+        const still = !!(asked && asked.alone);
+        if (still && music) { fadeOut(music, 0.5); music = null; }
+        if (on.music && !still && !music && buffers.ambience && ctx.state === 'running' && !asleep.size) {
           music = voice('ambience', 1, LOOP);
-          music.gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-          music.gain.gain.linearRampToValueAtTime(VOLUME.ambience, ctx.currentTime + 2);
+          swell(music, 0.0001, VOLUME.ambience, 2);
         } else if (!on.music && music) {
-          const { source, gain } = music;
+          fadeOut(music, 0.25);
           music = null;
-          gain.gain.cancelScheduledValues(ctx.currentTime);
-          gain.gain.setValueAtTime(gain.gain.value, ctx.currentTime);
-          gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.25);
-          source.stop(ctx.currentTime + 0.3);
         }
       });
+    }
+
+    function loop(name, volume = 1, alone = false) {
+      asked = name || alone ? { name, volume, alone } : null;
+      tune();
     }
 
     function set(kind, value) {
@@ -228,11 +252,11 @@
     }
 
     return {
-      play, wake, set, sleep, is: (kind) => on[kind],
+      play, loop, wake, set, sleep, is: (kind) => on[kind],
       /* Для проверок. */
-      get state() { return { able, version, context: ctx ? ctx.state : 'none', ready: Object.keys(buffers), voices: voices.length, music: !!music, asleep: [...asleep] }; },
+      get state() { return { able, version, context: ctx ? ctx.state : 'none', ready: Object.keys(buffers), voices: voices.length, music: !!music, loop: extra ? extra.name : null, asleep: [...asleep] }; },
     };
   }
 
-  return Object.assign(page ? create(page) : {}, { VOLUME, SETS, STRIKE, BREAK, VOICE, LOOP, create });
+  return Object.assign(page ? create(page) : {}, { VOLUME, SETS, STRIKE, BREAK, VOICE, LOOP, LOOPS, create });
 });
