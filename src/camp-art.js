@@ -14,7 +14,8 @@
   const N = 32;
   const NAMES = ['grass_1', 'grass_2', 'grass_3', 'path_1', 'forest_top', 'forest_front', 'reeds', 'puddle', 'tent', 'pot', 'pot_brewing', 'pot_cracked', 'pot_tipped',
     'mint_bush', 'mint_bush_picked', 'item_mint', 'honey_bush', 'honey_bush_picked', 'item_honey', 'glow_bush', 'glow_bush_picked', 'item_glow',
-    'rock_1', 'rock_2', 'rock_3', 'moss_1', 'moss_2', 'moss_3', 'crag_top', 'crag_front', 'mire_top', 'mire_front', 'flowers', 'stones', 'glowcaps', 'cart', 'cart_empty', 'sign_light', 'sign_smoke', 'guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];
+    'rock_1', 'rock_2', 'rock_3', 'moss_1', 'moss_2', 'moss_3', 'crag_top', 'crag_front', 'mire_top', 'mire_front', 'flowers', 'stones', 'glowcaps', 'cart', 'cart_empty', 'sign_light', 'sign_smoke', 'guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down',
+    'toad', 'toad_awake', 'toad_mute', 'mound', 'bubble', 'bubble_big', 'vane_n', 'vane_e', 'vane_s', 'vane_w', 'plate_h', 'plate_v', 'sack', 'cap', 'cap_flat', 'sporeling'];
   const GUARDS = ['guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];
   const noise = (x, y, k) => (root.MapGen.hashString(x + ',' + y + ',' + k) % 1000) / 1000;
 
@@ -122,7 +123,64 @@
     p.r(4 + dx, 9, 10, 16, '#2a5cc0'); p.r(5 + dx, 10, 8, 13, '#4c86e6'); p.r(8 + dx, 10, 2, 14, '#f0cd6a'); p.r(5 + dx, 15, 8, 2, '#f0cd6a');
   };
 
+  /* Эффекты зон: src/zone-fx.js, показ — src/zone-view.js. */
+  const TOAD = { toad: ['#2c5a1e', '#5c9c34', '#a4d85a'], toad_awake: ['#7a2440', '#c2486c', '#ff9ab8'], toad_mute: ['#33403a', '#56685e', '#7f9488'] };
+  const toad = (look) => [(p) => {
+    p.blob(16, 21, 13, 9, TOAD[look]);
+    p.r(3, 26, 7, 4, TOAD[look][1]); p.r(22, 26, 7, 4, TOAD[look][1]);
+    for (const x of [6, 20]) {
+      p.blob(x + 3, 10, 4, 4, TOAD[look]);
+      if (look === 'toad_mute') p.r(x + 1, 10, 5, 1, '#1b231f');
+      else { p.r(x + 1, 8, 5, 5, '#fff3b0'); p.r(x + 2, 9, 2, 3, '#1b120a'); }
+    }
+    if (look === 'toad') { p.blob(16, 25, 7, 5, ['#c9b45c', '#f0dc84', '#fff6c4']); p.r(9, 17, 14, 1, '#1d3a14'); } // раздутое горло: поёт
+    else if (look === 'toad_awake') { p.r(6, 17, 20, 6, '#3a0c1c'); p.r(12, 19, 8, 9, '#ff6f9c'); p.r(13, 19, 2, 8, '#ffc0d4'); } // раскрытая пасть с языком
+    else { p.r(8, 19, 16, 1, '#1b231f'); p.r(9, 20, 14, 2, '#8f7a52'); }
+  }];
+  const bubble = (r) => [(p) => {
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const d = Math.hypot(x - 15.5, y - 15.5);
+      if (d <= r && d > r - 2) p.set(x, y, x + y < 24 ? '#f2ffff' : '#7fd8e8');
+      else if (d <= r - 2 && d > r - 3.4 && (x + y) % 2) p.set(x, y, 'rgba(150,230,240,.55)');
+      else if (d <= r - 2) p.set(x, y, 'rgba(140,225,240,.2)');
+    }
+    const k = Math.round(r * 0.5);
+    p.r(15 - k, 14 - k, 4, 2, '#ffffff'); p.r(14 - k, 16 - k, 2, 3, '#ffffff'); p.r(16 + k, 17 + k, 2, 2, '#d8ffff');
+  }, { outline: false }];
+  /* Железный петух на шесте: крупная стрела показывает, куда дует. */
+  const vane = (d) => [(p) => {
+    p.r(15, 14, 3, 17, '#6f7a88'); p.r(15, 14, 1, 17, '#b9c6d4'); p.r(10, 29, 13, 2, '#4a5260');
+    const put = (x, y, c) => { const [u, v] = d === 'e' ? [x, y] : d === 'w' ? [-x, y] : d === 's' ? [y, x] : [y, -x]; p.r(16 + u * 2, 11 + v * 2, 2, 2, c); };
+    for (let x = -6; x <= 3; x++) put(x, 0, '#ffd75c');
+    for (let y = -3; y <= 3; y++) for (let x = 0; x <= 3 - Math.abs(y); x++) put(3 + x, y, y < 0 ? '#ffe89a' : '#e0982c');
+    for (const y of [-2, -1, 1, 2]) { put(-6, y, '#d2452f'); put(-5, y, '#d2452f'); }
+  }];
+  /* Плита три на три клетки: рисунок растягивается на все девять. */
+  const plate = (flat) => [(p) => {
+    const at = (x, y, w, h, c) => (flat ? p.r(x, y, w, h, c) : p.r(y, x, h, w, c));
+    at(0, 0, 32, 32, '#a3947d'); at(0, 0, 32, 1, '#d2c3a8'); at(0, 31, 32, 1, '#4a4034'); at(0, 0, 1, 32, '#d2c3a8'); at(31, 0, 1, 32, '#4a4034');
+    for (const x of [0, 21]) { at(x, 1, 11, 30, '#b5a68d'); at(x === 0 ? 10 : 21, 1, 1, 30, '#7d6f5b'); } // два края, между ними ось
+    at(14, 0, 4, 32, '#3b332a'); at(15, 0, 1, 32, '#8a7a64');
+    for (const [x, s] of [[3, 1], [27, -1]]) for (const y of [7, 16, 25]) { at(x, y - 2, 1, 4, '#7d6f5b'); at(x + s, y - 1, 1, 2, '#7d6f5b'); } // насечки
+    for (const [x, y] of [[5, 12], [24, 4], [26, 20], [7, 28]]) at(x, y, 2, 1, '#8c7d67');
+  }, { outline: false }];
+
   const ART = {
+    toad: toad('toad'), toad_awake: toad('toad_awake'), toad_mute: toad('toad_mute'),
+    mound: [(p) => { p.blob(16, 24, 12, 5, ['#1a3a34', '#2f5f50', '#55917a']); p.blob(16, 21, 5, 2, ['#0d2024', '#1c4048', '#6fc4d0']); for (const x of [5, 9, 24, 27]) p.line(x, 24, x + 1, 17, '#6d9a52'); }],
+    bubble: bubble(13), bubble_big: bubble(15.5),
+    vane_n: vane('n'), vane_e: vane('e'), vane_s: vane('s'), vane_w: vane('w'), plate_h: plate(true), plate_v: plate(false),
+    sack: [(p) => { p.line(16, 0, 16, 10, '#c9a86a'); p.blob(16, 19, 9, 10, ['#6b4a26', '#a8763c', '#d8a860']); p.r(12, 9, 9, 3, '#e8d2a0'); p.r(11, 20, 10, 1, '#6b4a26'); }],
+    /* Раскрытая шляпка — тугая и яркая, сжатая — тёмный блин. */
+    cap: [(p) => { p.r(12, 22, 8, 7, '#e8d8c0'); p.blob(16, 16, 15, 9, ['#a02c1c', '#f0603a', '#ffb070']); for (const [x, y, r] of [[9, 15, 2], [17, 11, 3], [24, 16, 2]]) p.blob(x, y, r, r * 0.8, ['#ffe8c8', '#fff6e4', '#ffffff']); p.r(4, 21, 24, 2, '#ffd8a0'); }],
+    cap_flat: [(p) => { p.blob(16, 24, 13, 4, ['#3a1c22', '#63303a', '#8a4a50']); p.r(10, 23, 3, 1, '#a88078'); p.r(19, 24, 3, 1, '#a88078'); }],
+    /* Споровик: лиловый гриб-дождевик на ножках. */
+    sporeling: [(p) => {
+      p.r(9, 25, 4, 5, '#cdbfe0'); p.r(19, 25, 4, 5, '#cdbfe0');
+      p.blob(16, 16, 13, 12, ['#5a2f80', '#9455c4', '#d49cf4']);
+      for (const [x, y] of [[8, 9], [15, 6], [22, 9], [5, 16], [25, 17], [11, 23], [20, 24]]) { p.r(x, y, 3, 3, '#e8ff7a'); p.r(x, y, 1, 1, '#ffffff'); }
+      p.r(9, 14, 5, 5, '#1b1024'); p.r(18, 14, 5, 5, '#1b1024'); p.r(11, 15, 2, 2, '#ffffff'); p.r(20, 15, 2, 2, '#ffffff'); p.r(13, 21, 6, 1, '#1b1024');
+    }],
     grass_1: grass(1), grass_2: grass(2), grass_3: grass(3),
     path_1: [(p) => {
       p.r(0, 0, N, N, '#5d4d3a');

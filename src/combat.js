@@ -211,9 +211,9 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./story.js'),
-      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'));
-  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp);
-})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp) {
+      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'), require('./zone-fx.js'));
+  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp, root.ZoneFx);
+})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp, ZoneFx) {
   'use strict';
 
   const { WALL, FLOOR } = M;
@@ -227,7 +227,7 @@
   const NAMES = {
     hero: 'Герой', dragon: 'Дракошка', area: 'Все на клетках', fire: 'Огонь', spikes: 'Шипы',
     fall: 'Падение', infection: 'Зараза', barrel: 'Бочка', collide: 'Столкновение', acid: 'Едкая слизь', snare: 'Капкан', acid_pool: 'Едкая лужа',
-    ...Camp.NAMES,
+    ...Camp.NAMES, ...ZoneFx.NAMES,
   };
   const xy = (p) => ({ x: p.x, y: p.y });
 
@@ -283,6 +283,7 @@
       this.anyGoo = !!this.s.goo && this.s.goo.length > 0;
       Elites.index(this);
       Camp.index(this);
+      ZoneFx.index(this);
       this.fov = null;
       this.strikers = new Set();
       this.fought = false;
@@ -498,6 +499,7 @@
       if (e.type === 'shieldbearer') e.facing = AI.dirTo(from, to);
       this.emit({ kind: 'move', who: e.id, from, to: xy(to), how });
       this.openDoor(cell(to), e.id, 'open');
+      ZoneFx.entered(this, e, from, how === 'walk');
       return true;
     }
 
@@ -525,6 +527,7 @@
     hurtHero(amount, cause, who, ranged = false, by = null) {
       const { hero } = this.s;
       const { gear } = this;
+      if (this.s.camp && ZoneFx.shield(this, hero, cause)) return; // удар достался пузырю
       amount = Items.guard(this, amount, cause, who, ranged);
       if (amount <= 0) return;
       const soak = gear.soak + Feats.soak(hero);
@@ -561,6 +564,7 @@
 
     hurtEnemy(e, amount, cause, who) {
       if (e.hp <= 0) return;
+      if (this.s.camp && ZoneFx.shield(this, e, cause)) return;
       if (e.type === 'ghost' && this.tiles[cell(e)] === WALL) {
         this.emit({ kind: 'message', id: 'immune', who: e.id });
         return;
@@ -929,6 +933,7 @@
     }
     firm(e) { return Feats.firm(this, e); }
     armor(e, from) { return armorOf(e, from); } // для camp.js
+    statsOf(e) { return statsOf(e); }
     walled(e) { return this.tiles[cell(e)] === WALL && e.type !== 'mimic'; }
     /* Похоже на то, чем притворяется мимик: замаскированный мимик или настоящий предмет. */
     suspect(c) {
@@ -942,9 +947,9 @@
       const far = p.own && p.style === 'shoot' && !p.quiet && dist(e, hero) > this.gear.clear;
       const minus = [
         p.crowded && 'close', far && 'far', (this.smoky(hero) || this.smoky(e)) && 'smoke', hero.scared > 0 && 'scared', e.spores > 0 && 'spores',
-        hero.staggered && 'staggered',
+        hero.staggered && 'staggered', p.style === 'shoot' && ZoneFx.headwind(this, hero, e) && 'wind',
       ].filter(Boolean);
-      const plus = [p.marked && 'marked', e.open && 'open', Elites.unaware(e)].filter(Boolean);
+      const plus = [p.marked && 'marked', e.open && 'open', e.prone && near(this, e, hero) && 'prone', Elites.unaware(e)].filter(Boolean);
       return { adv: clamp(plus.length - minus.length), ...(minus.length ? { minus } : {}), ...(plus.length ? { plus } : {}), ...(p.feats ? { feats: p.feats } : {}) };
     }
     /* Один удар или выстрел: бросок, урон, свойства оружия. true — попал. */
@@ -1065,6 +1070,8 @@
       }
       if (!standing()) return;
       // Цель выстояла — цепочка кончилась, поэтому толчок «Щитолома» и отскок бывают раз за ход.
+      if (hit && s.camp) ZoneFx.hit(this, e); // стоял на шляпке — подбросило
+      if (!standing()) return;
       if (hit && has(hero, 'shieldbreaker') && !HEAVY.has(e.type)) this.shove(e);
       else if (missed && p.style === 'melee') AI.hop(this, e);
     }
@@ -1121,7 +1128,7 @@
       const d = dist(p, hero);
       const c = cell(p);
       if (hero.kind === 'bow') {
-        if (d > gear.range && !AI.Movers.shown(this, c)) return 'out_of_range';
+        if (d > gear.range + ZoneFx.tailwind(this, hero, p) && !AI.Movers.shown(this, c)) return 'out_of_range';
       } else {
         const mid = { x: (p.x + hero.x) / 2, y: (p.y + hero.y) / 2 };
         if (d === 1) return 'corner';
@@ -1192,6 +1199,7 @@
       this.openDoor(c, e.id, 'open');
       if (this.isTrap(c) && !Elites.spring(this, e)) this.hurtEnemy(e, this.dice('damage', 'spikes', e.id, R.SPIKES), 'spikes', 'spikes');
       AI.Bosses.dunk(this, e);
+      ZoneFx.entered(this, e, from, false);
     }
     stagger(being) {
       if (being.hp <= 0 || this.s.over) return;
@@ -1210,6 +1218,7 @@
       const id = mine ? 'hero' : being.id;
       const shut = AI.corner(this, cell(being), cell(to));
       if (shut >= 0) to = point(shut); // угол не пускает: удар о то, что сбоку
+      else if (this.s.camp && ZoneFx.bump(this, being, to)) return; // влетел в пузырь
       const c = cell(to);
       const other = this.inTheWay(c);
       const o = this.obj[c];
@@ -1345,15 +1354,15 @@
       if (o && o.type === 'web_floor') AI.Bosses.tear(this, o, 'cut');
       else if (o && OBJECTS[o.type].decor) this.removeObject(o);
     }
-    shiftCrate(o, dx, dy) {
+    shiftCrate(o, dx, dy, quiet = false) {
       const from = xy(o);
       const to = { x: o.x + dx, y: o.y + dy };
       const c = cell(to);
       const { exit } = this.s.map;
       const q = this.obj[c];
-      const free = this.dropAt(c) || (this.tiles[c] === FLOOR && (!q || OBJECTS[q.type].decor) && !(exit && dist(exit, to) === 0));
+      const free = this.dropAt(c) || (this.tiles[c] === FLOOR && (!q || (!q.zone && OBJECTS[q.type].decor)) && !(exit && dist(exit, to) === 0));
       if (this.who[c] || !free || AI.corner(this, cell(o), c) >= 0) {
-        this.emit({ kind: 'message', id: 'shove_blocked', what: o.type });
+        if (!quiet) this.emit({ kind: 'message', id: 'shove_blocked', what: o.type });
         return false;
       }
       const fell = this.dropAt(c);
@@ -1554,7 +1563,7 @@
       const st = statsOf(e);
       this.emit({ kind: 'attack', who: e.id, target: 'hero', style: ranged ? 'shoot' : 'melee', from: xy(e), to: xy(hero), ...(what ? { what } : {}) });
       this.plain = !ranged; // простой удар вплотную: его можно парировать
-      const outcome = this.attackRoll(e.id, 'hero', st.atk + (e.buff > 0 ? R.SHAMAN.buffBonus : 0), this.heroAc(ranged), this.edge(e, adv + (ranged && AI.lit(this) ? 1 : 0)));
+      const outcome = this.attackRoll(e.id, 'hero', st.atk + (e.buff > 0 ? R.SHAMAN.buffBonus : 0), this.heroAc(ranged), this.edge(e, adv + (ranged && AI.lit(this) ? 1 : 0) - (ranged && ZoneFx.headwind(this, e, hero) ? 1 : 0)));
       this.plain = false;
       if (outcome === 'miss') {
         if (ranged && this.gear.mirror !== null) {
@@ -1699,6 +1708,7 @@
       this.openDoor(c, 'hero', 'open');
       if (this.isTrap(c) && !Elites.spring(this, hero)) this.hurtHero(this.dice('damage', 'spikes', 'hero', R.SPIKES), 'spikes', 'spikes');
       Camp.pick(this);
+      ZoneFx.heroIn(this);
       const o = this.obj[c];
       if (!this.s.over && o && o.type === 'medicine') {
         this.s.story = Story.takeMedicine(this.s.story);
@@ -2038,6 +2048,8 @@
       this.halted = null;
       this.popSwollen();
       if (s.over) return;
+      ZoneFx.before(this); // порыв, качели, пузыри — раньше союзников и врагов
+      if (s.over) return;
       Camp.before(this);
       const order = s.enemies.slice().sort((a, b) => dist(a, s.hero) - dist(b, s.hero) || (a.type === 'larva') - (b.type === 'larva') || a.id - b.id); // личинки последними: ударят только трое
       if (this.fought) this.fightNoise();
@@ -2067,6 +2079,8 @@
       for (const body of s.corpses.filter((k) => k.eaten >= R.RATS.eatTurns)) this.dropCorpse(body, 'eaten');
       Items.afterTurn(this);
       this.prowl();
+      ZoneFx.after(this);
+      if (s.over) return;
       Camp.after(this);
       s.turn++;
     }
@@ -2350,6 +2364,8 @@
     setFloor(s, prepareMap(map, s), rng);
     if (!camp) return s;
     Camp.init(s, rng); // кладёт state.camp
+    const calm = { ...M.createRng(s.seed + '|brood'), chance: () => false }; // свои жребии: остальной забег не сдвигается
+    for (const p of ZoneFx.init(s)) s.enemies.push(makeEnemy(s, { type: 'sporeling', ...p, asleep: false }, calm));
     s.choices = owedFeats(s);
     return s;
   }
@@ -2370,7 +2386,7 @@
       swollen: (s.swollen || []).slice(), // тельца на месте не правят, только заменяют
       smoke: (s.smoke || []).map((q) => ({ ...q })), // в старых сохранениях дыма нет
       lurkers: (s.lurkers || []).map((e) => ({ ...e })),
-      ...(s.camp ? { camp: Camp.clone(s.camp) } : {}),
+      ...(s.camp ? { camp: ZoneFx.clone(Camp.clone(s.camp)) } : {}),
     };
   }
 
@@ -2517,6 +2533,8 @@
     },
 
     attack(w, a) {
+      const zone = w.s.camp && ZoneFx.strike(w, a); // жаба, флюгер, пузырь
+      if (zone) return zone.no ? refuse(w, zone.no, a) : true;
       if (!adjacent(w, a)) {
         const why = Number.isInteger(a.x) && Number.isInteger(a.y) && M.inside(a.x, a.y) && dist(a, w.s.hero) > 0
           ? w.outOfReach(a) : 'not_adjacent';
@@ -2586,6 +2604,7 @@
       const e = w.who[cell(a)];
       if (e && !e.id) return refuse(w, e.camp || (e.type === 'npc' ? 'npc' : 'dragon'), a);
       if (e && e.aloft) return refuse(w, 'aloft', a);
+      if (w.s.camp && ZoneFx.push(w, a)) return true;
       w.fought = true;
       let ok = false; // шаг даёт только удавшийся толчок
       if (!e) {
@@ -2745,8 +2764,9 @@
     },
   };
 
-  /* Приказ Тихону, варка, чай, зов: сами действия — в camp.js. */
-  for (const [type, run] of Object.entries(Camp.ACTIONS)) {
+  /* Приказ Тихону, варка, чай, зов: сами действия — в camp.js, затеи зон — в zone-fx.js. */
+  const OUTDOOR = { ...Camp.ACTIONS, ...ZoneFx.ACTIONS };
+  for (const [type, run] of Object.entries(OUTDOOR)) {
     ACTIONS[type] = (w, a) => {
       const out = run(w, a);
       return out.no ? refuse(w, out.no, a) : out;
@@ -2758,7 +2778,7 @@
 
   function act(state, action) {
     if (state.over) return { state, events: [{ kind: 'invalid', reason: 'over' }] };
-    if (!state.camp && action && Camp.ACTIONS[action.type]) action = null; // лагерные действия — только в лагере
+    if (!state.camp && action && OUTDOOR[action.type]) action = null; // лагерные действия — только в лагере
     const run = action && Object.prototype.hasOwnProperty.call(ACTIONS, action.type) ? ACTIONS[action.type] : null;
     if (state.choices.length && !(run && action.type === 'choose')) return { state, events: [{ kind: 'invalid', reason: 'choice' }] };
     if (!run) return { state, events: [{ kind: 'invalid', reason: 'unknown_action' }] };
@@ -2786,6 +2806,7 @@
     if (!spent) return { state, events: w.events };
     if (w.s.camp) Camp.wake(w); // герой увидел замершую зону
     if (spent !== FREE) Feats.track(w, action, from);
+    if (spent !== FREE) ZoneFx.acted(w, action, from);
     const swift = !chain && !state.hero.freeStep && Camp.swift(w, action, from); // мятный чай: шаг без хода врагов
     if (spent !== FREE) Elites.note(w, action, state.hero.freeStep || chain);
     if (chain && action.type === 'move') w.sweeping = { ...chain, step: false };
@@ -2895,6 +2916,10 @@
   const lures = (state) => (state.camp && !state.over ? Camp.lures(new World(state)) : []);
 
   const marks = (state) => Feats.marks(state, visible(state));
+  /* Эффекты зон для экрана (zone-fx.js): что можно сделать, отметки, пора ли просто ждать. */
+  const zoneOptions = (state) => (state.camp && state.camp.fx ? ZoneFx.options(new World(state)) : []);
+  const zoneMarks = (state) => (state.camp && state.camp.fx ? ZoneFx.marks(new World(state)) : []);
+  const zoneIdle = (state) => !!state.camp && !!state.camp.fx && ZoneFx.idle(new World(state));
 
   /* Сохранённый забег: числа вещей с тех пор могли измениться, поэтому защита и здоровье считаются заново. */
   function adopt(saved) {
@@ -2949,5 +2974,5 @@
     };
   }
 
-  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, lures, zones, finds, bridge, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, lures, zones, finds, bridge, marks, zoneOptions, zoneMarks, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

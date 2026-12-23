@@ -129,6 +129,11 @@
 
   /* Куда существо готово наступить по своей воле, если не считать других существ. */
   function terrain(w, e) {
+    const land = footing(w, e);
+    const shun = w.s.camp && HOOKS.shuns ? HOOKS.shuns(w, e) : null; // отметки эффекта зоны: zone-fx.js
+    return shun ? (c) => land(c) && !shun(c) : land;
+  }
+  function footing(w, e) {
     if (e.type === 'ghost') {
       return (c) => interior(c) && !(e.noWall && w.tiles[c] === WALL) && !w.fire[c] && (w.tiles[c] !== FLOOR || !w.solid(c) || w.isPit(c));
     }
@@ -1560,7 +1565,7 @@
 
   const KINDS = {
     ...Bosses.KINDS, spiderling: melee, ...Movers.KINDS,
-    larva, beetle: melee, rats, slime, skeleton_archer: archer, shieldbearer, shaman, brute, ghost,
+    larva, beetle: melee, sporeling: melee, rats, slime, skeleton_archer: archer, shieldbearer, shaman, brute, ghost,
     rat_mother: ratMother, garrick, boss, microbe,
   };
 
@@ -1590,6 +1595,7 @@
   function takeTurn(w, e) {
     (w.done || (w.done = new Set())).add(e.id);
     if (e.fresh) { e.fresh = false; return; } // призванный: первый ход осматривается
+    if (w.s.camp && HOOKS.zone(w, e)) return; // лежит, в пузыре, замер в тишине, готовит прыжок: zone-fx.js
     if (e.brood !== undefined && w.s.enemies.some((a) => a.id === e.brood && a.mode === 'deal')) return; // пока Гаррик торгуется, его крысы ждут
     const busy = !!e.telegraph || !!e.open;
     const { noWall, tangled, last } = e;

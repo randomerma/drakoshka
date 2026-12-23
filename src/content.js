@@ -196,6 +196,7 @@
     dragon:      { name: 'Дракошка', hint: 'Здоров и на вашей стороне', secret: true },
     cocoon:     { name: 'Кокон', hint: 'Скоро из него выйдет жук' },
     beetle:     { name: 'Жук', hint: 'Вырос из личинки' },
+    sporeling:  { name: 'Споровик', hint: 'Раздувается и лопается', secret: true },
     microbe:     { name: 'Микроб', hint: 'Тайный босс', secret: true }, // secret — в легенде только после открытия
   };
 

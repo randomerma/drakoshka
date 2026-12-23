@@ -7,7 +7,7 @@
   'use strict';
 
   const { MapGen, Content, Rules, Items, AI, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
-  const { Feats, Reading, Diary, Sound, Scenes, Camp, CampView, CampArt } = root;
+  const { Feats, Reading, Diary, Sound, Scenes, Camp, CampView, CampArt, ZoneView } = root;
   const { WALL, FLOOR, CHASM } = MapGen;
   let W = MapGen.BASE_W; // размер карты забега, см. measure
   let H = MapGen.BASE_H;
@@ -16,7 +16,8 @@
   const { OBJECTS, ENEMIES, MARKERS, TRAITS = {}, INNATE = {} } = Content;
   const TONGUED = !!(AI.STRIKES && AI.STRIKES.tongue); // умеет ли уже мимик бить языком
   const CALLING = !!(Rules.BOSS.call || Rules.BOSS.summon || TONGUED); // зовут ли уже боссы мелочь
-  Object.assign(Dice.PLUS, { feast: 'враг ест', unheard: 'не слышит вас' });
+  Object.assign(Dice.PLUS, { feast: 'враг ест', unheard: 'не слышит вас', prone: 'враг лежит' });
+  Object.assign(Dice.MINUS, { wind: 'ветер в лицо' });
   const $ = (id) => document.getElementById(id);
   const canvas = $('view');
   const stage = $('stage');
@@ -84,7 +85,7 @@
       map: { ...s.map, secret: s.map.secret && { ...s.map.secret }, objects: s.map.objects.map((o) => (o.type === 'rubble' && tipped.has(cellOf(o)) ? { ...o, tipped: true } : { ...o })), dragon: s.map.dragon && { ...s.map.dragon } },
       enemies: s.enemies.map((e) => ({ ...e })), corpses: s.corpses.slice(), fires: s.fires.slice(), infection: s.infection.slice(),
       swollen: (s.swollen || []).map((b) => ({ ...b })), goo: (s.goo || []).slice(), smoke: (s.smoke || []).slice(), acid: (s.acid || []).slice(), // луж и в старых сохранениях дыма нет
-      ...(s.camp ? { camp: Camp.clone(s.camp) } : {}),
+      ...(s.camp ? { camp: ZoneFx.clone(Camp.clone(s.camp)) } : {}),
     };
   }
 
@@ -100,9 +101,9 @@
       return { ...hero, ...(hero.unseen > 0 && hero.alpha === undefined ? { alpha: 0.5 } : {}), flip: heroLeft, pose: heroPose() };
     },
     get corpses() { return show.corpses; },
-    get beings() { return [...show.enemies.filter((e) => known(e) && !e.aloft).map(dressed), show.map.npc, show.map.dragon, ...campBeings()].filter(Boolean); },
+    get beings() { return [...show.enemies.filter((e) => known(e) && !e.aloft).map(dressed), show.map.npc, show.map.dragon, ...campBeings(), ...(show.camp ? zoneFx.beings() : [])].filter(Boolean); },
     get flyer() { return flyer(); },
-    get flats() { return show.camp ? show.camp.bushes.map((b) => ({ x: b.x, y: b.y, name: b.herb + (b.picked ? '_bush_picked' : '_bush') })) : []; },
+    get flats() { return show.camp ? show.camp.bushes.map((b) => ({ x: b.x, y: b.y, name: b.herb + (b.picked ? '_bush_picked' : '_bush') })).concat(zoneFx.flats()) : []; },
     get explored() { return explored; },
     get visible() { return visible; },
     get target() { return walk && walk.target; },
@@ -117,6 +118,7 @@
   const lookOf = (e) => (e.type === 'mimic' ? 'mimic_' + e.disguise : keen(e) ? 'keen_archer' : e.type);
   /* Враг для рисования: окраска личинок, облик «Зоркого»; подвижные враги повёрнуты к герою. */
   function dressed(e) {
+    if (e.prone && !e.fallen) return { ...e, look: lookOf(e), tilt: 1.35 }; // лежит на боку
     if (e.type === 'larva') return active(e).length ? { ...e, tint: active(e)[0] } : e;
     if (e.type === 'hookman' || e.type === 'raider' || keen(e)) return { ...e, look: lookOf(e), flip: e.x > show.hero.x };
     return e;
@@ -268,10 +270,22 @@
   }
   /* Мгновенные перемещения: прыжок по дуге, рывок со следом, нырок под землю, перенос. */
   const SWAP_MS = 200;
-  const LEAPS = { leap: 240, dash: 150, burrow: 200, blink: 200, drop: 240 };
+  const LEAPS = { leap: 240, dash: 150, burrow: 200, blink: 200, drop: 240, cap: 280, toss: 300 };
   const DUST = { burrow: ['#7d6a55', '#4a3a2c', '#a08a6c'], blink: ['#aaa6b0', '#5d5964'], microbe: ['#9bdc4a', '#c25ad0'] };
   async function vault(b, { from, to, how }) {
     const puff = (p) => { if (sees(p)) effect(Fx.burst({ ...p }, how === 'blink' && b.type === 'microbe' ? DUST.microbe : DUST[how], 12, 0.8, 380)); };
+    if (how === 'cap' || how === 'toss') { // подбросила шляпка или плита
+      const far = dist(from, to);
+      if (b === show.hero) turnHero(from, to);
+      await tween(LEAPS[how], (t) => {
+        b.dx = (from.x - to.x) * (1 - t);
+        b.dy = (from.y - to.y) * (1 - t);
+        b.lift = Math.sin(t * Math.PI) * (0.5 + far * 0.2);
+      });
+      for (const key of ['dx', 'dy', 'lift']) delete b[key];
+      if (sees(to)) effect(Fx.burst({ ...to }, ['#8d8581', '#c9bfa8'], 8, 0.8));
+      return;
+    }
     if (how === 'leap' && b.type === 'mimic') { // скачок на клетку: невысокий, без грохота
       await tween(140, (t) => {
         b.dx = (from.x - to.x) * (1 - t);
@@ -382,7 +396,8 @@
   const SOURCES = { acid: 'едкий взрыв', fire: 'огонь', spikes: 'шипы', fall: 'падение', infection: 'зараза', lightning: 'молния', chain: 'цепь', dragon_fire: 'огонь дракошки',
     barrel: 'бочка', column: 'колонна', collide: 'столкновение', spin: 'круговой удар', leap: 'прыжок', charge: 'таран', knives: 'ножи', spit: 'плевок', brazier_throw: 'жаровня', brazier: 'жаровня', thorns: 'шипы щита', reflect: 'отражённая стрела', cold: 'холод', wound: 'рана', bloodpact: 'кровавый договор', tongue: 'язык', book: 'книга', books: 'книга', throwshield: 'летучий щит', blackarrow: 'чёрная стрела', splitbow: 'вторая цель', dagger: 'кинжал',
     snare: 'капкан', echo_strike: 'ответный удар', echo_push: 'ответный толчок', echo_shot: 'ответный выстрел', bone_throw: 'кость', torch: 'горящее масло', widow_fangs: 'клинки', anselm: 'Ансельм',
-    guard: 'Тихон', web: 'паутина', sting: 'жало', drop: 'прыжок с потолка', vial: 'склянка', flask_acid: 'кислота', flask_fire: 'огонь', flask_smoke: 'едкий дым', acid_pool: 'едкая лужа', brew: 'зелье' };
+    guard: 'Тихон', web: 'паутина', sting: 'жало', drop: 'прыжок с потолка', vial: 'склянка', flask_acid: 'кислота', flask_fire: 'огонь', flask_smoke: 'едкий дым', acid_pool: 'едкая лужа', brew: 'зелье',
+    choir: 'язык жабы', wind: 'ветер', crate: 'ящик', seesaw: 'каменные качели', cap: 'падение со шляпки', sack: 'мешок', sporeling: 'облако спор' };
   const nameOf = (id) => {
     if (id === 'hero') return 'Вы';
     if (id === 'dragon') return 'Дракошка';
@@ -991,6 +1006,13 @@
         cells.forEach((c) => effect(Fx.burst(c, fire ? ['#ffb53d', '#e0561c', '#fff0a8'] : ['#9bdc4a', '#c25ad0', '#4f8a22'], 7, 0.7)));
         if (fire) shake(4);
         return pause(40);
+      } else if (ev.attack === 'spore') {
+        effect(Fx.flash(cells, '#c88cff', 360));
+        cells.forEach((c) => effect(Fx.burst(c, ['#9455c4', '#d49cf4', '#e8ff7a'], 9, 0.8)));
+        shake(5);
+        return pause(140);
+      } else if (ev.attack === 'spore_jump' || ev.attack === 'cap_jump') {
+        return; // дальше сам полёт
       } else {
         effect(Fx.flash(cells, ev.attack === 'smash' ? '#ffd9a0' : '#ff9a3d'));
         if (ev.attack === 'smash') { shake(6); cells.forEach((c) => effect(Fx.burst(c, ['#8d8581', '#6b6462'], 8, 0.7))); }
@@ -1429,7 +1451,7 @@
       if (!o) return;
       Object.assign(o, ev.to);
       if (sees(ev.from) || sees(ev.to)) sound('push');
-      await slide(o, ev.from, ev.to, 170);
+      await (ev.how === 'toss' ? vault(o, { ...ev, how: 'toss' }) : slide(o, ev.from, ev.to, 170));
       if (ev.fell) {
         await tween(300, (t) => { o.grow = 1 - t; });
         show.map.objects = show.map.objects.filter((q) => q !== o);
@@ -2087,6 +2109,16 @@
   const bar = el('button', { id: 'camp', type: 'button', hidden: true, onclick: () => { bar.blur(); if (!busy && run && run.camp && !run.over) potCard(); } }, ...Object.values(chips).map((c) => c.box));
   bar.setAttribute('aria-label', 'Состояние лагеря');
   $('stats').after(bar);
+  /* Эффекты зон: предметы, отметки, пути и строка фазы — src/zone-view.js. */
+  const zoneFx = ZoneView.create({
+    get show() { return show; }, get run() { return run; }, get busy() { return busy; }, get aiming() { return aiming; }, get time() { return paintTime; },
+    being, noticed, sees, seen: sees, near: (c) => near(c), foeAt, nameOf, effect, say, log, hint, shake, sound, tween, pause, slide, ms, save,
+    known: (c) => inside(c.x, c.y) && explored[cellOf(c)] === 1, fly: (move) => { flying.push(move); },
+    drawn: (name) => drawn(name), arrow: () => icon(ARROW), sprite: (name) => view.sprites[name],
+    perform: (a) => perform(a), goTo: (c, last) => goTo(c, last), setAiming: (a) => setAiming(a), lull: () => lull(),
+  });
+  bar.after(zoneFx.bar);
+  Object.assign(SHOW, zoneFx.shows);
   const goalBox = el('button', { id: 'goal', type: 'button', hidden: true, onclick: () => { goalBox.blur(); if (goalBox.look) lookFrom(goalBox.look); else if (goalBox.chart) afterWalk(openChart); } }, el('span'), el('small'));
   let goalSign = '';
   bar.after(goalBox); // над полем, а не на нём: ни касаний, ни врагов не заслоняет
@@ -2289,6 +2321,8 @@
       else if (teas.length > 1) list.push(['Варить чай', 'на выбор: ' + teas.length + ', ходов: ' + Rules.CAMP.brew, brewNow, 'pot']);
       else if (teas.length) list.push(['Варить чай', teas[0].name + ': ' + teas[0].short + ', ходов: ' + Rules.CAMP.brew, brewNow, 'item_' + teas[0].herbs[0]]);
     }
+    if (run.camp && !run.over && !run.choices.length && !run.hero.freeStep && !run.hero.sweep && !aiming) list.push(...zoneFx.buttons());
+    campRow.classList.toggle('many', list.length > 1);
     campRow.hidden = !list.length;
     campRow.replaceChildren(...list.map(([name, about, go, pic]) => el('button', { type: 'button', onclick: (e) => { if (e.detail) document.activeElement.blur(); if (!busy) go(); } },
       el('img', { src: drawn(pic), alt: '' }), el('span', {}, el('b', { textContent: name }), el('small', { textContent: about })))));
@@ -2511,7 +2545,7 @@
     const seen = new Map(show && show.floor === run.floor ? noted : []);
     const now = Combat.visible(run);
     for (const e of run.enemies) if (e.disguised && inside(e.x, e.y) && now[cellOf(e)]) seen.set(e.id, cellOf(e));
-    Platform.writeSave({ state: run, explored: known.join(''), talked, noted: [...seen], tipped: [...tipped], ...(run.camp ? { wave: earned, chosen } : {}) }, !!run.camp);
+    Platform.writeSave({ state: run, explored: known.join(''), talked, noted: [...seen], tipped: [...tipped], ...(run.camp ? { wave: earned, chosen, taught: zoneFx.told } : {}) }, !!run.camp);
   }
 
   function afterwards(events) {
@@ -2597,7 +2631,7 @@
   }
   function risky(x, y) {
     const here = (p) => p.x === x && p.y === y;
-    return show.map.objects.some((o) => here(o) && (OBJECTS[o.type].trap || o.type === 'web_floor')) || show.acid.some(here) || show.fires.some(here) || show.infection.some(here) || show.goo.some(here) || show.swollen.some((b) => b.cells.some(here)) ||
+    return (!!show.camp && zoneFx.avoid({ x, y })) || show.map.objects.some((o) => here(o) && (OBJECTS[o.type].trap || o.type === 'web_floor')) || show.acid.some(here) || show.fires.some(here) || show.infection.some(here) || show.goo.some(here) || show.swollen.some((b) => b.cells.some(here)) ||
       show.enemies.some((e) => e.telegraph && !CALLS.has(e.telegraph.attack) && e.telegraph.cells.some(here));
   }
 
@@ -2610,7 +2644,7 @@
     (e.kind === 'pot_threat' && !!walk && dist(walk.target, show.camp.pot) <= 2));
   const alarmed = (events) => events.some((e) => !elsewhere(e) && isAlarm(e));
   const isAlarm = (e) => ((e.kind === 'damage' && e.target === 'hero') ||
-    (e.kind === 'notice' && noticed(e.who)) || (STOP.has(e.kind) && e.item !== 'gold' && !PASSING.has(e.id) && (typeof e.who !== 'number' || noticed(e.who) || e.target === 'hero' || e.attack === 'aim')));
+    (e.kind === 'notice' && noticed(e.who)) || (e.kind === 'move' && e.who === 'hero' && /^(blown|tongue|cap|toss)$/.test(e.how)) || (STOP.has(e.kind) && e.item !== 'gold' && !PASSING.has(e.id) && (typeof e.who !== 'number' || noticed(e.who) || e.target === 'hero' || e.attack === 'aim')));
   const awake = (e) => spotted(e) && e.mode !== 'sleep';
 
   /* Путь по восьми сторонам; при равной длине прямые шаги лучше косых. Срез угла решают правила (AI.corner),
@@ -2621,6 +2655,7 @@
     const world = { tiles: show.map.tiles, obj: new Array(W * H).fill(null), who: new Array(W * H).fill(null) };
     for (const o of show.map.objects) world.obj[cellOf(o)] = o;
     for (const e of show.enemies) if (e.disguised && known(e)) world.who[cellOf(e)] = e;
+    if (show.camp) for (const p of zoneFx.beings()) world.obj[cellOf(p)] = { type: 'crate', x: p.x, y: p.y, blocks: true };
     const free = (a, b) => inside(b.x, b.y) && (a.x === b.x || a.y === b.y ||
       (explored[idx(a.x, b.y)] && explored[idx(b.x, a.y)] && AI.corner(world, cellOf(a), cellOf(b)) < 0));
     const STEP = 1000;
@@ -2669,7 +2704,8 @@
         break;
       }
       const [next] = path;
-      if (risky(next.x, next.y)) { hint('Дальше опасно. Чтобы шагнуть, нажмите на саму клетку'); break; }
+      const why = show.camp && zoneFx.risk(next);
+      if (why || risky(next.x, next.y)) { hint(why || 'Дальше опасно. Чтобы шагнуть, нажмите на саму клетку', why ? 3500 : undefined); break; }
       const beside = new Set(show.enemies.filter((e) => awake(e) && dist(e, show.hero) === 1).map((e) => e.id));
       const events = await perform({ type: 'move', ...next });
       if (!events || alarmed(events)) break;
@@ -2746,16 +2782,32 @@
     return hint(Texts.REASONS.sweep_only);
   }
 
+  /* Переждать одним касанием, пока вокруг ничего не происходит: тишина на лугу, полёт в пузыре. */
+  async function lull() {
+    const me = walk = { target: { x: show.hero.x, y: show.hero.y } };
+    for (let i = 0; walk === me && i < 12; i++) {
+      const events = await perform({ type: 'wait' });
+      if (!events || alarmed(events) || run.over || !Combat.zoneIdle(run)) break;
+    }
+    if (walk === me) walk = null;
+    view.dirty = true;
+    const later = queued;
+    queued = null;
+    if (later && !busy) later();
+  }
+
   function tap(c) {
     if (!run || run.over || !inside(c.x, c.y)) return;
     if (run.hero.freeStep) return stepTo(c);
     if (run.hero.sweep) return sweepTo(c);
     if (aiming) return aimAt(c);
     if (same(c, show.hero)) {
+      if (show.camp && zoneFx.self()) return;
       if (wayOut()) act('descend');
       return;
     }
     if (campTap(c)) return;
+    if (show.camp && zoneFx.tap(c)) return;
     if (near(c)) return touch(c);
     const foe = foeAt(c);
     if (foe) {
@@ -2777,7 +2829,7 @@
     if (run.hero.sweep) return sweepAt(c) ? sweepTo(c) : hint(Texts.REASONS.sweep_only);
     /* Сундук, дверь или шкаф издали проверяют стрелой. Мимик это или нет, до выстрела не выдаём. */
     const probe = !!Combat.canProbe && Combat.canProbe(run, c.x, c.y);
-    if (!near(c) && !probe && !(foeAt(c) && Combat.canAttack(run, c.x, c.y))) {
+    if (!near(c) && !probe && !(show.camp && zoneFx.shot(c)) && !(foeAt(c) && Combat.canAttack(run, c.x, c.y))) {
       return hint(same(c, show.hero) ? 'Себя бить незачем' : dist(c, show.hero) === 1 ? Texts.REASONS.corner : Texts.REASONS.not_adjacent);
     }
     setAiming(null);
@@ -2818,7 +2870,7 @@
     return run.exitOpen && exit && same(exit, run.hero) ? 'exit' : null;
   }
   const PUSHED = Combat.DIRS8 ? /^(crate|oil_barrel|brazier|column|flask_shelf)$/ : /^(crate|oil_barrel)$/;
-  const pushCells = () => around().filter((p) => (foeAt(p) && !foeAt(p).aloft) || show.swollen.some((b) => same(b, p)) || show.map.objects.some((o) => same(o, p) && PUSHED.test(o.type)));
+  const pushCells = () => around().filter((p) => (show.camp && zoneFx.pushes().some((q) => same(q, p))) || (foeAt(p) && !foeAt(p).aloft) || show.swollen.some((b) => same(b, p)) || show.map.objects.some((o) => same(o, p) && PUSHED.test(o.type)));
 
   /* Мосты, которые лягут, если толкнуть колонны на этих клетках; колонна заслоняет, что за ней, поэтому рисуем и поверх темноты. */
   const spansAt = (cells) => cells.map((p) => ({ from: p, ...Combat.bridge(run, p.x, p.y) })).filter((b) => b.cells);
@@ -2874,7 +2926,7 @@
   function setAiming(next) {
     aiming = next;
     if (next) dice.hide(); // догорающая панель закрыла бы клетки для выбора
-    if (next) hint(next.type === 'post' ? Texts.CAMP.post : next.type === 'push' ? 'Кого или что толкнуть? Выберите подсвеченную клетку' + (spansAt(next.cells).length ? '. Бирюзовым показан мост, которым ляжет колонна' : '') : next.name + ': выберите подсвеченную клетку', 4000);
+    if (next) hint(next.type === 'post' ? Texts.CAMP.post : next.type === 'zone' ? next.name + ': ' + Texts.CAMP.zone.where : next.type === 'push' ? 'Кого или что толкнуть? Выберите подсвеченную клетку' + (spansAt(next.cells).length ? '. Бирюзовым показан мост, которым ляжет колонна' : '') : next.name + ': выберите подсвеченную клетку', 4000);
     buttons.push.b.classList.toggle('ready', !!next && next.type === 'push');
     if (run) { useButtons(); tags(); campButtons(); }
     view.dirty = true;
@@ -2882,7 +2934,9 @@
   function aimAt(c) {
     const { type, slot, cells } = aiming;
     const { ally: who } = aiming;
+    const was = aiming;
     setAiming(null);
+    if (type === 'zone') return zoneFx.aimed(was, c) ? undefined : hint('Отменено, ход не потрачен');
     if (type === 'post') {
       if (!cells.some((p) => same(p, c))) return hint(Texts.CAMP.cancelled);
       $('hint').classList.remove('on');
@@ -3071,6 +3125,7 @@
   let targets = new Map(); // дальние, до кого достают выстрел и копьё: номер → с помехой ли
   const aimOf = (e) => (Combat.aim && !run.over ? Combat.aim(run, e.x, e.y) : null);
   function refresh() {
+    zoneFx.refresh();
     hud();
     mark($('menu'));
     offerRead();
@@ -3305,6 +3360,7 @@
     if (e.rally) more.push('бежит за подмогой');
     if (e.woundLeft > 0) more.push('истекает кровью');
     if (run.hero.mark === e.id) more.push('помечен');
+    if (e.prone) more.push('лежит: ход пропустит, вплотную по нему легче попасть');
     if (e.staggered) more.push('сбит с толку: следующая атака с помехой');
     const t = e.telegraph || (e.summon && { attack: callOf(e.summon.what), in: 1 });
     const rows = active(e).map((id) => traitRow(TRAITS[id].name, TRAITS[id], id));
@@ -3381,6 +3437,7 @@
       Fx.telegraph(g, box, t, paintTime);
       if (t.attack === 'web' && t.cells.length && spotted(t.by)) Fx.strand(g, box, t.by, t.cells[Math.floor(t.cells.length / 2)]);
     }
+    if (show.camp) zoneFx.paintGround(g, box);
     if (show.camp && show.camp.pot.threat) Fx.telegraph(g, box, { attack: 'pot_threat', cells: [show.camp.pot] }, paintTime);
     paintSwollen(g, box, true);
   }
@@ -3464,9 +3521,9 @@
     if (!busy) for (const c of steps) Fx.choice(g, box, c, paintTime);
     if (!busy) paintSweep(g, box);
     if (show.hero.staggered) Fx.stars(g, box, show.hero, paintTime);
-    if (show.camp) paintCamp(g, box);
-    if (using) for (const c of using.cells) Fx.choice(g, box, c, paintTime, using.type === 'post' ? '95,149,234' : '127,224,208');
-    else if (aiming) {
+    if (show.camp) { zoneFx.paintOver(g, box); paintCamp(g, box); }
+    if (using && using.type !== 'zone') for (const c of using.cells) Fx.choice(g, box, c, paintTime, using.type === 'post' ? '95,149,234' : '127,224,208');
+    else if (aiming && !using) {
       for (const b of spansAt(aiming.cells)) { // куда ляжет мост
         for (const c of b.cells) Fx.choice(g, box, c, paintTime, '127,224,208');
         view.drawBridge(g, box, b, 0.6);
@@ -3985,6 +4042,7 @@
     wave = earned = { ...CampView.freshMarks(), ...marks.wave };
     chosen = CampView.ZONES[marks.chosen] ? marks.chosen : null;
     signs = new Set();
+    zoneFx.told = marks.taught;
     closeWindow = null;
     /* В старых сохранениях пометок нет: там мимик ещё не умел прятаться заново, и разведанный значит увиденный. */
     noted = new Map(marks.noted || run.enemies.filter((e) => e.disguised && known[cellOf(e)]).map((e) => [e.id, cellOf(e)]));

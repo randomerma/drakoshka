@@ -118,6 +118,21 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #campActs b { display: block; line-height: 1.2; }
 #campActs small { display: block; font-size: 13px; color: #8ff0b0; }
 #campActs:not([hidden]) ~ #hint { bottom: 74px; }
+#campActs.many { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); justify-content: center; gap: 5px; width: calc(100% - 16px); }
+#campActs.many button { min-height: 46px; padding: 2px 9px 4px 5px; grid-template-columns: 24px auto; gap: 0 7px; font-size: 14px; }
+#campActs.many img { width: 24px; height: 24px; }
+#campActs.many small { font-size: 12px; white-space: normal; line-height: 1.15; }
+#campActs.many button:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; }
+#campActs.many:not([hidden]) ~ #hint { bottom: 120px; }
+/* Фаза зоны: песня жаб или ветер. В потоке, под строкой лагеря: поле, цель и броски не закрывает. */
+#zonebar { grid-column: 1 / -1; height: 34px; display: grid; grid-template-columns: 26px auto minmax(0, 1fr); gap: 0 8px; align-items: center; padding: 0 8px; overflow: hidden; background: #16202a; border-left: 3px solid #7fd8e8; font-size: 14px; line-height: 1.2; }
+#zonebar b { white-space: nowrap; }
+#zonebar small { font-size: 12px; line-height: 1.15; color: #b9c6d4; text-align: right; }
+#zonebar i { width: 24px; height: 24px; display: grid; place-items: center; font: 700 20px/1 "Segoe UI", sans-serif; color: #c8f2ff; background: center / contain no-repeat; image-rendering: pixelated; }
+#zonebar.warn { background: #3a2c14; border-color: #ffd27a; }
+#zonebar.warn b { color: #ffd27a; }
+#zonebar.alarm { background: #6b1a16; border-color: #ff8a70; }
+#zonebar.alarm small { color: #ffd8d0; }
 
 /* Карта лагеря и выбор чая */
 #choice .chart canvas { display: block; margin: 0 auto; image-rendering: pixelated; border: 1px solid var(--line); }

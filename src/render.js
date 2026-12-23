@@ -18,7 +18,7 @@
   const VIEW_RADIUS = 9;
   const TEXTURES = [...new Set(['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
     ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
-    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])]; // у мимика облик по disguise
+    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])].filter((id) => id !== 'sporeling'); // у мимика облик по disguise, споровик — в рисунках лагеря
   /* Кадры героя: сколько рисунков есть у каждого действия (assets/textures/<облик>_<действие>_<номер>.png).
    * 0 — рисунков нет, стоит обычная картинка. Номер вписываем, когда файлы готовы: запрос отсутствующего файла — ошибка в консоли. */
   const FRAMES = {
@@ -738,6 +738,7 @@
     honey_bush: 1.15, honey_bush_picked: 1.15, glow_bush: 1.15, glow_bush_picked: 1.1, cart: 1.4, cart_empty: 1.4,
     guard_tikhon: 1.25, guard_tikhon_attack: 1.25, guard_tikhon_down: 1.2, pot: 1.25, pot_brewing: 1.25, pot_cracked: 1.25, pot_tipped: 1.25, mint_bush: 1.1, mint_bush_picked: 1.1,
     dragon_fire: 1.6, dragon_walk: 1.6,
+    toad: 1.3, toad_awake: 1.35, toad_mute: 1.25, vane_n: 1.4, vane_e: 1.4, vane_s: 1.4, vane_w: 1.4, bubble: 1.05, sporeling: 1.1,
   };
   /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
   const FOOT = { hookman: 0.92, raider: 0.9, keen_archer: 0.98, rats: 0.78, larva: 1.06, /* выше полоски здоровья */ cocoon: 0.92, beetle: 0.92, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, table_note: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86,
@@ -747,7 +748,8 @@
   const MARK = { hero: '#7fb4e8', hero_bow: '#7fb4e8', exit: '#bfe0f5', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
     medicine: '#f08bb0', dragon_sick: '#f08bb0', dragon: '#f08bb0', microbe: '#9bdc4a',
     spinner: '#e2452f', alchemist: '#e2452f', sister_needle: '#e6a73a', mute_guard: '#e6a73a', morn_blade: '#e6a73a', morn_bow: '#e6a73a', anselm: '#e6a73a', cooper_rum: '#e6a73a', blind_widow: '#e6a73a',
-    guard_tikhon: '#5f95ea', guard_tikhon_attack: '#5f95ea', guard_tikhon_down: '#5f95ea', pot: '#8ff0b0', pot_brewing: '#8ff0b0', pot_cracked: '#ff9a5c', pot_tipped: '#ff5a3c', mint_bush: '#8ff0b0', honey_bush: '#ffc94d', glow_bush: '#7fe4ea', dragon_fire: '#f08bb0', dragon_walk: '#f08bb0' };
+    guard_tikhon: '#5f95ea', guard_tikhon_attack: '#5f95ea', guard_tikhon_down: '#5f95ea', pot: '#8ff0b0', pot_brewing: '#8ff0b0', pot_cracked: '#ff9a5c', pot_tipped: '#ff5a3c', mint_bush: '#8ff0b0', honey_bush: '#ffc94d', glow_bush: '#7fe4ea', dragon_fire: '#f08bb0', dragon_walk: '#f08bb0',
+    toad: '#a4d85a', toad_awake: '#ff6f9c', bubble: '#9fe8f0', vane_n: '#c8f2ff', vane_e: '#c8f2ff', vane_s: '#c8f2ff', vane_w: '#c8f2ff' };
 
   function createView(canvas) {
     const g = canvas.getContext('2d', { alpha: false });

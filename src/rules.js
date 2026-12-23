@@ -69,6 +69,7 @@
     cocoon:          { hp: 8, ac: 8, atk: 0, dmg: [0, 0, 0], str: 0, dex: -5, xp: 0, corpse: false },
     beetle:          { hp: 16, ac: 14, atk: 5, dmg: [1, 8, 0], str: 2, dex: 0, xp: 1 },
     microbe:         { hp: 60, ac: 12, atk: 6, dmg: [1, 8, 2], str: 2, dex: 0, xp: 10 },
+    sporeling:       { hp: 40, ac: 12, atk: 7, dmg: [1, 6, 2], str: 1, dex: 0, xp: 2, corpse: false }, // только в Грибной низине
   };
   /* Осколок микроба. */
   const MICROBE_BIT = { hp: 8, ac: 11, atk: 4, dmg: [1, 4, 0], str: 0, dex: 0, xp: 0 };
@@ -457,6 +458,16 @@
     /* Сундуки на карте: tier — ступень не ниже, options — вещей на выбор. sign — с какого расстояния видна примета находки. */
     chests: { item: { tier: 2, options: 2 }, best: { tier: 3, options: 3 }, cart: { gold: [25, 40], potions: 1 } },
     sign: 16, goo: 99999,             // goo — слизь низины не высыхает
+    /* Эффекты зон (zone-fx.js), числа — с арены, docs/zones-result.md. dc — сложность проверки, r и shot — клетки, остальное — ходы, если не сказано. */
+    fx: {
+      calm: 6,                        // ближе бодрых врагов нет — экран сам пережидает тишину и полёт
+      choir: { toads: 3, sing: 5, hush: 2, r: 2, dmg: [2, 8, 0], pull: 2, dc: 13, sneak: 16 }, // pull — на сколько клеток тянет язык
+      bubbles: { mounds: 5, ponds: 2, every: 5, speed: 2, life: 3, hold: 3, dc: 13, rideDc: 13, least: 4, shot: 6 }, // least — короче полёт не предлагаем
+      vane: { count: 2, cracks: 3, crates: 2, every: 5, lock: 2, far: 2, dc: 16, leapDc: 13, leap: 4, crate: [3, 8, 0], crateFar: 4, shot: 6, head: 4, tail: 2 },
+      seesaw: { plates: 2, far: 3, wind: 2, land: [3, 8, 0], crash: [3, 8, 0], dc: 13, heavyDc: 10, sack: 8, shot: 6 },
+      caps: { count: 10, pits: 3, len: 3, fold: 3, chain: 3, hit: [4, 8, 0], dc: 13 },
+      spore: { count: 2, near: 2, fuse: 2, dmg: [4, 8, 0], dc: 13 },
+    },
   };
 
   return {
