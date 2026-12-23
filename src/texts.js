@@ -216,6 +216,8 @@
     pit: ['Прыгнуть в яму?', 'Падение отнимет ' + dice(R.FALL) + ' здоровья. Вы окажетесь этажом ниже.'],
   };
 
+  const SOUNDS = { sounds: 'Звуки', music: 'Фон', on: 'вкл', off: 'выкл' };
+
   const CONTROLS = [
     ['Тап по клетке', 'идти туда'],
     ['Тап по врагу', 'ударить или выстрелить, если достаёте'],
@@ -234,6 +236,7 @@
     ['E, 1, 2, 3, R, Enter', 'толчок, дыхание, всплеск, зелье, отдых, спуск'],
     ['4–8', 'вещи с действием, слева направо'],
     ['Q, F', 'стойка, прочитать записку рядом'],
+    ['M', 'выключить и включить весь звук'],
   ];
 
   const FAR = 'Лук бьёт чисто на 3 клетки, дальше выстрел идёт с помехой: из двух бросков считается худший. У дальнобойных луков чистая зона больше, она указана в описании лука.';
@@ -271,5 +274,5 @@
     exit: ['exit', 'Выход', 'Встаньте на него, чтобы закончить забег'],
   };
 
-  root.Texts = { INTRO, KINDS, CRYING, FOUND, REASONS, MESSAGES, USE_REASONS, FEAT_USED, STANCE, CLUES, DIARY, FUMBLES, CURSE, TOGGLES, USES, MOVES, SPAWNS, NPC, ABOUT, MIMICS, MODES, DEATHS, ENDINGS, STORY, CONTROLS, FAR, SHOVE, LEGEND, dice };
+  root.Texts = { INTRO, KINDS, CRYING, FOUND, REASONS, MESSAGES, USE_REASONS, FEAT_USED, STANCE, CLUES, DIARY, FUMBLES, CURSE, TOGGLES, USES, MOVES, SPAWNS, NPC, ABOUT, MIMICS, MODES, DEATHS, ENDINGS, STORY, SOUNDS, CONTROLS, FAR, SHOVE, LEGEND, dice };
 })(window);

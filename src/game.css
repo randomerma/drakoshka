@@ -259,6 +259,10 @@ button:disabled { opacity: .45; cursor: default; }
 #sheet .diary p { margin: 3px 0 0; }
 #sheet .diary .note { display: block; }
 #sheet .diary .answer { color: #9fe07a; }
+#sheet .switches { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+#sheet .switches b { color: var(--muted); }
+#sheet .switches [aria-pressed="true"] { border-color: var(--ember); }
+#sheet .switches [aria-pressed="true"] b { color: #ffd27a; }
 #sheet footer { margin-top: 22px; display: grid; gap: 8px; }
 @media (min-width: 560px) { #sheet ul, #sheet .gear { grid-template-columns: 1fr 1fr; } }
 

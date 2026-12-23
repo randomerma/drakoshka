@@ -5,6 +5,7 @@
 
   const SAVE_KEY = 'dungeon.save';
   const PREF_KEY = 'dungeon.speed';
+  const SOUND_KEYS = { sounds: 'dungeon.sounds', music: 'dungeon.music' };
   const BEST_KEY = 'dungeon.best';
   const DIARY_KEY = 'dungeon.diary';
   const SAVE_VERSION = 2;
@@ -64,6 +65,10 @@
   const readSpeed = () => quiet(() => root.localStorage.getItem(PREF_KEY), null);
   const writeSpeed = (value) => quiet(() => root.localStorage.setItem(PREF_KEY, value));
 
+  /* Звуки и фон: включены, пока игрок сам не выключил. */
+  const readSound = (kind) => quiet(() => root.localStorage.getItem(SOUND_KEYS[kind]), null) !== 'off';
+  const writeSound = (kind, on) => quiet(() => root.localStorage.setItem(SOUND_KEYS[kind], on ? 'on' : 'off'));
+
   /* Лучший результат на этом устройстве: число очков. */
   const readBest = () => { const n = Number(quiet(() => root.localStorage.getItem(BEST_KEY), 0)); return Number.isFinite(n) ? n : 0; };
   const writeBest = (value) => quiet(() => root.localStorage.setItem(BEST_KEY, String(value)));
@@ -118,7 +123,8 @@
     };
     insets();
     for (const event of ['safeAreaChanged', 'contentSafeAreaChanged', 'fullscreenChanged']) call('onEvent', event, insets);
+    for (const [event, on] of [['activated', false], ['deactivated', true]]) call('onEvent', event, () => root.Sound && root.Sound.sleep('inactive', on));
   }
 
-  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readBest, writeBest, readDiary, writeDiary, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
+  root.Platform = { writeSave, readSave, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, buzz, initTelegram, SAVE_KEY, SAVE_VERSION };
 })(window);
