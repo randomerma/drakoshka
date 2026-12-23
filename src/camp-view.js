@@ -68,7 +68,7 @@
     const { hero } = s;
     const far = dist(hero, pot);
     if (s.over) return null;
-    if (pot.threat) return { level: 2, look: pot, text: far > 2 ? 'Котелок под ударом! До него шагов: ' + far : 'Замах на котелок: ударьте или толкните врага' };
+    if (pot.threat) return { level: 2, look: pot, text: far > 2 ? 'Котелок под ударом! До него шагов: ' + far : 'Замах на котелок! Бейте или толкайте' };
     if (raid.active) {
       const close = s.enemies.some((e) => e.raid !== undefined && dist(e, pot) <= 4 && seen(e));
       if (close && far > 5) return { level: 1, look: pot, text: 'Враги у котелка! До него шагов: ' + far };
@@ -84,17 +84,23 @@
     const here = zones.find((z) => within(rect(z.id), hero));
     const middleOf = (z) => (z.site ? middle(z.site) : middle(rect(z.id)));
     const where = (z) => z.name + ' ' + AT8[side8(hero, middleOf(z))];
+    const sign = (z) => SIGN8[side8(hero, middleOf(z))] + ' ' + z.name;
     const other = zones.filter((z) => z !== here);
     const next = other.find((z) => z.id === chosen) || other.find((z) => !z.seen) || other.find((z) => z.left > 0);
-    const rest = other.filter((z) => z !== next && !z.seen).map((z) => SIGN8[side8(hero, middleOf(z))] + ' ' + z.name);
+    const rest = other.filter((z) => z !== next && !z.seen).map(sign);
     const lead = next && { to: middleOf(next), zone: next.id };
     const home = dist(hero, pot) > 2 ? { to: pot, zone: null } : {};
-    const onward = next ? [(next.id === chosen ? 'потом: ' : 'дальше: ') + where(next)] : [];
+    const onward = next ? [(next.id === chosen ? 'потом: ' : 'дальше: ') + sign(next)] : [];
     if (pot.ready) return { text: 'Чай готов: выпейте у котелка', more: '', ...home };
     if (here && here.left && here.id !== chosen) return { text: here.name + ': осталось ' + HERBS[here.herb].of + ', кустов: ' + here.left, more: onward.join(''), ...lead };
-    if (brews(s).length && next !== other.find((z) => z.id === chosen)) return { text: dist(hero, pot) > 2 ? 'Травы в сумке: котелок ' + AT8[side8(hero, pot)] : 'Сварите чай в котелке', more: onward.length ? onward[0] : '', ...home };
-    if (next) return { text: (next.id === chosen ? 'Идём: ' : next.seen ? 'Там ещё растут травы: ' : 'Куда идти: ') + where(next), more: rest.length ? 'или ' + rest.join('  ') : '', ...lead };
+    if (worthBrewing(s) && !(next && next.id === chosen)) return { text: dist(hero, pot) > 2 ? 'Травы в сумке: котелок ' + AT8[side8(hero, pot)] : 'Сварите чай в котелке', more: onward.length ? onward[0] : '', ...home };
+    if (next) return { text: (next.id === chosen ? 'Идём: ' : next.seen ? 'Ещё травы: ' : 'Куда идти: ') + where(next), more: rest.length ? 'или ' + rest.join('  ') : '', ...lead };
     return { text: 'Все травы собраны', more: 'готовьтесь к налёту', ...home };
+  }
+  /* Звать ли к котелку: чая ещё нет или выйдет не слабее нынешнего и с новой травой. Остаток от прошлой варки не повод возвращаться. */
+  function worthBrewing(s) {
+    const now = s.camp.tea ? s.camp.tea.split('_') : [];
+    return brews(s).some((q) => q.herbs.length >= now.length && q.herbs.some((h) => !now.includes(h)));
   }
   /* Отметки волны. Если их ведёт логика (camp.round: { pot, guards, herb }), верим ей; иначе экран считает сам по событиям хода:
    * котелок не опрокинут, никто из стражи не сбит, ингредиент донесён до котелка (подошёл с мятой или сварил чай). */

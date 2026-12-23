@@ -2005,9 +2005,8 @@
   function speak(id, words) {
     const a = ally(id);
     if (!a || !words) return;
-    const head = goalBox.hidden ? 0 : (goalBox.offsetTop + goalBox.offsetHeight) * (canvas.width / (canvas.clientWidth || canvas.width)); // не под строкой цели
     const up = id === 'drake' && air; // говорит оттуда, где летит
-    effect(Fx.speech(up ? { get x() { return up.x; }, get y() { return up.y - up.lift - 0.5; } } : a, words, id === 'drake' ? '#f08bb0' : '#5f95ea', head), true);
+    effect(Fx.speech(up ? { get x() { return up.x; }, get y() { return up.y - up.lift - 0.5; } } : a, words, id === 'drake' ? '#f08bb0' : '#5f95ea'), true);
     log(Camp.NAMES[id] + ': «' + words + '»');
   }
   function strikePose(a) {
@@ -2078,9 +2077,9 @@
   const bar = el('button', { id: 'camp', type: 'button', hidden: true, onclick: () => { bar.blur(); if (!busy && run && run.camp && !run.over) potCard(); } }, ...Object.values(chips).map((c) => c.box));
   bar.setAttribute('aria-label', 'Состояние лагеря');
   $('stats').after(bar);
-  const goalBox = el('button', { id: 'goal', type: 'button', hidden: true, onclick: () => { goalBox.blur(); if (goalBox.look) lookFrom(goalBox.look); else afterWalk(openChart); } }, el('span'), el('small'));
+  const goalBox = el('button', { id: 'goal', type: 'button', hidden: true, onclick: () => { goalBox.blur(); if (goalBox.look) lookFrom(goalBox.look); else if (goalBox.chart) afterWalk(openChart); } }, el('span'), el('small'));
   let goalSign = '';
-  $('tags').before(goalBox);
+  bar.after(goalBox); // над полем, а не на нём: ни касаний, ни врагов не заслоняет
   const ARROW = ['....#...', '....##..', '#######.', '########', '#######.', '....##..', '....#...'];
   chips.raid.pic.append(icon(ARROW));
   let barSign = '';
@@ -2131,6 +2130,7 @@
     const marks = show.camp.raid.active && !show.over ? CampView.marks(show, wave) : []; // пока идёт волна, видно, что ещё в силе
     goalBox.hidden = !goal && !marks.length;
     goalBox.look = (goal && goal.look) || null;
+    goalBox.chart = !!(goal && goal.map);
     goalBox.className = ['calm', 'warn', 'alarm'][goal ? goal.level : 0] + (goal && goal.map ? ' map' : '');
     goalBox.style.borderLeftColor = goal && goal.zone ? CampView.ZONES[goal.zone].color : '';
     const line = JSON.stringify([goal && goal.text, goal && goal.more, marks]);
@@ -2284,14 +2284,7 @@
       el('img', { src: drawn(pic), alt: '' }), el('span', {}, el('b', { textContent: name }), el('small', { textContent: about })))));
   }
   /* Стрелки у края: враги, которых герой или союзники видят за экраном, кучками; цвета зоны — куда идти; значок со стрелкой — дым или свет находки. */
-  /* Место стрелки у края; строка цели её не закрывает. */
-  function edgeAt(box, p) {
-    const at = Fx.pointerAt(box, p, canvas.width, canvas.height);
-    if (!at || goalBox.hidden) return at;
-    const dpr = root.devicePixelRatio || 1;
-    const low = (goalBox.offsetTop + goalBox.offsetHeight) * dpr + at.r * 1.6;
-    return at.py < low && at.px < (goalBox.offsetLeft + goalBox.offsetWidth) * dpr + at.r * 1.6 ? { ...at, py: low } : at;
-  }
+  const edgeAt = (box, p) => Fx.pointerAt(box, p, canvas.width, canvas.height);
   const awayFoes = () => show.enemies.filter((e) => spotted(e) && (e.raid !== undefined || e.mode === 'chase' || !heroSees(e)) && e.alpha === undefined);
   function crowds(box) {
     const points = awayFoes().map((e) => ({ ...edgeAt(box, e), e })).filter((p) => p.px !== undefined);
