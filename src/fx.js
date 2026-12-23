@@ -318,16 +318,26 @@
     }
   }
 
-  /* Рисунок из строк с решётками, с тёмной обводкой. */
+  /* Рисунок из строк с решётками, с тёмной обводкой; готовый оттиск хранится. */
+  const stamps = new Map();
   function glyph(g, rows, x, y, size, color) {
     const u = Math.max(1, Math.round(size / rows.length));
-    const put = (dx, dy) => rows.forEach((row, j) => [...row].forEach((ch, i) => {
-      if (ch === '#') g.fillRect(Math.round(x) + i * u + dx, Math.round(y) + j * u + dy, u, u);
-    }));
-    g.fillStyle = '#0d0a0d';
-    for (const [dx, dy] of [[-u, 0], [u, 0], [0, -u], [0, u]]) put(dx, dy);
-    g.fillStyle = color;
-    put(0, 0);
+    const key = rows.join() + u + color;
+    let stamp = stamps.get(key);
+    if (!stamp) {
+      stamp = document.createElement('canvas');
+      stamp.width = (rows[0].length + 2) * u;
+      stamp.height = (rows.length + 2) * u;
+      const q = stamp.getContext('2d');
+      const put = (dx, dy) => rows.forEach((row, j) => [...row].forEach((ch, i) => { if (ch === '#') q.fillRect((i + 1) * u + dx, (j + 1) * u + dy, u, u); }));
+      q.fillStyle = '#0d0a0d';
+      for (const [dx, dy] of [[-u, 0], [u, 0], [0, -u], [0, u]]) put(dx, dy);
+      q.fillStyle = color;
+      put(0, 0);
+      if (stamps.size > 200) stamps.clear(); // размер меняется, пока поле приближают пальцами
+      stamps.set(key, stamp);
+    }
+    g.drawImage(stamp, Math.round(x) - u, Math.round(y) - u);
   }
 
   /* Рамка, значок приёма и счёт ходов — поверх фигур и темноты.

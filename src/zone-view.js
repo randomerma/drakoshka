@@ -35,7 +35,16 @@
 
     // ---------- предметы ----------
 
-    const props = () => (fx() ? ZoneFx.props(d.show) : []);
+    /* За кадр список нужен раз шесть: собираем однажды и забываем, как только кадр (или шаг показа) отработал. */
+    let ready = null;
+    const props = () => {
+      if (!fx()) return [];
+      if (!ready) {
+        ready = ZoneFx.props(d.show);
+        queueMicrotask(() => { ready = null; });
+      }
+      return ready;
+    };
     const kindOf = (p) => (p.name === 'cap_flat' ? 'cap_flat' : p.id);
     const covers = (p, c) => (p.id === 'plate' ? Math.max(Math.abs(p.x - c.x), Math.abs(p.y - c.y)) <= 1 : same(p, c));
     const ORDER = ['toad', 'vane', 'bubble', 'sack', 'cap', 'mound', 'plate'];

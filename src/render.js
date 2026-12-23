@@ -170,43 +170,76 @@
       const shift = Math.floor(noise(n, side, 'joint') * 5);
       const start = n * 13 + shift;
       if (along < start) n--;
-      return { n, joint: along === start, width: 7 + Math.floor(noise(n, side, 'width') * 4), tone: 0.82 + noise(n, side, 'tone') * 0.3 };
+      return { joint: along === start, width: 7 + Math.floor(noise(n, side, 'width') * 4), tone: 0.82 + noise(n, side, 'tone') * 0.3 };
     };
+    /* Камень зависит только от места вдоль края, зерно — от точки 2×2, трещины — от полосы в 8 точек: считаем их по разу, а не для каждой точки. */
+    const row = (from, side) => Array.from({ length: N }, (_, i) => stone(from * N + i, side));
+    const edges = []; // [камни вдоль края, сторона, расстояние до края, вдоль чего идут камни]
+    if (!open(0, -1)) edges.push({ stones: row(x, y * 4), side: 'top', d: (i, j) => j });
+    if (!open(0, 1)) edges.push({ stones: row(x, y * 4 + 1), side: 'bottom', d: (i, j) => N - 1 - j });
+    if (!open(-1, 0)) edges.push({ stones: row(y, x * 4 + 1002), side: 'left', d: (i) => i, down: true });
+    if (!open(1, 0)) edges.push({ stones: row(y, x * 4 + 1003), side: 'right', d: (i) => N - 1 - i, down: true });
+    for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { // внутренний угол
+      if (open(dx, dy) || !open(dx, 0) || !open(0, dy)) continue;
+      edges.push({ stones: row(x, 7), side: dy < 0 ? 'top' : 'bottom', d: (i, j) => Math.max(dx < 0 ? i : N - 1 - i, dy < 0 ? j : N - 1 - j) });
+    }
+    const flanks = edges.filter((e) => e.side === 'left' || e.side === 'right');
+    const lit = top !== far || flanks.length > 0;
+    const DARK = shade('#1b171c', 1);
+    const [LIP, LOW, MID] = ['#a29387', '#8d7f76', '#766b66'].map((c) => shade(c, 1));
+    const CLIFF = Array.from({ length: 16 }, (_, k) => shade('#6d5f5d', k / 9).map((v, n) => Math.max(v, VOID[n])));
+    const grains = new Float64Array(N * N / 4).fill(-1);
+    const grainAt = (i, j) => {
+      const k = (j >> 1) * (N / 2) + (i >> 1);
+      if (grains[k] < 0) grains[k] = noise((x * N + i) >> 1, (y * N + j) >> 1, 'rock');
+      return grains[k];
+    };
+    const cracks = new Map();
+    const strips = top === far ? [] : Array.from({ length: N / 8 }, (_, k) => Math.floor(noise((x * N >> 3) + k, 0, 'ledge') * 9));
+    const crackAt = (wx3, depth) => {
+      const level = (depth + wx3 * 5) >> 4;
+      const key = wx3 + ',' + level;
+      let v = cracks.get(key);
+      if (v === undefined) cracks.set(key, v = noise(wx3, level, 'crack'));
+      return v;
+    };
+    const data = image.data;
     for (let j = 0; j < N; j++) {
       for (let i = 0; i < N; i++) {
-        const wx = x * N + i;
-        const wy = y * N + j;
-        const edges = [];
-        if (!open(0, -1)) edges.push([j, stone(wx, y * 4), 'top']);
-        if (!open(0, 1)) edges.push([N - 1 - j, stone(wx, y * 4 + 1), 'bottom']);
-        if (!open(-1, 0)) edges.push([i, stone(wy, x * 4 + 1002), 'left']);
-        if (!open(1, 0)) edges.push([N - 1 - i, stone(wy, x * 4 + 1003), 'right']);
-        for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { // внутренний угол
-          if (open(dx, dy) || !open(dx, 0) || !open(0, dy)) continue;
-          edges.push([Math.max(dx < 0 ? i : N - 1 - i, dy < 0 ? j : N - 1 - j), stone(wx, 7), dy < 0 ? 'top' : 'bottom']);
-        }
-        const grain = noise(wx >> 1, wy >> 1, 'rock');
-        const rim = edges.filter(([d, s]) => d < s.width).sort((a, b) => a[0] - b[0])[0];
-        let color = VOID;
-        if (rim) {
-          const [d, s, side] = rim;
-          if (s.joint || d === s.width - 1) color = shade('#1b171c', 1);
-          else color = shade(d < 2 ? '#a29387' : side === 'bottom' && d > s.width - 4 ? '#8d7f76' : '#766b66', s.tone * (0.88 + grain * 0.24));
-        } else {
-          let light = 0;
-          if (top !== far) { // слоистый обрыв, уходящий в темноту
-            const depth = top + j;
-            const crack = noise(wx >> 3, (depth + (wx >> 3) * 5) >> 4, 'crack');
-            const ledge = (depth + Math.floor(noise(wx >> 3, 0, 'ledge') * 9)) % 15 === 0;
-            light = Math.max(0, 1 - depth / 84) ** 1.7 * (0.7 + crack * 0.45) * (ledge ? 0.45 : 1);
-          }
-          for (const [d, , side] of edges) if (side === 'left' || side === 'right') light = Math.max(light, (1 - d / 26) * 0.5);
-          light = Math.round(light * (0.85 + grain * 0.3) * 9) / 9;
-          if (light > 0) color = shade('#6d5f5d', light).map((v, k) => Math.max(v, VOID[k]));
+        let rim = null;
+        let s = null;
+        let d = far;
+        for (const e of edges) {
+          const away = e.d(i, j);
+          const st = e.stones[e.down ? j : i];
+          if (away < st.width && away < d) { rim = e; s = st; d = away; }
         }
         const q = (j * N + i) * 4;
-        for (let k = 0; k < 3; k++) image.data[q + k] = color[k];
-        image.data[q + 3] = 255;
+        let color = VOID;
+        let k = 1;
+        if (rim) {
+          if (s.joint || d === s.width - 1) color = DARK;
+          else {
+            color = d < 2 ? LIP : rim.side === 'bottom' && d > s.width - 4 ? LOW : MID;
+            k = s.tone * (0.88 + grainAt(i, j) * 0.24);
+          }
+        } else if (lit) {
+          let light = 0;
+          const depth = top + j;
+          if (top !== far && depth < 84) { // слоистый обрыв, уходящий в темноту
+            const ledge = (depth + strips[i >> 3]) % 15 === 0;
+            light = Math.max(0, 1 - depth / 84) ** 1.7 * (0.7 + crackAt((x * N + i) >> 3, depth) * 0.45) * (ledge ? 0.45 : 1);
+          }
+          for (const e of flanks) light = Math.max(light, (1 - e.d(i, j) / 26) * 0.5);
+          if (light > 0) {
+            const step = Math.round(light * (0.85 + grainAt(i, j) * 0.3) * 9);
+            if (step > 0) color = CLIFF[step];
+          }
+        }
+        data[q] = color[0] * k;
+        data[q + 1] = color[1] * k;
+        data[q + 2] = color[2] * k;
+        data[q + 3] = 255;
       }
     }
     g.putImageData(image, 0, 0);
@@ -830,7 +863,8 @@
     }
     function ahead(list, map) {
       if (state.map.seed !== map.seed || !wild) return;
-      for (const c of list.splice(0, 3)) chasmAt(c);
+      const until = performance.now() + 4; // не дольше четверти кадра за раз
+      while (list.length && performance.now() < until) chasmAt(list.shift());
       if (list.length) setTimeout(ahead, 30, list, map);
     }
 

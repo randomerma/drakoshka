@@ -108,15 +108,28 @@
   let styleNode = null;
   let instances = 0;
 
+  /* poly — вершины подряд: x, y, x, y… */
   function inside(x, y, poly) {
     let hit = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const [ax, ay] = poly[i];
-      const [bx, by] = poly[j];
-      if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) hit = !hit;
+    for (let i = 0, j = poly.length - 2; i < poly.length; j = i, i += 2) {
+      const ay = poly[i + 1];
+      const by = poly[j + 1];
+      if ((ay > y) !== (by > y) && x < (poly[j] - poly[i]) * (y - ay) / (by - ay) + poly[i]) hit = !hit;
     }
     return hit;
   }
+  /* Кубик крутится каждый кадр: грани и дальность вершин считаем один раз. */
+  const solids = new Map();
+  function solidOf(shape) {
+    if (!solids.has(shape)) {
+      solids.set(shape, {
+        polys: shape.faces.map(([ids]) => Float64Array.from(ids.flatMap((i) => shape.points[i]))),
+        reach: Math.max(...shape.points.map(([x, y]) => x * x + y * y)) + 1e-6,
+      });
+    }
+    return solids.get(shape);
+  }
+  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
   /* Пиксельный кубик: каждая точка поля относится к грани, границы граней — рёбра. */
   function drawDie(canvas, die, value, palette, angle, cracked) {
@@ -125,12 +138,13 @@
     const half = GRID / 2;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
-    const polys = shape.faces.map(([ids]) => ids.map((i) => shape.points[i]));
+    const { polys, reach } = solidOf(shape);
     const map = new Int8Array(GRID * GRID).fill(-1);
     for (let y = 0; y < GRID; y++) {
       for (let x = 0; x < GRID; x++) {
         const dx = (x + .5 - half) / RADIUS;
         const dy = (y + .5 - half) / RADIUS;
+        if (dx * dx + dy * dy > reach) continue;
         const u = dx * cos + dy * sin;
         const v = dy * cos - dx * sin;
         for (let f = 0; f < polys.length; f++) {
@@ -139,23 +153,25 @@
       }
     }
     const at = (x, y) => (x < 0 || y < 0 || x >= GRID || y >= GRID ? -1 : map[y * GRID + x]);
-    g.clearRect(0, 0, GRID, GRID);
+    const image = g.createImageData(GRID, GRID);
+    const [line, rib] = [rgb(palette.line), rgb(palette.edge)];
+    const tones = shape.faces.map(([, k]) => [k, k * .82].map((m) => palette.face.map((c) => Math.round(c * m))));
     for (let y = 0; y < GRID; y++) {
       for (let x = 0; x < GRID; x++) {
         const f = at(x, y);
         if (f < 0) continue;
         const outline = at(x - 1, y) < 0 || at(x + 1, y) < 0 || at(x, y - 1) < 0 || at(x, y + 1) < 0;
         const edge = at(x + 1, y) !== f || at(x, y + 1) !== f;
-        if (outline) g.fillStyle = palette.line;
-        else if (edge) g.fillStyle = palette.edge;
-        else {
-          // редкий крап — шероховатый камень
-          const k = shape.faces[f][1] * ((x * 7 + y * 13) % 17 === 0 ? .82 : 1);
-          g.fillStyle = 'rgb(' + palette.face.map((c) => Math.round(c * k)).join(',') + ')';
-        }
-        g.fillRect(x, y, 1, 1);
+        // редкий крап — шероховатый камень
+        const color = outline ? line : edge ? rib : tones[f][(x * 7 + y * 13) % 17 === 0 ? 1 : 0];
+        const q = (y * GRID + x) * 4;
+        image.data[q] = color[0];
+        image.data[q + 1] = color[1];
+        image.data[q + 2] = color[2];
+        image.data[q + 3] = 255;
       }
     }
+    g.putImageData(image, 0, 0);
     const [ax, ay] = shape.at;
     drawNumber(g, value, Math.round(half + (ax * cos - ay * sin) * RADIUS),
       Math.round(half + (ax * sin + ay * cos) * RADIUS), palette);
