@@ -4,13 +4,17 @@
  * NAMES                все имена из договора
  * draw(name)           рисунок 32x32 (canvas)
  * dress(name, img)     стражник из готового рисунка щитоносца: синий щит и плащ; null — перекрасить нельзя (страница открыта с диска)
+ * glow()               пятно холодного света (canvas): грибы низины и приметы
+ * title(g, text, x, y, size, color)   подпись с тёмной обводкой, по центру
+ * chart(state, view)   карта разведанного (canvas): view = { explored, zones, finds, chosen, wide }; зоны, где герой был, подписаны, остальные — «?»
  * files(root)          какие файлы запрашивать: сборка вписывает в <meta name="camp-art"> те, что есть; «?» — список неизвестен, пробуем все */
 (function (root) {
   'use strict';
 
   const N = 32;
   const NAMES = ['grass_1', 'grass_2', 'grass_3', 'path_1', 'forest_top', 'forest_front', 'reeds', 'puddle', 'tent', 'pot', 'pot_brewing', 'pot_cracked', 'pot_tipped',
-    'mint_bush', 'mint_bush_picked', 'item_mint', 'guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];
+    'mint_bush', 'mint_bush_picked', 'item_mint', 'honey_bush', 'honey_bush_picked', 'item_honey', 'glow_bush', 'glow_bush_picked', 'item_glow',
+    'rock_1', 'rock_2', 'rock_3', 'moss_1', 'moss_2', 'moss_3', 'crag_top', 'crag_front', 'mire_top', 'mire_front', 'flowers', 'stones', 'glowcaps', 'cart', 'cart_empty', 'sign_light', 'sign_smoke', 'guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];
   const GUARDS = ['guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];
   const noise = (x, y, k) => (root.MapGen.hashString(x + ',' + y + ',' + k) % 1000) / 1000;
 
@@ -74,6 +78,31 @@
     p.r(0, 0, N, N, '#070d09');
     for (const [x, y, r, dark] of [[8, 27, 9, 1], [25, 25, 9, 0], [16, 17, 10, 1], [2, 13, 9, 0], [28, 10, 9, 1], [11, 6, 9, 0]]) p.blob(x, y, r, r * 0.85, dark ? LEAF2 : LEAF);
   };
+  /* Обрывы: светлый сухой камень со слоями и трещинами. */
+  const rock = (k) => [(p) => {
+    p.r(0, 0, N, N, '#6f6557');
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const n = noise(x, y, 'rk' + k); if (n < 0.1) p.set(x, y, '#625849'); else if (n > 0.94) p.set(x, y, '#7f7464'); }
+    let y = 6 + k * 5;
+    for (let x = 0; x < N; x++) { if (noise(x, k, 'layer') < 0.3) y += noise(x, k, 'up') < 0.5 ? 1 : -1; if (k !== 2 || x < 18) { p.set(x, y, '#4d4438'); p.set(x, y + 1, '#85796a'); } }
+    if (k > 1) { p.line(22, 3, 17, 13, '#4d4438'); p.line(17, 13, 20, 20, '#4d4438'); }
+    for (let i = 0; i < k; i++) p.r(Math.floor(noise(i, k, 'px') * 28), Math.floor(noise(i, k, 'py') * 28), 3, 2, '#918574');
+  }, TILE];
+  /* Низина: сырой сине-лиловый мох. */
+  const moss = (k) => [(p) => {
+    p.r(0, 0, N, N, '#2b2f45');
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const n = noise(x, y, 'ms' + k); if (n < 0.14) p.set(x, y, '#232638'); else if (n > 0.93) p.set(x, y, '#3a4262'); }
+    for (let i = 0; i < 3 + k; i++) { const [x, y] = [Math.floor(noise(i, k, 'mx') * N), Math.floor(noise(i, k, 'my') * N)]; p.r(x, y, 4, 2, '#36405c'); p.r(x + 1, y - 1, 2, 1, '#43507a'); }
+    if (k > 1) for (const [x, y] of [[6, 22], [21, 9], [27, 26]].slice(0, k)) { p.set(x, y, '#7fe4ea'); p.set(x, y + 1, '#3d8f98'); }
+  }, TILE];
+  const CRAG = ['#3d362d', '#675c4e', '#9c8f7b'];
+  const MIRE = ['#141226', '#241f40', '#3a3262'];
+  const cap = (p, x, y, r) => { p.r(x - 1, y, 2, Math.max(3, r + 1), '#b9d6d2'); p.blob(x, y, r, Math.max(2, r * 0.6), ['#1f7f92', '#46c3d4', '#c4fbff']); p.r(x - r + 1, y + 1, r * 2 - 1, 1, '#bff8f4'); };
+  const comb = (p, x, y) => { p.r(x + 1, y, 3, 1, '#ffe9a0'); p.r(x, y + 1, 5, 3, '#ffc031'); p.r(x + 1, y + 4, 3, 1, '#b86f12'); p.r(x + 2, y + 2, 1, 1, '#8a4d0c'); };
+  const cartBody = (p) => {
+    p.r(3, 14, 25, 9, '#6b4526'); for (const y of [14, 17, 20]) p.r(3, y, 25, 1, '#9a683a'); p.r(3, 22, 25, 1, '#3f2714'); p.line(27, 20, 31, 27, '#8a5a30', 2);
+    p.blob(9, 25, 5, 5, ['#2b1a0e', '#7c4f2a', '#b5753a']); p.r(8, 24, 3, 3, '#2b1a0e');
+  };
+
   const POT = ['#17171b', '#33343d', '#6c7080'];
   const flames = (p, y) => { for (const [x, h] of [[8, 4], [12, 6], [16, 5], [20, 6], [23, 4]]) { p.r(x, y - h + 3, 2, h, '#e0561c'); p.r(x, y - h + 5, 2, h - 3, '#ffb53d'); } p.r(6, y + 3, 20, 2, '#5b321a'); p.r(9, y + 2, 14, 1, '#7c4723'); };
   const pot = (p, inside, shine) => {
@@ -122,6 +151,35 @@
     mint_bush: [(p) => { p.blob(16, 23, 13, 7, ['#17452c', '#25683f', '#358a55']); for (const [x, y] of [[7, 15], [13, 10], [19, 14], [25, 16], [16, 18]]) sprig(p, x, y, true); }],
     mint_bush_picked: [(p) => { p.blob(16, 26, 11, 4, ['#1b2a1e', '#27402c', '#33553a']); for (const x of [9, 14, 19, 23]) p.r(x, 20, 1, 5, '#4a5a3c'); }],
     item_mint: [(p) => { p.line(16, 30, 16, 6, '#2a7a4c', 2); for (const [x, y, rx, ry] of [[9, 22, 7, 4], [24, 21, 7, 4], [10, 13, 6, 4], [23, 12, 6, 4], [16, 5, 4, 5]]) p.blob(x, y, rx, ry, MINT); }],
+    /* Улей в расколотом камне: соты золотые, видно издали. */
+    honey_bush: [(p) => { p.blob(16, 20, 13, 11, CRAG); p.blob(16, 18, 9, 8, ['#8a4d0c', '#e09a1c', '#ffd35c']); for (const [x, y] of [[9, 13], [15, 11], [12, 17], [18, 16], [14, 22], [20, 21]]) comb(p, x, y); p.r(17, 26, 2, 4, '#ffc031'); for (const [x, y] of [[4, 6], [27, 8], [22, 3]]) { p.r(x, y, 2, 1, '#ffe14a'); p.set(x, y - 1, '#ffffff'); } }],
+    honey_bush_picked: [(p) => { p.blob(16, 21, 13, 10, CRAG); p.blob(16, 20, 8, 7, ['#1d140c', '#33241a', '#4a3524']); }],
+    item_honey: [(p) => { p.blob(16, 19, 10, 10, ['#a8640f', '#f0a820', '#ffe08a']); p.r(9, 6, 14, 4, '#c9b79c'); p.r(8, 9, 16, 2, '#8a5a30'); p.r(11, 15, 3, 6, '#fff3c0'); }],
+    glow_bush: [(p) => { p.blob(16, 27, 12, 4, MIRE); for (const [x, y, r] of [[9, 17, 5], [23, 15, 6], [16, 8, 7], [15, 22, 4]]) { p.r(x - 1, y, 3, 28 - y, '#a9cfd0'); cap(p, x, y, r); } }],
+    glow_bush_picked: [(p) => { p.blob(16, 27, 11, 3, MIRE); for (const [x, y] of [[9, 23], [16, 21], [22, 23]]) p.r(x, y, 2, 5, '#5a7276'); }],
+    item_glow: [(p) => { p.r(13, 14, 6, 15, '#c9e4e2'); p.r(17, 14, 2, 15, '#8fb5b8'); p.blob(16, 11, 12, 8, ['#1f7f92', '#46c3d4', '#c4fbff']); p.r(10, 8, 3, 2, '#ffffff'); p.r(19, 11, 3, 2, '#e6ffff'); }],
+    rock_1: rock(1), rock_2: rock(2), rock_3: rock(3), moss_1: moss(1), moss_2: moss(2), moss_3: moss(3),
+    crag_top: [(p) => { p.r(0, 0, N, N, '#332c25'); for (const [x, y, r] of [[8, 25, 9], [25, 26, 8], [16, 15, 9], [2, 11, 8], [28, 9, 9], [11, 4, 8]]) p.blob(x, y, r, r * 0.8, ['#2b251f', '#4a4137', '#63584a']); }, TILE],
+    crag_front: [(p) => {
+      p.r(0, 0, N, N, '#574d41');
+      for (const [y, c] of [[0, '#8c7f6c'], [1, '#756a59'], [9, '#3d352c'], [10, '#7d7160'], [18, '#362f27'], [19, '#6f6454'], [26, '#2e2821']]) p.r(0, y, N, 1, c);
+      for (const [x, y, h] of [[6, 1, 8], [21, 2, 7], [13, 10, 8], [28, 11, 7], [4, 19, 8], [18, 20, 7]]) { p.r(x, y, 1, h, '#332c25'); p.r(x + 1, y, 1, h, '#7d7160'); }
+      p.r(0, 29, N, 3, '#1f1a15');
+    }, { outline: false }],
+    mire_top: [(p) => { p.r(0, 0, N, N, '#0b0a16'); for (const [x, y, r] of [[8, 26, 9], [25, 25, 9], [16, 16, 10], [2, 12, 9], [28, 9, 9], [11, 5, 9]]) p.blob(x, y, r, r * 0.85, ['#100e1f', '#1b1832', '#2b2650']); }, TILE],
+    /* Край низины: корни-стволы в сизом мху. */
+    mire_front: [(p) => {
+      p.r(0, 0, N, N, '#08070f');
+      for (const [x, w] of [[2, 5], [11, 4], [19, 6], [28, 3]]) { p.r(x, 8, w, 24, '#2f2747'); p.r(x, 8, 1, 24, '#564a80'); p.r(x + w - 1, 8, 1, 24, '#191430'); p.r(x - 1, 29, w + 2, 3, '#241d3a'); }
+      for (const [x, y, r] of [[5, 5, 8], [27, 6, 8], [16, 7, 9]]) p.blob(x, y, r, r * 0.8, MIRE);
+    }, { outline: false }],
+    flowers: [(p) => { for (const [x, y, c] of [[6, 8, '#f4f0d8'], [20, 5, '#e88fb8'], [12, 20, '#f4f0d8'], [25, 22, '#ffd75c']]) { p.r(x + 1, y + 3, 1, 4, '#5f8a48'); p.r(x, y + 1, 3, 1, c); p.r(x + 1, y, 1, 3, c); p.set(x + 1, y + 1, '#c98a20'); } }, { outline: false }],
+    stones: [(p) => { for (const [x, y, r] of [[8, 12, 4], [22, 21, 5], [24, 8, 2]]) p.blob(x, y, r, r * 0.7, CRAG); }],
+    glowcaps: [(p) => { for (const [x, y, r] of [[9, 15, 5], [21, 10, 6], [23, 23, 4], [13, 25, 3]]) cap(p, x, y, r); }],
+    cart: [(p) => { cartBody(p); p.blob(11, 11, 6, 6, ['#7d6a4a', '#a89268', '#d2bd8e']); p.r(18, 7, 9, 8, '#8a5a30'); p.r(18, 7, 9, 1, '#c28a4e'); p.r(18, 11, 9, 1, '#5b321a'); p.r(22, 9, 2, 3, '#f0cd6a'); }],
+    cart_empty: [cartBody],
+    sign_light: [(p) => { for (const [a, b] of [[16, 3], [16, 27]]) p.r(a - 1, b, 2, 4, '#ffe49a'); p.r(3, 15, 4, 2, '#ffe49a'); p.r(25, 15, 4, 2, '#ffe49a'); for (const [x, y] of [[7, 7], [23, 7], [7, 23], [23, 23]]) p.r(x, y, 2, 2, '#f0b24a'); p.blob(16, 16, 7, 7, ['#f0a030', '#ffd35c', '#fffbe0']); }],
+    sign_smoke: [(p) => { const S = ['#6d6978', '#a6a2b0', '#dcd9e4']; p.blob(15, 27, 4, 4, S); p.blob(18, 20, 5, 4, S); p.blob(14, 13, 6, 5, S); p.blob(19, 6, 7, 5, S); }],
     guard_tikhon: [(p) => { guard(p); p.r(26, 6, 2, 13, '#dfe6ec'); p.r(24, 18, 6, 2, '#f0cd6a'); }],
     guard_tikhon_attack: [(p) => { guard(p, -2); p.r(20, 13, 12, 2, '#eef3f7'); p.r(20, 11, 2, 6, '#f0cd6a'); }],
     guard_tikhon_down: [(p) => {
@@ -180,11 +238,83 @@
     }
   }
 
+  let spot = null;
+  function glow() {
+    if (spot) return spot;
+    spot = document.createElement('canvas');
+    spot.width = spot.height = 64;
+    const g = spot.getContext('2d');
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, 'rgba(90,220,235,.5)');
+    grad.addColorStop(1, 'rgba(40,120,200,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    return spot;
+  }
+
+  function title(g, text, x, y, size, color) {
+    g.save();
+    g.font = '700 ' + Math.round(size) + 'px "Segoe UI", Roboto, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineJoin = 'round';
+    g.lineWidth = Math.max(3, size * 0.3);
+    g.strokeStyle = '#0d0a0d';
+    g.strokeText(text, x, y);
+    g.fillStyle = color;
+    g.fillText(text, x, y);
+    g.restore();
+  }
+
+  const PLAN = ['#6b5a45', '#4d6b40', '#3f6d82', '#8f8370', '#454d78']; // по кодам map.ground
+  function chart({ map, hero, camp }, { explored, zones, finds, chosen, wide }) {
+    const { ZONES } = root.CampView;
+    const s = Math.max(2, Math.floor(wide / map.w));
+    const canvas = document.createElement('canvas');
+    canvas.width = map.w * s;
+    canvas.height = map.h * s;
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#0b0d0b';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    const { FLOOR, CHASM } = root.MapGen;
+    map.tiles.forEach((t, c) => {
+      if (!explored[c] || (t !== FLOOR && t !== CHASM)) return;
+      g.fillStyle = t === CHASM ? '#1d1a22' : PLAN[map.ground[c]] || PLAN[1];
+      g.fillRect((c % map.w) * s, Math.floor(c / map.w) * s, s, s);
+    });
+    const at = (p) => [(p.x + 0.5) * s, (p.y + 0.5) * s];
+    const badge = (name, p, k) => { const [x, y] = at(p); g.imageSmoothingEnabled = false; g.drawImage(draw(name), x - k / 2, y - k / 2, k, k); };
+    const k = Math.max(16, canvas.width / 18);
+    for (const b of camp.bushes) if (!b.picked && explored[b.y * map.w + b.x]) badge('item_' + b.herb, b, k);
+    for (const f of finds) if (f.shown || (!f.done && explored[f.y * map.w + f.x])) badge('sign_' + f.sign, f, k);
+    badge('pot', camp.pot, k * 1.3);
+    const size = canvas.width / 23;
+    for (const z of zones) {
+      const r = map.zones.find((q) => q.id === z.id);
+      const [x, y] = at({ x: r.x + (r.w - 1) / 2, y: r.y + (r.h - 1) / 2 });
+      const { color } = ZONES[z.id];
+      if (z.id === chosen) { g.strokeStyle = color; g.lineWidth = Math.max(2, s / 2); g.strokeRect(r.x * s, r.y * s, r.w * s, r.h * s); }
+      if (!z.seen) { title(g, '?', x, y, size * 2, color); continue; }
+      g.font = '700 ' + Math.round(size) + 'px "Segoe UI", Roboto, sans-serif';
+      const half = g.measureText(z.name).width / 2 + 4;
+      title(g, z.name, Math.min(canvas.width - half, Math.max(half, x)), y, size, color);
+    }
+    const [x, y] = at(hero);
+    g.beginPath();
+    g.arc(x, y, k * 0.32, 0, 7);
+    g.lineWidth = k * 0.16;
+    g.strokeStyle = '#0d0a0d';
+    g.stroke();
+    g.fillStyle = '#7fb4e8';
+    g.fill();
+    return canvas;
+  }
+
   function files() {
     const meta = document.querySelector('meta[name="camp-art"]');
     const text = meta ? meta.content.trim() : '?';
     return text === '?' ? NAMES : text.split(/\s+/).filter((name) => NAMES.includes(name));
   }
 
-  root.CampArt = { NAMES, GUARDS, draw, dress, files };
+  root.CampArt = { NAMES, GUARDS, draw, dress, glow, title, chart, files };
 })(typeof self !== 'undefined' ? self : this);

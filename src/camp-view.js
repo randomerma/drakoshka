@@ -3,12 +3,14 @@
  *
  * sideTo(from, to)         сторона света, куда смотреть: 'n' | 'e' | 's' | 'w'
  * status(state)            { raid, pot, herbs, tea } — четыре ячейки верхней строки, каждая { big, small, tone, ... }
- * goal(state, seen)        { level: 0 | 1 | 2, text, look } | null: 0 — чем заняться, 1 — предупреждение, 2 — тревога; look — куда глянуть камере.
- *                          seen(p) — видна ли клетка: врага, которого не видит никто, экран не выдаёт
+ * goal(state, seen, zones, chosen)  { level: 0 | 1 | 2, text, more, look, to, zone, map } | null: 0 — чем заняться, 1 — предупреждение, 2 — тревога;
+ *                          look — куда глянуть камере, to — куда ведёт стрелка, zone — стрелка ведёт в эту зону, more — вторая строка, map — касание открывает карту.
+ *                          seen(p) — видна ли клетка: врага, которого не видит никто, экран не выдаёт. zones — Combat.zones(state), chosen — зона, выбранная игроком
+ * HERBS, ZONES             слова и цвета трав и зон; side8(from, to) — одна из восьми сторон
  * marks(state, own)       отметки волны [{ id, name, ok }]; tally(own, state, events) — свой счёт экрана, пока логика их не ведёт
  * nextXp(state), byLevel(table, level), levelNews(was, now, about, feat) — уровни 9–12 на экране
  * potView(pot, turn)       имя рисунка котелка
- * recipe(state)            травы для чая, который можно сварить сейчас, или null
+ * brews(state)             чаи, которые можно сварить сейчас: [{ herbs, tea, name, short, about }]; котелок занят — пусто
  * call(state)              { text, no } — подпись кнопки дракошки и почему нельзя (null — можно). Старое состояние без camp.call — нельзя
  * flight(camp, hero, from) куда дракошке лететь в этот ход: { x, y, lift } | null; from — откуда он возвращается (опустил героя).
  *                          На обратном пути героя и котелок собой не закрывает: держится сбоку
@@ -24,7 +26,18 @@
   const FROM = { n: 'с севера', e: 'с востока', s: 'с юга', w: 'с запада' };
   const AT = { n: 'на севере', e: 'на востоке', s: 'на юге', w: 'на западе' };
   const TURN = { n: -90, e: 0, s: 90, w: 180 }; // поворот стрелки, смотрящей вправо
-  const TEAS = { mint: { name: 'Мятный', short: 'лишний шаг', about: `Раз в ${C.mint.step} хода ваш шаг не тратит ход. Защита Тихона +${C.mint.ac}.` } };
+  const NAMES = { mint: ['Мятный', 'лишний шаг'], honey: ['Медовый', 'лечит'], glow: ['Светлый', 'видно дальше'],
+    honey_mint: ['Бодрящий', 'шаг, лечит'], glow_mint: ['Зоркий', 'шаг, свет'], glow_honey: ['Янтарный', 'лечит, свет'] };
+  /* Что даст чай — словами из чисел правил. */
+  const effect = ({ step, ac, heal, every, sight, hit }) => [step && `Раз в ${turns(step)} ваш шаг не тратит ход. Защита Тихона +${ac}.`,
+    heal && `Раз в ${turns(every)} лечит вас и Тихона на ${heal}.`, sight && `Видно на ${sight} клетки дальше, вы и Тихон попадаете чаще: +${hit}.`].filter(Boolean).join(' ');
+  const HERBS = { mint: { name: 'мята', of: 'мяты', color: '#8ff0b0' }, honey: { name: 'дикий мёд', of: 'мёда', color: '#ffc94d' }, glow: { name: 'светящийся гриб', of: 'грибов', color: '#7fe4ea' } };
+  const ZONES = { meadow: { color: '#8ff0b0' }, cliffs: { color: '#ffd9a0' }, lowland: { color: '#7fe4ea' } };
+  const AT8 = { ...AT, ne: 'на северо-востоке', se: 'на юго-востоке', sw: 'на юго-западе', nw: 'на северо-западе' };
+  const TURN8 = { ...TURN, ne: -45, se: 45, sw: 135, nw: -135 };
+  const SIGN8 = Object.fromEntries(['n↑', 'ne↗', 'e→', 'se↘', 's↓', 'sw↙', 'w←', 'nw↖'].map((q) => [q.slice(0, -1), q.slice(-1) + '\uFE0E'])); // FE0E — знаком, а не картинкой
+  const SIDES8 = ['e', 'se', 's', 'sw', 'w', 'nw', 'n', 'ne'];
+  const side8 = (from, to) => SIDES8[(Math.round(Math.atan2(to.y - from.y, to.x - from.x) / (Math.PI / 4)) + 8) % 8];
   const CALL_FROM = 6; // ближе к котелку дракошку не зовут
 
   const dist = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
@@ -34,6 +47,7 @@
   }
   /* 1 ход, 2 хода, 5 ходов. */
   const turns = (n) => n + ' ' + (n % 100 > 10 && n % 100 < 20 ? 'ходов' : n % 10 === 1 ? 'ход' : n % 10 > 1 && n % 10 < 5 ? 'хода' : 'ходов');
+  const TEAS = Object.fromEntries(Object.entries(NAMES).map(([id, [name, short]]) => [id, { name, short, about: effect(C.teas[id]) }]));
   const total = () => C.raid.waves.length;
   const raiders = (s) => s.enemies.filter((e) => e.raid !== undefined).length + s.camp.raid.coming.length;
 
@@ -44,13 +58,13 @@
         : { big: 'Налёт: ' + Math.max(0, raid.inTurns), small: FROM[raid.side], tone: raid.inTurns <= C.raid.warn ? 'warn' : '', turn: TURN[raid.side] },
       pot: { lives: pot.lives, max: C.pot.lives, tone: pot.threat ? 'bad' : pot.ready ? 'good' : '',
         small: pot.threat ? 'под ударом' : pot.ready ? 'чай готов' : pot.brewing ? 'варится: ' + pot.brewing.left : pot.lives < C.pot.lives ? 'треснул' : 'пуст' },
-      herbs: { big: '×' + (herbs.mint || 0), small: 'мята', tone: herbs.mint ? 'good' : '' },
+      herbs: { list: Object.keys(HERBS).filter((id) => herbs[id] !== undefined).map((id) => ({ id, n: herbs[id] })), tone: '' },
       tea: tea ? { big: TEAS[tea].name, small: TEAS[tea].short, tone: 'good' } : { big: 'Чая нет', small: 'ещё не пили', tone: '' },
     };
   }
 
-  function goal(s, seen = () => true) {
-    const { raid, pot, tea, herbs } = s.camp;
+  function goal(s, seen = () => true, zones = [], chosen = null) {
+    const { raid, pot } = s.camp;
     const { hero } = s;
     const far = dist(hero, pot);
     if (s.over) return null;
@@ -61,12 +75,26 @@
       return raid.n === 1 ? { level: 0, text: 'Не дайте опрокинуть котелок' } : null;
     }
     if (raid.inTurns <= C.raid.warn) return { level: 1, look: pot, text: 'Налёт ' + FROM[raid.side] + ' через ' + turns(raid.inTurns) + (far > 5 ? '. Пора к котелку' : '') };
-    if (pot.ready) return { level: 0, text: 'Чай готов: выпейте у котелка' };
-    if (raid.n > 0 || tea || pot.brewing) return null;
-    if (herbs.mint) return { level: 0, text: 'Сварите чай в котелке' };
-    const meadow = (s.map.zones || []).find((z) => z.id === 'meadow');
-    if (!meadow || s.camp.bushes.every((b) => b.picked)) return null;
-    return { level: 0, text: 'Соберите мяту: луг ' + AT[sideTo(pot, middle(meadow))], to: middle(meadow) };
+    return { level: 0, map: zones.length > 0, ...guide(s, zones, chosen) };
+  }
+  /* Спокойное время: чай, травы под рукой, а потом — куда идти. Сторона — от героя: туда же смотрит стрелка у края. */
+  function guide(s, zones, chosen) {
+    const { hero, camp: { pot }, map } = s;
+    const rect = (id) => (map.zones || []).find((z) => z.id === id);
+    const here = zones.find((z) => within(rect(z.id), hero));
+    const middleOf = (z) => (z.site ? middle(z.site) : middle(rect(z.id)));
+    const where = (z) => z.name + ' ' + AT8[side8(hero, middleOf(z))];
+    const other = zones.filter((z) => z !== here);
+    const next = other.find((z) => z.id === chosen) || other.find((z) => !z.seen) || other.find((z) => z.left > 0);
+    const rest = other.filter((z) => z !== next && !z.seen).map((z) => SIGN8[side8(hero, middleOf(z))] + ' ' + z.name);
+    const lead = next && { to: middleOf(next), zone: next.id };
+    const home = dist(hero, pot) > 2 ? { to: pot, zone: null } : {};
+    const onward = next ? [(next.id === chosen ? 'потом: ' : 'дальше: ') + where(next)] : [];
+    if (pot.ready) return { text: 'Чай готов: выпейте у котелка', more: '', ...home };
+    if (here && here.left && here.id !== chosen) return { text: here.name + ': осталось ' + HERBS[here.herb].of + ', кустов: ' + here.left, more: onward.join(''), ...lead };
+    if (brews(s).length && next !== other.find((z) => z.id === chosen)) return { text: dist(hero, pot) > 2 ? 'Травы в сумке: котелок ' + AT8[side8(hero, pot)] : 'Сварите чай в котелке', more: onward.length ? onward[0] : '', ...home };
+    if (next) return { text: (next.id === chosen ? 'Идём: ' : next.seen ? 'Там ещё растут травы: ' : 'Куда идти: ') + where(next), more: rest.length ? 'или ' + rest.join('  ') : '', ...lead };
+    return { text: 'Все травы собраны', more: 'готовьтесь к налёту', ...home };
   }
   /* Отметки волны. Если их ведёт логика (camp.round: { pot, guards, herb }), верим ей; иначе экран считает сам по событиям хода:
    * котелок не опрокинут, никто из стражи не сбит, ингредиент донесён до котелка (подошёл с мятой или сварил чай). */
@@ -100,6 +128,7 @@
       now.attacks > was.attacks && (BLOWS[now.attacks] || 'ударов: ' + now.attacks) + ' за ход', main(now) > main(was) && 'удар сильнее', feat && 'новая черта'].filter(Boolean);
   }
 
+  const within = (z, p) => !!z && p.x >= z.x && p.y >= z.y && p.x < z.x + z.w && p.y < z.y + z.h;
   const middle = (z) => ({ x: z.x + Math.floor(z.w / 2), y: z.y + Math.floor(z.h / 2) });
 
   function potView(pot, turn) {
@@ -108,11 +137,9 @@
     return pot.lives < C.pot.lives ? 'pot_cracked' : 'pot';
   }
 
-  function recipe(s) {
-    const { pot, herbs } = s.camp;
-    if (pot.brewing || pot.ready) return null;
-    const key = Object.keys(Camp.RECIPES).find((k) => k.split(',').every((h, i, all) => (herbs[h] || 0) >= all.filter((q) => q === h).length));
-    return key ? key.split(',') : null;
+  function brews(s) {
+    const { pot } = s.camp;
+    return pot.brewing || pot.ready ? [] : Camp.recipes(s.camp).map((q) => ({ ...q, ...TEAS[q.tea] }));
   }
 
   function call(s) {
@@ -165,5 +192,5 @@
     return out;
   }
 
-  return { FROM, AT, TURN, TEAS, CALL_FROM, byLevel, nextXp, levelNews, MARKS, freshMarks, tally, marks, sideTo, turns, total, status, goal, potView, recipe, call, flight, glide, wings, group };
+  return { FROM, AT, AT8, TURN, TURN8, TEAS, HERBS, ZONES, side8, CALL_FROM, byLevel, nextXp, levelNews, MARKS, freshMarks, tally, marks, sideTo, turns, total, status, goal, potView, brews, call, flight, glide, wings, group };
 });

@@ -104,17 +104,20 @@
   }
   const reached = (d) => d !== undefined && d >= 0 && Number.isFinite(d);
 
-  /* Шаги до ближайшей из целей; pass(c) — можно ли стоять на клетке. С миром w — по 8 направлениям, без него по 4. */
-  function field(goals, pass, w = null) {
+  /* Шаги до ближайшей из целей; pass(c) — можно ли стоять на клетке. С миром w — по 8 направлениям, без него по 4.
+   * Дальше, чем нужно, не считает: until — клетка, на которой можно остановиться (все, кто ближе к цели, уже посчитаны), limit — предел шагов. */
+  function field(goals, pass, w = null, until = -1, limit = Infinity) {
     const out = new Int16Array(N).fill(-1);
     const queue = [];
+    const sides = w ? 8 : 4;
     for (const g of goals) if (out[g] < 0) { out[g] = 0; queue.push(g); }
-    for (let q = 0; q < queue.length; q++) {
+    for (let q = 0; q < queue.length && (until < 0 || out[until] < 0) && out[queue[q]] < limit; q++) {
       const c = queue[q];
       const x = c % W;
-      for (let d = 0; d < (w ? 8 : 4); d++) {
-        const n = c + DIRS8[d][1] * W + DIRS8[d][0];
-        if (n < 0 || n >= N || out[n] !== -1 || Math.abs(n % W - x) > 1 || !pass(n) || (d > 3 && corner(w, c, n) >= 0)) continue;
+      for (let d = 0; d < sides; d++) {
+        const dx = DIRS8[d][0];
+        const n = c + DIRS8[d][1] * W + dx;
+        if (n < 0 || n >= N || out[n] !== -1 || x + dx < 0 || x + dx >= W || !pass(n) || (d > 3 && corner(w, c, n) >= 0)) continue;
         out[n] = out[c] + 1;
         queue.push(n);
       }
@@ -148,10 +151,12 @@
     const own = (c) => vacant(w, e, c);
     const ways = [(c) => base(c) && (own(c) || c === here), (c) => base(c) || c === here];
     if (w.s.swollen.length && !CARELESS.has(e.type)) ways.unshift((c) => c === here || (base(c) && own(c) && !blast(w, e, c))); // сперва в обход телец
+    const beside = around(w, here);
     for (const pass of ways) {
-      const f = field(goals, pass, w);
+      if (!goals.includes(here) && !beside.some((n) => goals.includes(n) || pass(n))) continue; // зажат: поле до него не дойдёт
+      const f = field(goals, pass, w, here);
       let best = -1;
-      for (const n of around(w, here)) {
+      for (const n of beside) {
         if (f[n] < 0 || !base(n) || !own(n) || blast(w, e, n) || seals(w, n)) continue;
         if (best < 0 || f[n] < f[best]) best = n;
       }
@@ -589,7 +594,7 @@
   function patrol(w, e) {
     if (!e.goal || walkGoal(w, e, 0)) {
       e.stuck = 0;
-      const f = field([cell(e.home)], terrain(w, e), w);
+      const f = field([cell(e.home)], terrain(w, e), w, -1, R.AI.patrolRadius);
       const spots = [];
       for (let c = 0; c < N; c++) if (f[c] >= 0 && f[c] <= R.AI.patrolRadius && !w.who[c]) spots.push(c);
       e.goal = spots.length ? point(w.pick(spots)) : null;
@@ -644,7 +649,7 @@
     const here = cell(e);
     if (isChoke(w, here)) return true;
     const land = terrain(w, e);
-    const f = field([here], (c) => land(c) && !w.who[c], w);
+    const f = field([here], (c) => land(c) && !w.who[c], w, -1, R.LARVA.plugRange);
     let best = -1;
     for (let c = W; c < N - W; c++) {
       if (f[c] < 1 || f[c] > R.LARVA.plugRange || !isChoke(w, c)) continue;
@@ -695,7 +700,7 @@
     const bodies = w.s.corpses.filter((k) => !k.owner);
     if (!bodies.length) return false;
     const land = terrain(w, e);
-    const f = field([cell(e)], land, w);
+    const f = field([cell(e)], land, w, -1, R.LARVA.smell);
     const body = bodies.map((k) => ({ k, d: f[cell(k)] })).filter((q) => q.d > 0 && q.d <= R.LARVA.smell).sort((a, b) => a.d - b.d || a.k.id - b.k.id)[0];
     return !!body && !!moveToward(w, e, [cell(body.k)]);
   }
@@ -776,7 +781,7 @@
     if (isChoke(w, here) && !e.sniped) return; // держит проём
     if (coverShooter(w, e)) return;
     const pass = terrain(w, e);
-    const mine = field([here], (c) => pass(c) && !w.who[c], w);
+    const mine = field([here], (c) => pass(c) && !w.who[c], w, -1, R.SHIELD.chokeRange);
     const his = field([cell(hero)], (c) => pass(c) || c === here, w);
     let best = -1;
     for (let c = W; c < N - W; c++) {

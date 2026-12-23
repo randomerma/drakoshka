@@ -7,7 +7,7 @@
   'use strict';
 
   const { MapGen, Content, Rules, Items, AI, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
-  const { Feats, Reading, Diary, Sound, Scenes, Camp, CampView } = root;
+  const { Feats, Reading, Diary, Sound, Scenes, Camp, CampView, CampArt } = root;
   const { WALL, FLOOR, CHASM } = MapGen;
   let W = MapGen.BASE_W; // размер карты забега, см. measure
   let H = MapGen.BASE_H;
@@ -102,7 +102,7 @@
     get corpses() { return show.corpses; },
     get beings() { return [...show.enemies.filter((e) => known(e) && !e.aloft).map(dressed), show.map.npc, show.map.dragon, ...campBeings()].filter(Boolean); },
     get flyer() { return flyer(); },
-    get flats() { return show.camp ? show.camp.bushes.map((b) => ({ x: b.x, y: b.y, name: b.picked ? 'mint_bush_picked' : 'mint_bush' })) : []; },
+    get flats() { return show.camp ? show.camp.bushes.map((b) => ({ x: b.x, y: b.y, name: b.herb + (b.picked ? '_bush_picked' : '_bush') })) : []; },
     get explored() { return explored; },
     get visible() { return visible; },
     get target() { return walk && walk.target; },
@@ -673,6 +673,7 @@
       if (ev.cause === 'potion') sound('potion');
       else if (/^(second_wind|clarity|shaman|phoenix)$/.test(ev.cause)) sound('magic');
       say(b, '+' + ev.amount, '#9fe07a', 0.5);
+      if (ev.cause === 'tea') return; // понемногу и часто: журнал и ходьбу не занимает
       if (ev.cause === 'phoenix' && ev.target !== 'hero') { effect(Fx.ring({ x: b.x, y: b.y }, 1.6, '#ffb53d', 800)); log(nameOf(ev.target) + ': встал снова', 'bad'); }
       log(nameOf(ev.target) + ': +' + ev.amount + ' здоровья', ev.target === 'hero' ? 'good' : '');
       await pause(120);
@@ -1730,16 +1731,26 @@
       sound('fire', loudness(ev.to));
       effect(Fx.burst({ ...ev.to }, ['#ffb53d', '#e0561c', '#fff0a8'], 14, 0.9));
     },
+    zone(ev) {
+      syncCamp('seen', 'zone');
+      if (chosen === ev.id) chosen = null;
+      const { name, herb } = zoneList().find((z) => z.id === ev.id);
+      banner(name, ev.first ? Texts.CAMP.grows + CampView.HERBS[herb].name : '');
+      log(name + (ev.first ? '. ' + Texts.CAMP.grows + CampView.HERBS[herb].name : ''));
+      Platform.buzz('tap');
+      campBar();
+    },
     herb(ev) {
       const { bushes, herbs } = show.camp;
+      const { name, color } = CampView.HERBS[ev.herb];
       const bush = bushes.find((b) => b.id === ev.bush);
       if (bush) bush.picked = true;
       herbs[ev.herb] = (herbs[ev.herb] || 0) + 1;
-      say(show.hero, '+1 мята', '#8ff0b0', 0.42);
-      effect(Fx.burst({ x: ev.x, y: ev.y }, ['#3fbf78', '#b4ffcf', '#1f6b45'], 14, 0.8));
+      say(show.hero, '+1 ' + name, color, 0.42);
+      effect(Fx.burst({ x: ev.x, y: ev.y }, [color, '#ffffff', '#1f6b45'], 14, 0.8));
       sound('item');
       Platform.buzz('good');
-      log(Texts.CAMP.herb, 'good');
+      log(Texts.CAMP.herb(name), 'good');
       campBar();
     },
     async brew() {
@@ -2067,12 +2078,34 @@
   const bar = el('button', { id: 'camp', type: 'button', hidden: true, onclick: () => { bar.blur(); if (!busy && run && run.camp && !run.over) potCard(); } }, ...Object.values(chips).map((c) => c.box));
   bar.setAttribute('aria-label', 'Состояние лагеря');
   $('stats').after(bar);
-  const goalBox = el('button', { id: 'goal', type: 'button', hidden: true, onclick: () => { goalBox.blur(); lookFrom(goalBox.look); } }, el('span'), el('small'));
+  const goalBox = el('button', { id: 'goal', type: 'button', hidden: true, onclick: () => { goalBox.blur(); if (goalBox.look) lookFrom(goalBox.look); else afterWalk(openChart); } }, el('span'), el('small'));
   let goalSign = '';
   $('tags').before(goalBox);
   const ARROW = ['....#...', '....##..', '#######.', '########', '#######.', '....##..', '....#...'];
   chips.raid.pic.append(icon(ARROW));
   let barSign = '';
+  let chosen = null;    // зона, которую игрок выбрал на карте: туда ведёт стрелка
+  let goalNow = null;   // цель, посчитанная последней: её же рисует стрелка у края
+  let zonesNow = [];
+  let zonesSign = '';
+  let signs = new Set(); // приметы находок, о которых уже сказано
+  /* Зоны с расстояниями: поиск пути, поэтому заново — только когда герой сошёл с места или сорвал куст. */
+  function zoneList() {
+    const sign = [game, show.turn, cellOf(show.hero), show.camp.seen, show.camp.bushes.filter((b) => b.picked).length].join();
+    if (sign !== zonesSign) { zonesSign = sign; zonesNow = Combat.zones(show); }
+    return zonesNow;
+  }
+  /* Примета показалась впервые: сказать словами. */
+  function newSigns() {
+    for (const f of Combat.finds(show)) {
+      if (!f.shown || signs.has(f.id)) continue;
+      signs.add(f.id);
+      if (sees(f)) continue;
+      const words = Texts.CAMP.signs[f.sign] + ' ' + CampView.AT8[CampView.side8(show.hero, f)];
+      hint(words, 3000);
+      log(words);
+    }
+  }
   /* Верхняя строка лагеря и цель под ней. */
   function campBar() {
     const on = !!show.camp;
@@ -2086,29 +2119,40 @@
       for (const [key, c] of Object.entries(chips)) {
         const q = s[key];
         c.box.className = 'chip ' + key + ' ' + q.tone;
-        c.small.textContent = q.small;
+        c.small.textContent = q.small || '';
         if (key === 'pot') c.big.replaceChildren(...Array.from({ length: q.max }, (_, i) => el('u', { className: i < q.lives ? 'on' : '' })));
+        else if (key === 'herbs') c.big.replaceChildren(...q.list.map(({ id, n }) => el('span', { className: n ? 'on' : '' }, el('img', { src: drawn('item_' + id), alt: '' }), String(n))));
         else c.big.textContent = q.big;
       }
       chips.raid.pic.style.transform = 'rotate(' + s.raid.turn + 'deg)';
-      bar.setAttribute('aria-label', `${s.raid.big}${show.camp.raid.active ? '' : ' ходов'}, ${s.raid.small}. Котелок: жизней ${s.pot.lives}, ${s.pot.small}. Мята: ${show.camp.herbs.mint || 0}. Чай: ${s.tea.big}, ${s.tea.small}`);
+      bar.setAttribute('aria-label', `${s.raid.big}${show.camp.raid.active ? '' : ' ходов'}, ${s.raid.small}. Котелок: жизней ${s.pot.lives}, ${s.pot.small}. ${s.herbs.list.map(({ id, n }) => CampView.HERBS[id].name + ': ' + n).join(', ')}. Чай: ${s.tea.big}, ${s.tea.small}`);
     }
-    const goal = CampView.goal(show, sees);
+    const goal = goalNow = CampView.goal(show, sees, zoneList(), chosen);
     const marks = show.camp.raid.active && !show.over ? CampView.marks(show, wave) : []; // пока идёт волна, видно, что ещё в силе
     goalBox.hidden = !goal && !marks.length;
     goalBox.look = (goal && goal.look) || null;
-    goalBox.className = ['calm', 'warn', 'alarm'][goal ? goal.level : 0];
-    const line = JSON.stringify([goal && goal.text, marks]);
+    goalBox.className = ['calm', 'warn', 'alarm'][goal ? goal.level : 0] + (goal && goal.map ? ' map' : '');
+    goalBox.style.borderLeftColor = goal && goal.zone ? CampView.ZONES[goal.zone].color : '';
+    const line = JSON.stringify([goal && goal.text, goal && goal.more, marks]);
     if (line === goalSign) return;
     goalSign = line;
     goalBox.firstChild.textContent = goal ? goal.text : '';
-    goalBox.lastChild.replaceChildren(...marks.map((m) => el('i', { className: m.ok ? 'ok' : '', textContent: m.name })));
+    goalBox.lastChild.replaceChildren(...(goal && goal.more ? [goal.more] : []), ...marks.map((m) => el('i', { className: m.ok ? 'ok' : '', textContent: m.name })));
   }
   /* Рисунки в карточках и счётчиках: файл, если он загружен, иначе нарисованный кодом. */
-  const drawn = (name) => { try { return view.loaded[name] || !view.sprites[name].toDataURL ? 'assets/textures/' + name + '.png' : view.sprites[name].toDataURL(); } catch { return MapRender.spare(name); } };
+  const urls = new WeakMap(); // перевод рисунка в адрес дорог, а рисунок не меняется
+  const drawn = (name) => {
+    const img = view.sprites[name];
+    if (urls.has(img)) return urls.get(img);
+    let url;
+    try { url = view.loaded[name] || !img.toDataURL ? 'assets/textures/' + name + '.png' : img.toDataURL(); } catch { url = MapRender.spare(name); }
+    if (img) urls.set(img, url);
+    return url;
+  };
   function campPictures() {
     chips.pot.pic.replaceChildren(el('img', { src: drawn('pot'), alt: '' }));
-    chips.herbs.pic.replaceChildren(el('img', { src: drawn('item_mint'), alt: '' }));
+    barSign = ''; // рисунки трав — в самой строке
+    campBar();
   }
   function lookFrom(p) {
     if (!p) return;
@@ -2119,13 +2163,70 @@
   }
 
   // ----- карточки и кнопки лагеря -----
-  const brewNow = () => { const herbs = CampView.recipe(run); return herbs && perform({ type: 'brew', herbs }); };
+  /* Один чай на выбор — ставим сразу, больше — спрашиваем какой. */
+  const brewNow = () => { const list = CampView.brews(run); return list.length > 1 ? askTea(list) : list.length && perform({ type: 'brew', herbs: list[0].herbs }); };
+  /* Окно поверх экрана: заголовок, содержимое и «Закрыть». */
+  let closeWindow = null;
+  function openWindow(cls, title, text, body) {
+    closeCard();
+    setAiming(null);
+    closeWindow = () => { closeWindow = null; closeChoice(); };
+    $('choice').replaceChildren(el('div', { className: cls }, el('header', {}, el('h2', { textContent: title }), ...(text ? [el('p', { textContent: text })] : [])),
+      el('div', { className: 'options' }, ...body), el('footer', {}, el('button', { type: 'button', textContent: 'Закрыть', onclick: () => closeWindow && closeWindow() }))));
+    $('choice').hidden = false;
+    $('app').inert = true;
+    $('choice').focus({ preventScroll: true });
+  }
+  function askTea(list) {
+    const at = performance.now();
+    const T = Texts.CAMP.brew;
+    openWindow('teas', T.title, run.camp.tea ? T.swap : T.one, list.map(({ herbs, name, about }) => el('button', { type: 'button', onclick: () => {
+      if (performance.now() - at < 350 && speed !== 'off') return; // случайное касание в момент появления
+      closeWindow();
+      perform({ type: 'brew', herbs });
+    } }, el('i', {}, ...herbs.map((h) => el('img', { src: drawn('item_' + h), alt: CampView.HERBS[h].name }))), el('span', {}, el('b', { textContent: name + ' чай' }), el('small', { textContent: about })))));
+  }
+  /* Герой в пути — остановить и открыть, когда ход доиграет. */
+  function afterWalk(then) {
+    if (!busy) return then();
+    queued = then;
+    if (walk) walk = null;
+    else afterBusy();
+    return null;
+  }
+  /* Карта разведанного и выбор, куда вести стрелку. */
+  function openChart() {
+    if (!run || !run.camp || run.over || run.choices.length) return;
+    const T = Texts.CAMP.chart;
+    const zones = zoneList();
+    const wide = Math.min(root.innerWidth - 48, 400, root.innerHeight - 350);
+    const map = CampArt.chart(show, { explored, zones, finds: Combat.finds(show), chosen: goalNow && goalNow.zone, wide: wide * (root.devicePixelRatio || 1) });
+    map.setAttribute('role', 'img');
+    map.setAttribute('aria-label', T.title);
+    map.style.width = wide + 'px';
+    openWindow('chart', T.title, T.text, [map, ...zones.map((z) => {
+      const side = CampView.side8(show.hero, z.entry);
+      const arrow = el('i');
+      arrow.style.transform = 'rotate(' + CampView.TURN8[side] + 'deg)';
+      const b = el('button', { type: 'button', onclick: () => {
+        chosen = z.id;
+        closeWindow();
+        save();
+        campBar();
+        view.dirty = true;
+        hint(T.led + z.name, 2500);
+      } }, arrow, el('span', {}, el('b', { textContent: z.name }), el('small', { textContent: T.row(z.way, CampView.HERBS[z.herb].name, z.left, z.seen) })));
+      b.style.setProperty('--zone', CampView.ZONES[z.id].color);
+      if (goalNow && goalNow.zone === z.id) b.setAttribute('aria-current', 'true');
+      return b;
+    })]);
+  }
   const drinkNow = () => perform({ type: 'drink_tea' });
   function potCard() {
     const T = Texts.CAMP.pot;
     const { pot, tea } = run.camp;
     const by = near(pot, run.hero);
-    const herbs = CampView.recipe(run);
+    const herbs = CampView.brews(run).length > 0;
     const list = [];
     if (by && pot.ready) list.push(['Выпить чай', drinkNow, true]);
     if (by && herbs) list.push(['Варить чай', brewNow, true]);
@@ -2172,18 +2273,28 @@
   function campButtons() {
     const list = [];
     if (run.camp && !run.over && !run.choices.length && !run.hero.freeStep && !run.hero.sweep && !aiming && near(run.camp.pot, run.hero)) {
-      const herbs = CampView.recipe(run);
-      if (run.camp.pot.ready) list.push(['Выпить чай', 'поднимет Тихона, даст лишний шаг', drinkNow, 'pot_brewing']);
-      else if (herbs) list.push(['Варить чай', 'мята: ' + herbs.length + ', ходов: ' + Rules.CAMP.brew, brewNow, 'item_mint']);
+      const teas = CampView.brews(run);
+      const { ready } = run.camp.pot;
+      if (ready) list.push(['Выпить чай', CampView.TEAS[ready].name + ': ' + CampView.TEAS[ready].short, drinkNow, 'pot_brewing']);
+      else if (teas.length > 1) list.push(['Варить чай', 'на выбор: ' + teas.length + ', ходов: ' + Rules.CAMP.brew, brewNow, 'pot']);
+      else if (teas.length) list.push(['Варить чай', teas[0].name + ': ' + teas[0].short + ', ходов: ' + Rules.CAMP.brew, brewNow, 'item_' + teas[0].herbs[0]]);
     }
     campRow.hidden = !list.length;
     campRow.replaceChildren(...list.map(([name, about, go, pic]) => el('button', { type: 'button', onclick: (e) => { if (e.detail) document.activeElement.blur(); if (!busy) go(); } },
       el('img', { src: drawn(pic), alt: '' }), el('span', {}, el('b', { textContent: name }), el('small', { textContent: about })))));
   }
-  /* Стрелки у края: враги, которых герой или союзники видят за экраном, кучками; зелёная — к мяте, пока её не нашли. */
+  /* Стрелки у края: враги, которых герой или союзники видят за экраном, кучками; цвета зоны — куда идти; значок со стрелкой — дым или свет находки. */
+  /* Место стрелки у края; строка цели её не закрывает. */
+  function edgeAt(box, p) {
+    const at = Fx.pointerAt(box, p, canvas.width, canvas.height);
+    if (!at || goalBox.hidden) return at;
+    const dpr = root.devicePixelRatio || 1;
+    const low = (goalBox.offsetTop + goalBox.offsetHeight) * dpr + at.r * 1.6;
+    return at.py < low && at.px < (goalBox.offsetLeft + goalBox.offsetWidth) * dpr + at.r * 1.6 ? { ...at, py: low } : at;
+  }
   const awayFoes = () => show.enemies.filter((e) => spotted(e) && (e.raid !== undefined || e.mode === 'chase' || !heroSees(e)) && e.alpha === undefined);
   function crowds(box) {
-    const points = awayFoes().map((e) => ({ ...Fx.pointerAt(box, e, canvas.width, canvas.height), e })).filter((p) => p.px !== undefined);
+    const points = awayFoes().map((e) => ({ ...edgeAt(box, e), e })).filter((p) => p.px !== undefined);
     return CampView.group(points, box.s * 1.1);
   }
   function paintCamp(g, box) {
@@ -2204,10 +2315,38 @@
     }
     for (const e of show.enemies) if (e.warm && spotted(e)) Fx.badge(g, box, e, '~', '#ffb53d');
     for (const q of crowds(box)) Fx.crowd(g, box, { px: q.px, py: q.py, r: q.first.r }, q.first.e, q.n, heroSees(q.first.e) ? '#ff5a3c' : '#ff9a3d');
-    const edge = (p, color) => { const at = Fx.pointerAt(box, p, canvas.width, canvas.height); if (at) Fx.crowd(g, box, at, p, 1, color); };
+    const edge = (p, color) => { const at = edgeAt(box, p); if (at) Fx.crowd(g, box, at, p, 1, color); };
     if (pot.threat && (paintTime === 0 || Math.sin(paintTime / 120) > -0.4)) edge(pot, '#ffffff');
-    const goal = CampView.goal(show, sees);
-    if (goal && goal.to) edge(goal.to, '#8ff0b0');
+    if (goalNow && goalNow.to) edge(goalNow.to, goalNow.zone ? CampView.ZONES[goalNow.zone].color : '#8ff0b0');
+    paintSigns(g, box);
+    const dpr = root.devicePixelRatio || 1;
+    if (box.s < 20 * dpr) for (const z of zonesNow) { // карту отдалили: имена зон, где герой уже был
+      const r = z.seen && show.map.zones.find((q) => q.id === z.id);
+      if (r) CampArt.title(g, z.name, box.ox + (r.x + r.w / 2) * box.s, box.oy + (r.y + r.h / 2) * box.s, 14 * dpr, CampView.ZONES[z.id].color);
+    }
+  }
+  /* Находки издали: дым или свет поднимается над темнотой, а за краем экрана — значок и стрелка. */
+  const signsAway = (box) => Combat.finds(show).filter((f) => f.shown && !sees(f)).map((f) => ({ f, at: edgeAt(box, f) }));
+  const signSpot = (box, { f, at }) => { // значок чуть глубже стрелки
+    const a = Math.atan2(at.y - at.py, at.x - at.px);
+    return { px: at.px - Math.cos(a) * box.s * 0.55, py: at.py - Math.sin(a) * box.s * 0.55, f };
+  };
+  function paintSigns(g, box) {
+    for (const q of signsAway(box)) {
+      const img = view.sprites['sign_' + q.f.sign];
+      if (q.at) {
+        const { px, py } = signSpot(box, q);
+        const k = box.s * 0.7;
+        Fx.crowd(g, box, q.at, q.f, 1, q.f.sign === 'light' ? '#ffd35c' : '#cfcbd8');
+        g.drawImage(img, px - k / 2, py - k / 2, k, k);
+        continue;
+      }
+      const k = box.s * 1.15;
+      const wave1 = paintTime ? Math.sin(paintTime / 380 + q.f.x) : 0;
+      g.globalAlpha = 0.8 + wave1 * 0.15;
+      g.drawImage(img, box.ox + (q.f.x + 0.5) * box.s - k / 2 + (q.f.sign === 'smoke' ? wave1 * box.s * 0.05 : 0), box.oy + (q.f.y + 0.5) * box.s - k * (q.f.sign === 'smoke' ? 0.9 : 0.6), k, k);
+      g.globalAlpha = 1;
+    }
   }
 
   /* Первая встреча: босс звучит один раз, элита рычит. */
@@ -2355,7 +2494,7 @@
     const seen = new Map(show && show.floor === run.floor ? noted : []);
     const now = Combat.visible(run);
     for (const e of run.enemies) if (e.disguised && inside(e.x, e.y) && now[cellOf(e)]) seen.set(e.id, cellOf(e));
-    Platform.writeSave({ state: run, explored: known.join(''), talked, noted: [...seen], tipped: [...tipped], ...(run.camp ? { wave: earned } : {}) }, !!run.camp);
+    Platform.writeSave({ state: run, explored: known.join(''), talked, noted: [...seen], tipped: [...tipped], ...(run.camp ? { wave: earned, chosen } : {}) }, !!run.camp);
   }
 
   function afterwards(events) {
@@ -2374,6 +2513,7 @@
       save();
       talk();
     }
+    if (run.camp) newSigns();
     listen();
   }
   /* Прочитанная записка: текст, исход и что от него осталось. */
@@ -2606,7 +2746,7 @@
       return foe.mode === 'deal' ? askDeal(foe) : perform({ type: 'attack', x: c.x, y: c.y });
     }
     if (clueAt(c) && !crackAt(c)) return hint(Texts.CLUES[clueAt(c).what]);
-    if (!explored[cellOf(c)]) return hint('Эта часть этажа ещё не разведана');
+    if (!explored[cellOf(c)]) return hint(show.camp ? Texts.CAMP.dark : 'Эта часть этажа ещё не разведана');
     const tile = show.map.tiles[cellOf(c)];
     if (tile === CHASM) return hint('Пропасть. Не пройти, но стрелы пролетают');
     if (isLever(c)) return goTo({ x: c.x, y: c.y + 1 }, () => pullLever(c));
@@ -3095,13 +3235,13 @@
     const options = el('div', { className: 'options' }, ...list);
     options.setAttribute('role', 'radiogroup');
     $('choice').replaceChildren(el('div', {}, el('header', {}, el('h2', { textContent: title }),
-      el('p', { textContent: isItem ? (single ? 'Что сделать с вещью?' : 'Одна вещь из трёх') : isGift ? 'Выберите один дар' : 'Выберите одну черту' + (feats > 1 ? ', потом ещё: ' + (feats - 1) : '') })),
+      el('p', { textContent: isItem ? (single ? 'Что сделать с вещью?' : choice.options.length === 2 ? 'Одна вещь из двух' : 'Одна вещь из трёх') : isGift ? 'Выберите один дар' : 'Выберите одну черту' + (feats > 1 ? ', потом ещё: ' + (feats - 1) : '') })),
     options, el('footer', {}, ...(isItem ? [worn] : []), row)));
     $('choice').hidden = false;
     $('app').inert = true;
     $('choice').focus({ preventScroll: true });
   }
-  function closeChoice() { $('choice').hidden = true; $('choice').replaceChildren(); $('app').inert = false; }
+  function closeChoice() { closeWindow = null; $('choice').hidden = true; $('choice').replaceChildren(); $('app').inert = false; }
 
   let afterCard = null; // что открыть, когда карточку закроют
   function closeCard() {
@@ -3468,6 +3608,8 @@
     if (show.camp) {
       const q = crowds(box).find((o) => Math.hypot(p.x - o.px, p.y - o.py) <= o.first.r * 2);
       if (q) { lookFrom(q.first.e); return true; }
+      const sign = signsAway(box).filter((o) => o.at).find((o) => { const m = signSpot(box, o); return Math.hypot(p.x - m.px, p.y - m.py) <= box.s * 0.6; });
+      if (sign) { lookFrom(sign.f); hint(Texts.CAMP.signs[sign.f.sign]); return true; }
     }
     for (const e of show.enemies) {
       if (!spotted(e) || ((e.mode !== 'chase' || e.type === 'larva') && !targets.has(e.id) && !aiming)) continue;
@@ -3509,6 +3651,7 @@
     if (e.code === 'KeyM') return e.repeat ? undefined : muteAll();
     if (e.code === 'Escape') {
       if (!$('sheet').hidden) closeSheet();
+      else if (closeWindow && !$('choice').hidden) closeWindow();
       else { closeCard(); setAiming(null); }
       return;
     }
@@ -3601,7 +3744,7 @@
     const main = el('img', { src: drawn(over.ending === 'pot' ? 'pot_tipped' : over.ending === 'camp' ? 'guard_tikhon' : hero.kind === 'bow' ? 'hero_bow' : 'hero'), alt: '', className: 'main', draggable: false });
     overlay((won ? 'win' : 'lose') + (over.ending === 'pot' ? ' still' : ''), [el('div', { className: 'scene' }, main), el('h1', { textContent: T.title }),
       el('p', { textContent: over.ending ? T.text : (Texts.DEATHS[over.cause] || 'Враги оказались сильнее') + '. ' + T.text }),
-      el('dl', { className: 'score' }, ...row('Налётов отбито', beaten + ' из ' + CampView.total()), ...row('Котелок выдержал бы ещё', camp.pot.lives), ...(results.length ? row('Отметок за волны', results.reduce((n, r) => n + (r.marks || []).filter((m) => m.ok).length, 0) + ' из ' + 3 * CampView.total()) : []), ...row('Мяты собрано', camp.bushes.filter((b) => b.picked).length + ' из ' + camp.bushes.length), ...row('Врагов', Math.floor(foes)), ...row('Ходов', over.turn)),
+      el('dl', { className: 'score' }, ...row('Налётов отбито', beaten + ' из ' + CampView.total()), ...row('Котелок выдержал бы ещё', camp.pot.lives), ...(results.length ? row('Отметок за волны', results.reduce((n, r) => n + (r.marks || []).filter((m) => m.ok).length, 0) + ' из ' + 3 * CampView.total()) : []), ...row('Трав собрано', camp.bushes.filter((b) => b.picked).length + ' из ' + camp.bushes.length), ...row('Врагов', Math.floor(foes)), ...row('Ходов', over.turn)),
       el('div', { className: 'buttons' }, bigButton('Ещё раз', showTrial, true), bigButton('В меню', showTitle))]);
   }
 
@@ -3823,6 +3966,9 @@
     carrying = false;
     air = home = null;
     wave = earned = { ...CampView.freshMarks(), ...marks.wave };
+    chosen = CampView.ZONES[marks.chosen] ? marks.chosen : null;
+    signs = new Set();
+    closeWindow = null;
     /* В старых сохранениях пометок нет: там мимик ещё не умел прятаться заново, и разведанный значит увиденный. */
     noted = new Map(marks.noted || run.enemies.filter((e) => e.disguised && known[cellOf(e)]).map((e) => [e.id, cellOf(e)]));
     show = copy(run);

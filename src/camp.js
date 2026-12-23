@@ -2,10 +2,10 @@
  * Работает, только когда есть state.camp; размеров карты не знает, клетки считает через AI.cell и AI.point. Числа — Rules.CAMP.
  * Подключать после ai.js и items.js, до combat.js. Браузер: глобал Camp. Node: require('./camp.js').
  *
- * init(state, rng) создаёт state.camp: места берёт из state.map.camp = { pot, post, drake, bushes: [{ x, y, herb }] } и map.gates = [{ side, x, y }].
+ * init(state, rng) создаёт state.camp: места берёт из state.map.camp = { pot, post, drake, bushes: [{ x, y, herb }] } и map.gates = [{ side, x, y }], слизь — из map.goo.
  *   rng — любой с int(от, до). Сверх договора в state.camp лежат: pot.threat { by, x, y } | null — кто и откуда замахнулся на котелок;
  *   pot.tippedAt — ход последнего удара; raid.coming [вид] — кто ещё не вошёл; ally.postAt — ход последнего приказа; drake.cd — ходов до огня;
- *   steppedAt — ход последнего лишнего шага; call { ready, phase: null | 'to' | 'back', left } — полёт дракошки. Номера: 'pot', 'tikhon', 'drake'; у кустов 'bush1'...
+ *   steppedAt — ход последнего лишнего шага; teaAt — ход, когда выпит чай; seen [id] — зоны, где герой уже был; zone — в какой был последней, в лагере null; call { ready, phase: null | 'to' | 'back', left } — полёт дракошки. Номера: 'pot', 'tikhon', 'drake'; у кустов 'bush1'...
  *
  * ПОРЯДОК ХОДА: действие героя → раздутые тельца → союзники (сперва Тихон, потом дракошка) → враги → огонь и прочая среда → часы лагеря
  *   (варка, конец налёта, счётчик, выход врагов из ворот). Союзники раньше врагов: замахнувшегося на котелок успевает остановить и герой, и Тихон.
@@ -37,6 +37,15 @@
  * СТРАЖА. Пост — только внутри зоны camp (map.zones; на картах без зон — где угодно). Сходит с поста лишь к врагу не дальше guard клеток от поста,
  *   сам дальше не отходит; нет такого врага — сразу назад, даже если рядом стоит другой.
  *
+ * ЗОНЫ, НАХОДКИ, ЧАЙ. Договор карты — шапка camp-map.js; числа — Rules.CAMP.zones, teas, chests. На старых картах зон с именами и находок нет.
+ *   zones(w) → [{ id, name, herb, side, entry, site, steps, way, seen, left }] — side: 'n','ne','e'... от котелка; steps — от котелка, way — от героя
+ *     до входа шагами, null — не пройти; seen — уже был; left — несорванных кустов. Порядок: ближние к герою первыми. Наружу — Combat.zones(state).
+ *   finds(state) → [{ id, kind, x, y, sign, best?, done, shown }] — done: взято; shown: пора рисовать примету издали. Наружу — Combat.finds(state).
+ *   recipes(camp) → [{ herbs, tea }] — что можно сварить из сумки прямо сейчас (занят ли котелок, не смотрит): сперва чай из одной травы.
+ *   Сундук в лагере открывает loot: вещь на выбор (offer_choice, from: 'chest'), у брошенного воза — золото и зелье. За охрану награды нет.
+ *   Лечит чай событием heal { cause: 'tea' }, герою и стражникам; событие zone { id, first } — герой вошёл в зону; снова оно будет, когда он
+ *   придёт из другой зоны или из лагеря.
+ *
  * ДЕЙСТВИЯ (исполняет Combat.act): post { ally, x, y }, brew { herbs }, drink_tea, call. Отказы (invalid): no_ally, bad_post, out_of_camp, no_sight, post_spent, not_by_pot,
  *   pot_busy (варится или готовый чай не выпит), no_herb, no_recipe, no_tea, call_busy (уже летит), call_spent, call_near; для ударов и толчков — ally и pot.
  * СОБЫТИЯ — в договоре. drake_call { left } — один раз, drake_back { to } — когда сел; warm — один раз, сверх договора left; угли — обычное tip. Сверх него: у ally_hurt ещё cause и who, у ally_up — hp, у raid_warn — n; выход врагов — spawn { cause: 'raid' };
@@ -53,8 +62,9 @@
   const xy = (p) => ({ x: p.x, y: p.y });
   const NAMES = { pot: 'Котелок', tikhon: 'Тихон', drake: 'Дракошка' };
   const ours = (id) => id === 'tikhon' || id === 'drake';
-  /* Рецепты: травы по алфавиту → чай. */
-  const RECIPES = { mint: 'mint' };
+  /* Рецепты: травы по алфавиту → чай, он же ключ Rules.CAMP.teas. */
+  const RECIPES = Object.fromEntries(Object.keys(C.teas).map((tea) => [tea.split('_').join(), tea]));
+  const teaOf = (state) => (state.camp && C.teas[state.camp.tea]) || {};
   const SHOOTERS = new Set(['skeleton_archer', 'shaman']);
   const STRAIGHT = new Set(['larva', 'shieldbearer']); // отвлечённые идут прямо, а не занимают узкие места
   const AIMED = new Set(['aim', 'hook', 'pounce', 'tongue', 'chain', 'charge']); // приёмы в одного героя, не по площади
@@ -68,7 +78,8 @@
       pot: { id: 'pot', ...xy(at.pot), lives: C.pot.lives, brewing: null, ready: null, threat: null, tippedAt: null },
       tea: null,
       steppedAt: null,
-      herbs: { mint: 0 },
+      teaAt: null,
+      herbs: Object.fromEntries(['mint', ...at.bushes.map((b) => b.herb)].map((h) => [h, 0])),
       bushes: at.bushes.map((b, i) => ({ id: 'bush' + (i + 1), ...xy(b), herb: b.herb, picked: false })),
       raid: { n: 0, inTurns: C.raid.first, side: sideFor(gates, null, rng), active: false, coming: [] },
       allies: [{ ...ally('tikhon', 'guard_tikhon', at.post, C.tikhon), postAt: null }, { ...ally('drake', 'drake', at.drake, C.drake), cd: 0 }],
@@ -77,7 +88,10 @@
       fresh: false,
       results: [],
       steeled: false,
+      seen: [],
+      zone: null,
     };
+    if (state.map.goo) state.goo = state.map.goo.map((p) => ({ ...xy(p), left: C.goo }));
     state.enemies.forEach(harden); // обитателей луга поставили до лагеря
     return state;
   }
@@ -98,6 +112,7 @@
       allies: c.allies.map((a) => ({ ...a, post: { ...a.post } })),
       call: c.call ? { ...c.call } : freshCall(), // в старых сохранениях полёта и отметок нет
       round: c.round ? { ...c.round } : freshRound(), fresh: !!c.fresh, results: (c.results || []).slice(), steeled: !!c.steeled,
+      seen: (c.seen || []).slice(), zone: c.zone || null, teaAt: c.teaAt === undefined ? null : c.teaAt,
     };
   }
 
@@ -138,7 +153,13 @@
   const find = (w, id) => w.s.camp.allies.find((a) => a.id === id);
   const guards = (w) => w.s.camp.allies.filter((a) => a.type !== 'drake');
   const standing = (w) => guards(w).filter((a) => !a.down);
-  const acOf = (state, a) => a.ac + (state.camp.tea === 'mint' ? C.mint.ac : 0);
+  const acOf = (state, a) => a.ac + (teaOf(state).ac || 0);
+  const sight = (state) => R.AI.sight + (teaOf(state).sight || 0);
+  /* Прибавки героя: записки и чай. */
+  function mind(state, bonuses) {
+    const { hit } = teaOf(state);
+    return hit ? { ...bonuses, hit: bonuses.hit + hit } : bonuses;
+  }
   const say = (w, who, line) => w.emit({ kind: 'ally_line', who, line });
 
   /* Общее зрение: дополнить поле зрения героя тем, что видят союзники на ногах. */
@@ -174,7 +195,7 @@
     const base = land(w);
     const ok = (c) => base(c) && fits(c);
     for (const pass of [(c) => c === here || (ok(c) && !w.who[c]), (c) => c === here || ok(c)]) { // не обойти стоящих — хотя бы ближе
-      const f = AI.field([goal], pass, w);
+      const f = AI.field([goal], pass, w, here);
       if (f[here] < 0) continue;
       const next = around(w, here).filter((c) => f[c] >= 0 && f[c] < f[here] && ok(c) && !w.who[c]).sort((p, q) => f[p] - f[q] || p - q)[0];
       if (next !== undefined) { put(w, a, point(next)); return true; }
@@ -212,7 +233,7 @@
   function strike(w, a, e) {
     a.face = AI.dirTo(a, e);
     w.emit({ kind: 'ally_attack', id: a.id, target: e.id });
-    const outcome = w.attackRoll(a.id, e.id, C.tikhon.atk, w.armor(e, a), e.open ? 1 : 0);
+    const outcome = w.attackRoll(a.id, e.id, C.tikhon.atk + (teaOf(w.s).hit || 0), w.armor(e, a), e.open ? 1 : 0);
     if (outcome === 'miss') return;
     const [n, sides, plus] = C.tikhon.dmg;
     w.hurtEnemy(e, w.dice('damage', a.id, e.id, [outcome === 'crit' ? n * 2 : n, sides, plus]), 'guard', a.id);
@@ -555,6 +576,7 @@
     if (!camp || w.s.over) return;
     settle(w);
     const { pot, raid } = camp;
+    enterZone(w);
     if (camp.fresh && near(w, w.s.hero, pot)) Object.assign(camp, { fresh: false, round: { ...camp.round, herb: true } });
     const flying = camp.call.phase !== null; // пока его нет, варка стоит
     flight(w);
@@ -564,6 +586,8 @@
       w.emit({ kind: 'brew_ready', tea: pot.ready });
       say(w, 'drake', 'ready');
     }
+    const { heal, every } = teaOf(w.s);
+    if (heal && camp.teaAt !== null && w.s.turn > camp.teaAt && (w.s.turn - camp.teaAt) % every === 0) for (const b of [w.s.hero, ...standing(w)]) w.restore(b, heal, 'tea', b.id || 'hero');
     if (raid.active) {
       if (raid.coming.length) enter(w);
       else if (!w.s.enemies.some((e) => e.raid !== undefined)) endRaid(w);
@@ -586,7 +610,7 @@
     const { raid, allies, pot } = w.s.camp;
     const gates = w.s.map.gates.filter((g) => g.side === raid.side).map(cell);
     const pass = (c) => w.tiles[c] === M.FLOOR && !w.solid(c) && !w.isTrap(c) && !w.fire[c];
-    const f = AI.field(gates, pass, w);
+    const f = AI.field(gates, pass, w, -1, C.raid.spread);
     const free = [];
     for (let c = 0; c < f.length; c++) {
       if (f[c] >= 0 && f[c] <= C.raid.spread && pass(c) && !w.who[c] && [w.s.hero, ...allies, pot].every((p) => dist(p, point(c)) > 1)) free.push(c);
@@ -628,7 +652,59 @@
     raid.inTurns = C.raid.next;
   }
 
-  // ---------- герой: мята, чай, приказ ----------
+  // ---------- зоны и находки ----------
+
+  const inZone = (z, p) => p.x >= z.x && p.y >= z.y && p.x < z.x + z.w && p.y < z.y + z.h;
+  function enterZone(w) {
+    const { camp, hero, map } = w.s;
+    const z = (map.zones || []).find((q) => inZone(q, hero));
+    if (!z) return;
+    const id = z.id === 'camp' ? null : z.id;
+    if (camp.zone === id) return;
+    camp.zone = id;
+    if (!id) return;
+    const first = !camp.seen.includes(id);
+    if (first) camp.seen.push(id);
+    w.emit({ kind: 'zone', id, first });
+  }
+  const SIDES8 = ['e', 'se', 's', 'sw', 'w', 'nw', 'n', 'ne'];
+  const sideOf = (from, to) => SIDES8[(Math.round(Math.atan2(to.y - from.y, to.x - from.x) / (Math.PI / 4)) + 8) % 8];
+  function zones(w) {
+    const { camp, hero, map } = w.s;
+    const f = AI.field([cell(hero)], (c) => w.tiles[c] === M.FLOOR && !w.solid(c), w);
+    return (map.zones || []).filter((z) => z.id !== 'camp').map((z) => {
+      const middle = { x: z.x + (z.w >> 1), y: z.y + (z.h >> 1) };
+      const entry = z.entry || middle;
+      const way = f[cell(entry)];
+      return {
+        id: z.id, ...C.zones[z.id], side: sideOf(camp.pot, middle), entry: xy(entry), site: z.site || null, steps: z.steps === undefined ? dist(camp.pot, entry) : z.steps,
+        way: way < 0 ? null : way, seen: (camp.seen || []).includes(z.id), left: camp.bushes.filter((b) => !b.picked && inZone(z, b)).length,
+      };
+    }).sort((a, b) => (a.way === null) - (b.way === null) || a.way - b.way);
+  }
+  const TAKEN = {
+    chest: (o) => o.type !== 'chest', cart: (o) => o.type !== 'chest', rest: (o) => o.type !== 'campfire' || !!o.used, note: (o) => !o.note,
+  };
+  function finds(state) {
+    return (state.map.finds || []).map((q) => {
+      const o = state.map.objects.find((p) => dist(p, q) === 0);
+      const done = !o || TAKEN[q.kind](o);
+      return { ...q, done, shown: !done && dist(q, state.hero) <= C.sign };
+    });
+  }
+  /* Сундук: вещи на выбор не хуже надетых либо припасы воза. */
+  function loot(w, o) {
+    const { gold, potions, tier, options } = C.chests[o.loot] || C.chests.item;
+    if (options) return w.offer({ kind: 'item', from: 'chest', options: w.wares(options, tier) });
+    w.gainGold(w.int(...gold), 'chest', o);
+    w.gainPotions(potions, 'chest', o);
+  }
+
+  // ---------- герой: травы, чай, приказ ----------
+
+  function recipes(camp) {
+    return Object.entries(RECIPES).map(([key, tea]) => ({ herbs: key.split(','), tea })).filter((q) => q.herbs.every((h) => camp.herbs[h] > 0));
+  }
 
   /* Герой встал на клетку: созревший куст — сорвал. */
   function pick(w) {
@@ -681,7 +757,7 @@
       const { camp, hero } = w.s;
       if (!near(w, hero, camp.pot)) return { no: 'not_by_pot' };
       if (!camp.pot.ready) return { no: 'no_tea' };
-      Object.assign(camp, { tea: camp.pot.ready, steppedAt: null });
+      Object.assign(camp, { tea: camp.pot.ready, steppedAt: null, teaAt: w.s.turn });
       camp.pot.ready = null;
       w.emit({ kind: 'tea', tea: camp.tea });
       raise(w, C.tikhon.up);
@@ -698,16 +774,17 @@
     w.emit({ kind: 'drake_call', left: C.call.to });
     return true;
   };
-  /* Мятный чай: этот шаг хода не стоит. from — где герой стоял. */
+  /* Чай с мятой: этот шаг хода не стоит. from — где герой стоял. */
   function swift(w, action, from) {
     const { camp, hero, turn, over } = w.s;
-    if (!camp || camp.tea !== 'mint' || over || hero.surge || action.type !== 'move') return false;
+    const { step: every } = teaOf(w.s);
+    if (!every || over || hero.surge || action.type !== 'move') return false;
     if (dist(hero, action) > 0 || dist(hero, from) !== 1) return false; // обыскал, увяз, отбросило
-    if (camp.steppedAt !== null && turn - camp.steppedAt < C.mint.step) return false;
+    if (camp.steppedAt !== null && turn - camp.steppedAt < every) return false;
     camp.steppedAt = turn;
     w.emit({ kind: 'message', id: 'tea_step' });
     return true;
   }
 
-  return { NAMES, RECIPES, ACTIONS, ours, init, clone, index, look, trade, before, after, blast, burn, struck, pick, swift, postRefusal, callRefusal, lures, cancel, harden, hardStats, steel, acOf };
+  return { NAMES, RECIPES, ACTIONS, ours, init, clone, index, look, trade, before, after, blast, burn, struck, pick, swift, postRefusal, callRefusal, lures, cancel, zones, finds, loot, recipes, mind, sight, harden, hardStats, steel, acOf };
 });

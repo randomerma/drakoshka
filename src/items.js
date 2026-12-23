@@ -279,10 +279,10 @@
     for (let i = 0; i < weights.length; i++) if ((left -= weights[i]) < 0) return i;
     return weights.length - 1;
   }
-  /* tierUp — насколько ступень выше обычной; skip — какие id уже предложены.
+  /* tierUp — насколько ступень выше обычной; least — не ниже какой; skip — какие id уже предложены.
    * То, что на герое уже не хуже, не выпадает. */
-  function roll(rng, hero, { tierUp = 0, skip = [] } = {}) {
-    const tier = Math.min(TIERS.length - 1, weighted(rng, R.LUCK.tiers[luck(hero).tier]) + tierUp);
+  function roll(rng, hero, { tierUp = 0, least = 0, skip = [] } = {}) {
+    const tier = Math.max(least, Math.min(TIERS.length - 1, weighted(rng, R.LUCK.tiers[luck(hero).tier]) + tierUp));
     const pool = Object.keys(ITEMS).filter((id) => {
       const worn = hero.gear[ITEMS[id].slot];
       return ITEMS[id].drop && fits(hero.kind, id) && !skip.includes(id) && !(worn && worn.id === id && !worn.spent && power(worn) >= tier);

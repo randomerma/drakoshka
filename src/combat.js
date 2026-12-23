@@ -84,7 +84,7 @@
  *   choices: [ { kind: item, from: chest|elite|boss|mimic, options: [вещь] } | { kind: feat, level, options: [id] } ]
  *   exitOpen — выход map.exit открыт; map.secret.open; foes — счёт убитых; object.searched — шкаф, клетка обысканы
  *
- * Второй уровень: state.camp, действия post, brew, drink_tea, call и их события — docs/camp-trial.md и шапка camp.js;
+ * Второй уровень: state.camp, действия post, brew, drink_tea, call и их события, zones(state) и finds(state) — docs/camp-trial.md и шапка camp.js;
  *   canPost(state, ally, x, y) — примет ли приказ post; visible там общее: герой, стражники на ногах, дракошка.
  *   canCall(state) — можно ли позвать дракошку; lures(state) → [{ id, x, y, left }] — кто из налётчиков греется у жаровни x, y (left — ходов до того,
  *   как опрокинет) или свернёт к ней, если его не отвлечёт защитник (left: null); вне лагеря — [].
@@ -299,7 +299,7 @@
     /* Что дают вещи; пересчитывается, когда их меняют. */
     get gear() { return this.worn || (this.worn = Items.stats(this.s.hero)); }
     /* Действие прочитанных записок. */
-    get mind() { return Reading.bonuses(this.s.reading || Reading.fresh()); }
+    get mind() { return Camp.mind(this.s, Reading.bonuses(this.s.reading || Reading.fresh())); } // и чая, если это лагерь
     /* С какого расстояния герой заметен тому, кто его ещё не преследует (для ai.js). */
     get noticeRange() { return this.s.hero.unseen > 0 ? -1 : this.gear.notice === null ? Infinity : this.gear.notice; }
     /* После смены вещи или характеристик: здоровье и защита. */
@@ -810,6 +810,8 @@
       const { tier } = Items.luck(hero);
       if (tier > before) this.emit({ kind: 'message', id: 'luck', tier });
     }
+    /* Вещи на выбор не ниже ступени least. */
+    wares(count, least) { return Items.rollMany(this, this.s.hero, count, { least }); }
     offer(choice) {
       this.s.choices = [...this.s.choices, choice];
       this.emit({ kind: 'offer_choice', choice });
@@ -836,6 +838,7 @@
       const { s } = this;
       this.changeObject(o, 'chest_open');
       this.emit({ kind: 'open', ...xy(o) });
+      if (s.camp) return Camp.loot(this, o);
       const last = !s.map.objects.some((q) => q.type === 'chest');
       if (s.floor > 1 && ((last && !s.itemFound) || this.chance(R.LOOT.chestItem))) {
         s.itemFound = true;
@@ -2238,7 +2241,8 @@
 
   function makeEnemy(s, src, rng) {
     const st = R.ENEMIES[src.type];
-    const asleep = !R.BOSSES.includes(src.type) && rng.chance(R.AI.sleepChance);
+    const drowsy = !R.BOSSES.includes(src.type) && rng.chance(R.AI.sleepChance);
+    const asleep = src.asleep === undefined ? drowsy : src.asleep; // карта лагеря решает сама
     const e = {
       id: s.nextId++, type: src.type, x: src.x, y: src.y, hp: st.hp, maxHp: st.hp, xp: st.xp,
       mode: asleep ? 'sleep' : 'patrol', base: asleep ? 'sleep' : 'patrol',
@@ -2815,7 +2819,7 @@
   }
 
   /* Клетки, которые герой видит сейчас (Uint8Array, индекс y * W + x). */
-  function visible(state, radius = R.AI.sight) {
+  function visible(state, radius = Camp.sight(state)) {
     const w = new World(state);
     const fov = M.computeFov(state.hero.x, state.hero.y, radius, (x, y) => w.opaque(x, y));
     for (const e of state.enemies) if (AI.Movers.shown(w, cell(e))) fov[cell(e)] = 1;
@@ -2883,6 +2887,9 @@
 
   const canCall = (state) => !!state.camp && !state.over && !state.choices.length && !state.hero.freeStep && !state.hero.sweep &&
     Camp.callRefusal(new World(state)) === null;
+  /* Зоны и находки лагеря для экрана: Camp.zones, Camp.finds; вне лагеря — пусто. */
+  const zones = (state) => (state.camp ? Camp.zones(new World(state)) : []);
+  const finds = (state) => (state.camp ? Camp.finds(state) : []);
   const lures = (state) => (state.camp && !state.over ? Camp.lures(new World(state)) : []);
 
   const marks = (state) => Feats.marks(state, visible(state));
@@ -2935,10 +2942,10 @@
     const rage = Items.rage(hero, g);
     return {
       str: strOf(hero), dex: dexOf(hero), con: R.HERO.con, proficiency: bonusOf(hero.level), ac: hero.ac,
-      hit: main + bonusOf(hero.level) + g.hit + rage + on.hit + Reading.bonuses(state.reading || Reading.fresh()).hit, damage: [...g.dice, main + g.dmg + g.might + rage + on.dmg],
+      hit: main + bonusOf(hero.level) + g.hit + rage + on.hit + Camp.mind(state, Reading.bonuses(state.reading || Reading.fresh())).hit, damage: [...g.dice, main + g.dmg + g.might + rage + on.dmg],
       range: g.range || g.reach, attacks: R.HERO.attacks[hero.level],
     };
   }
 
-  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, lures, bridge, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, lures, zones, finds, bridge, marks, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

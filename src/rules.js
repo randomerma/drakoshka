@@ -398,13 +398,21 @@
 
   const rats = (n) => new Array(n).fill('rats');
   /* Проба второго уровня: лагерь (camp.js, docs/camp-trial.md). Сроки — в ходах, доли — от здоровья. */
+  /* Чай: step — раз в сколько ходов шаг бесплатный, ac — к защите Тихона; heal раз в every ходов — герою и Тихону; sight — на сколько
+   * клеток дальше видно всем, hit — к попаданию героя и Тихона. Смесь двух трав — оба действия, но слабее. */
+  const TEAS = {
+    mint: { step: 4, ac: 2 }, honey: { heal: 3, every: 4 }, glow: { sight: 3, hit: 3 },
+    honey_mint: { step: 6, ac: 1, heal: 2, every: 4 }, glow_mint: { step: 6, ac: 1, sight: 2, hit: 2 }, glow_honey: { heal: 2, every: 4, sight: 2, hit: 2 },
+  };
   const CAMP = {
+    /* Зоны карты: имя и что там растёт. */
+    zones: { meadow: { name: 'Мокрый луг', herb: 'mint' }, cliffs: { name: 'Обрывы', herb: 'honey' }, lowland: { name: 'Грибная низина', herb: 'glow' } },
     pot: { lives: 2, rest: 6 },       // rest — следующий удар не раньше чем через столько ходов
     raid: {
       first: 120, next: 140, warn: 20, // до первого налёта, после отбитого, за сколько предупреждают
       waves: [                        // порядок — в каком входят
         [...rats(8), 'larva', ...rats(7), 'larva', 'larva'],
-        ['shieldbearer', 'shieldbearer', 'shieldbearer', ...rats(8), 'skeleton_archer', 'skeleton_archer', ...rats(6)],
+        ['shieldbearer', 'shieldbearer', 'shieldbearer', ...rats(8), 'skeleton_archer', 'skeleton_archer', 'skeleton_archer', ...rats(8)],
       ],
       perTurn: 12, spread: 4,         // сколько входит за ход; не дальше скольких шагов от ворот
       lure: 2, wander: 4, patience: 2, // с какого расстояния защитник отвлекает; то же у только что опрокинутого котелка; сколько ходов гонится зря
@@ -427,7 +435,10 @@
     heat: { seats: 2, turns: 3, walk: 10 }, // жаровня манит налётчиков: сколько мест; сколько ходов греется, прежде чем опрокинуть; дольше не идёт
     call: { far: 6, to: 3, back: 3 },  // позвать дракошку: только если герой дальше far от котелка; сколько летит к нему и назад
     brew: 8,
-    mint: { step: 4, ac: 2 },         // раз в сколько ходов шаг бесплатный; прибавка к защите Тихона
+    teas: TEAS, mint: TEAS.mint,
+    /* Сундуки на карте: tier — ступень не ниже, options — вещей на выбор. sign — с какого расстояния видна примета находки. */
+    chests: { item: { tier: 2, options: 2 }, best: { tier: 3, options: 3 }, cart: { gold: [25, 40], potions: 1 } },
+    sign: 16, goo: 99999,             // goo — слизь низины не высыхает
   };
 
   return {
