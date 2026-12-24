@@ -39,7 +39,7 @@
   const add = (p, dx, dy, n = 1) => ({ x: p.x + dx * n, y: p.y + dy * n });
   const same = (a, b) => a.x === b.x && a.y === b.y;
   const NAMES = { choir: 'Язык жабы', wind: 'Порыв ветра', crate: 'Летящий ящик', seesaw: 'Каменные качели', cap: 'Пружинная шляпка', bubble: 'Пузырь', sack: 'Мешок' };
-  const HEAVY = new Set(['brute', 'shieldbearer', 'slime']);
+  const HEAVY = new Set(['brute', 'shieldbearer', 'slime', 'brute_seesaw']);
 
   // ---------- где и что живёт ----------
 
@@ -410,12 +410,12 @@
     return null;
   }
   /* Куда забросит с клетки края e. */
-  function arc(w, p, side, e) {
+  function arc(w, p, side, e, calm = false) { // calm — без поправки на ветер
     const dx = p.vx * side;
     const dy = p.vy * side;
     const [wx, wy] = wind(w.s);
     let q = xy(e);
-    for (let i = 0; i < S.far + (wx === dx && wy === dy ? S.wind : 0); i++) {
+    for (let i = 0; i < S.far + (!calm && wx === dx && wy === dy ? S.wind : 0); i++) {
       if (wallish(w, add(q, dx, dy))) return { ...q, wall: true };
       q = add(q, dx, dy);
     }
@@ -423,11 +423,11 @@
   }
   const crateAt = (w, q) => { const o = w.obj[cell(q)]; return o && o.type === 'crate' ? o : null; };
   const loaded = (w, p, side) => edge(p, side).some((e) => living(w, cell(e)) || crateAt(w, e));
-  function toss(w, p, side, e) {
+  function toss(w, p, side, e, calm) {
     const who = living(w, cell(e));
     const o = who ? null : crateAt(w, e);
     if (!who && !o) return;
-    const L = arc(w, p, side, e);
+    const L = arc(w, p, side, e, calm);
     if (same(L, e)) return;
     const over = drop(w, L);
     const hit = living(w, cell(L));
@@ -461,18 +461,19 @@
     if (!ok || L.wall) topple(w, who);
   }
   /* Подбросить всех со стороны side. */
-  function swing(w, p, side) {
+  function swing(w, p, side, calm = false) {
     if ((w.tossing || 0) > 2) return;
     w.tossing = (w.tossing || 0) + 1;
     p.shake = null;
     w.emit({ kind: 'seesaw', x: p.x, y: p.y, side, cells: edge(p, side) });
-    for (const e of edge(p, side)) if (!w.s.over) toss(w, p, side, e);
+    for (const e of edge(p, side)) if (!w.s.over) toss(w, p, side, e, calm);
     w.tossing--;
   }
   function stepOn(w, who, willed) {
     const e = endAt(w.s, who);
     if (!e || !loaded(w, e.p, -e.side)) return;
     if (isHero(w, who)) return swing(w, e.p, -e.side);
+    if (willed && who.type === 'brute_seesaw') return; // он качает плиту только прыжком
     if (edge(e.p, -e.side).some((q) => same(q, w.s.hero))) { // под героем плита сперва дрожит ход
       if (e.p.shake) return;
       e.p.shake = { side: -e.side, by: who.id, turn: w.s.turn };
@@ -663,7 +664,7 @@
   const SHY = new Set(['rats', 'skeleton_archer', 'shaman', 'sporeling']);
   function shuns(w, e) {
     const { s } = w;
-    if (live(s, 'meadow')) return FROZEN.has(e.type) && beat(s) >= F.choir.sing - 1 ? (c) => !!toadNear(s, point(c)) : null;
+    if (live(s, 'meadow')) return (FROZEN.has(e.type) || e.type === 'angler') && beat(s) >= F.choir.sing - 1 ? (c) => !!toadNear(s, point(c)) : null;
     if (live(s, 'cliffs')) {
       const shaking = s.camp.fx.cliffs.plates.filter((p) => p.shake).flatMap((p) => edge(p, p.shake.side));
       const windy = CAREFUL.has(e.type) && until(s) > 1 && until(s) <= V.lock + 1;
@@ -694,7 +695,7 @@
     const awake = e.mode === 'chase' && !e.open && w.heroSees(cell(e));
     if (live(s, 'meadow')) {
       if (silent(s) && e.mode !== 'sleep' && toadNear(s, e)) {
-        if (e.telegraph) { lash(w, e, e); return true; } // замах — тоже движение: язык его срывает
+        if (e.telegraph && e.type !== 'angler') { lash(w, e, e); return true; } // замах — тоже движение: язык его срывает; удильщик замахивается сидя
         if (FROZEN.has(e.type)) return true;
       }
       return awake && !e.telegraph && (e.type === 'rats' || e.type === 'larva') && s.turn % 2 === 1 && board(w, e);
@@ -1056,5 +1057,9 @@
   /* Врезки трёх локаций: у каждой своя часть состояния, прочее молчит. */
   const hooks = { index, acted, before, after, turn, shuns, entered: trod, hit, strike, push, barge: push, bump, shield, headwind, tailwind, wake, options, marks, status, idle, props };
 
-  return { kit, outside, hooks, NAMES, ACTIONS, riding, entered, heroIn, rise, chanceOf };
+  /* Качели, жабы и пузыри для врагов, которые ими пользуются (wild-foes.js). quiet — тишина или последний ход перед ней; burst(p) — лопнуть пустой пузырь на клетке. */
+  const parts = { edge, arc, swing, crateAt, toadNear, lash, bubbleAt, pop, quiet: (s) => beat(s) >= F.choir.sing - 1,
+    burst(w, p) { const b = bubbleAt(w, p); if (b) pop(w, b.fly || launch(w, b.mound, 0, 0)); } };
+
+  return { kit, parts, outside, hooks, NAMES, ACTIONS, riding, entered, heroIn, rise, chanceOf };
 });

@@ -71,7 +71,11 @@
     beetle:          { hp: 16, ac: 14, atk: 5, dmg: [1, 8, 0], str: 2, dex: 0, xp: 1 },
     microbe:         { hp: 60, ac: 12, atk: 6, dmg: [1, 8, 2], str: 2, dex: 0, xp: 10 },
     sporeling:       { hp: 40, ac: 12, atk: 7, dmg: [1, 6, 2], str: 1, dex: 0, xp: 2, corpse: false }, // только в Грибной низине
+    angler:          { hp: 30, ac: 12, atk: 6, dmg: [1, 6, 2], str: 1, dex: 1, xp: 3 }, // только во втором уровне: Мокрый луг и налёты
+    brute_seesaw:    { hp: 73, ac: 11, atk: 9, dmg: [2, 8, 8], str: 4, dex: -1, xp: 4 }, // громила: Обрывы и налёты
     wolf:            { hp: 18, ac: 12, atk: 5, dmg: [1, 4, 1], str: 1, dex: 3, xp: 2 }, // только во втором уровне: Старый лес и налёты
+    recruit:         { hp: 16, ac: 13, atk: 4, dmg: [1, 6, 1], str: 1, dex: -1, xp: 2, corpse: false }, // Новобранец в ведре: Старая застава и налёты, camp-foes.js
+    tree_mimic:      { hp: 30, ac: 12, atk: 6, dmg: [1, 8, 3], str: 4, dex: -2, xp: 3, corpse: false }, // Мимик-попутчик: Старый лес и налёты, camp-foes.js
   };
   /* Осколок микроба. */
   const MICROBE_BIT = { hp: 8, ac: 11, atk: 4, dmg: [1, 4, 0], str: 0, dex: 0, xp: 0 };
@@ -487,8 +491,8 @@
           guests: { wild: 4, tame: 2, rats: 2 },
         },
       ],
-      guests: { meadow: ['raider', 'slime', 'raider'], cliffs: ['hookman', 'raider', 'raider'], lowland: ['beetle', 'slime', 'beetle'], // кто приходит из локации, по порядку
-        forest: ['wolf', 'raider', 'wolf'], glass: ['beetle', 'larva', 'beetle'], chapel: ['skeleton_archer', 'slime', 'skeleton_archer'], quarry: ['hookman', 'skeleton_archer', 'hookman'], outpost: ['shieldbearer', 'skeleton_archer', 'shieldbearer'] },
+      guests: { meadow: ['angler', 'slime', 'raider'], cliffs: ['brute_seesaw', 'hookman', 'raider'], lowland: ['beetle', 'slime', 'beetle'], // кто приходит из локации, по порядку
+        forest: ['wolf', 'tree_mimic', 'wolf'], glass: ['beetle', 'larva', 'beetle'], chapel: ['skeleton_archer', 'slime', 'skeleton_archer'], quarry: ['hookman', 'skeleton_archer', 'hookman'], outpost: ['recruit', 'shieldbearer', 'skeleton_archer'] },
       wait: 6, lead: 24, mark: 8,     // сколько ходов отряды ждут друг друга у лагеря; насколько раньше может выйти обход; в скольких шагах от входа стрелка
       distract: 3, squeeze: 3,        // скольких из отряда разом отвлекут герой и жаровни; сколько врагов за ход ищут, где обойти своих
       /* Место стрелка: в скольких клетках от цели, как далеко его ищет, с какого расстояния до котелка; ближе push стреляет, наступая. */
@@ -508,9 +512,12 @@
       shieldbearer: { hp: 24, atk: 2, dmg: 2 },
       raider: { hp: 12, atk: 4, dmg: 3 },
       hookman: { hp: 10, atk: 4, dmg: 3 },
+      angler: { hp: 10, atk: 4, dmg: 3 },
       shaman: { hp: 0, atk: 2, dmg: 2 },
       beetle: { hp: 8, atk: 4, dmg: 2 },
       wolf: { hp: 10, atk: 4, dmg: 3 },
+      recruit: { hp: 12, atk: 4, dmg: 3 },
+      tree_mimic: { hp: 14, atk: 3, dmg: 3 },
     },
     /* Локация без героя (camp-still.js): walk — за сколько последних ходов враги дохаживают; heal — ходов на единицу здоровья; ripe — столько
      * ходов личинка зреет до кокона, apart — зреют вразнобой; pack — за столько ходов крысы сходятся в стаю. */
@@ -569,6 +576,15 @@
       seesaw: { plates: 1, far: 3, wind: 2, land: [3, 8, 0], crash: [3, 8, 0], dc: 13, heavyDc: 10, sack: 8, shot: 6 },
       caps: { count: 6, pits: 1, len: 3, fold: 3, chain: 3, hit: [4, 8, 0], dc: 13 },
       spore: { count: 1, near: 2, fuse: 2, dmg: [4, 8, 0], dc: 13 },
+    },
+    /* Удильщик и Громила на качелях (wild-foes.js). */
+    wild: {
+      /* len — длина лески; pull — на сколько тянет; every — ходов между замахами; taut — ходов висит; tug — на сколько слетает рыбак; hookless — ходов без крюка после стрелы;
+       * seek — за сколько шагов ищет место; patience — столько ходов в налёте ищет стражника; guardStr, guardDmg — спасбросок и урон стражи. */
+      angler: { len: 5, dc: 13, dmg: [2, 8, 0], pull: 2, every: 7, taut: 2, tugDc: 13, tug: 2, hookless: 8, seek: 5, patience: 6, guardStr: 3, guardDmg: [2, 6, 0] },
+      /* leap — с какого расстояния запрыгивает; every — ходов между прыжками; herd — между загнанными крысами, drive — за сколько шагов загоняет; rest — ходов отдыха;
+       * lurk — столько ходов ждёт у плиты героя не дальше watch; fling, flung, dc — бросок крысы в налёте: на сколько клеток, урон, спасбросок Ловкости. */
+      brute: { leap: 2, every: 6, herd: 12, drive: 3, rest: 3, lurk: 3, watch: 7, fling: 3, flung: [3, 8, 0], dc: 13 },
     },
   };
 

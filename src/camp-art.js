@@ -18,6 +18,7 @@
     'mint_bush', 'mint_bush_picked', 'item_mint', 'honey_bush', 'honey_bush_picked', 'item_honey', 'glow_bush', 'glow_bush_picked', 'item_glow',
     'rock_1', 'rock_2', 'rock_3', 'moss_1', 'moss_2', 'moss_3', 'crag_top', 'crag_front', 'mire_top', 'mire_front', 'flowers', 'stones', 'glowcaps', 'cart', 'cart_empty', 'sign_light', 'sign_smoke', 'guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down',
     'toad', 'toad_awake', 'toad_mute', 'mound', 'bubble', 'bubble_big', 'vane_n', 'vane_e', 'vane_s', 'vane_w', 'plate_h', 'plate_v', 'sack', 'cap', 'cap_flat', 'sporeling',
+    'angler', 'angler_cast', 'angler_down', 'brute_seesaw', 'brute_seesaw_jump', // wild-foes.js
     // биомы (docs/biomes.md): рисует src/biome-art.js
     'forest_floor_1', 'forest_floor_2', 'forest_floor_3', 'oldwood_top', 'oldwood_front',
     'glass_floor_1', 'glass_floor_2', 'glass_floor_3', 'glass_top', 'glass_front',
@@ -28,6 +29,7 @@
     'signpost', 'tree_walker', 'tree_cut', 'tree_fallen', 'roots', 'glass_frame', 'glass_shake', 'glass_shards', 'vine', 'vine_bud',
     'pew', 'bell', 'bell_low', 'water_low', 'water_high', 'rail_ns', 'rail_ew', 'rail_ne', 'rail_se', 'rail_sw', 'rail_nw', 'switch', 'switch_on', 'minecart', 'palm', 'palm_shut',
     'plate_drum', 'banner_post', 'drum', 'wolf', 'wolf_attack', 'nest_bed', 'moss_warm', 'item_moss', 'nest_note', 'nest_hoard', 'steam',
+    'recruit', 'recruit_run', 'recruit_stun', 'tree_mimic', 'tree_mimic_open', // Новобранец и Мимик-попутчик: src/camp-foes.js
     // особые вещи (docs/camp-items.md): рисует src/camp-items-view.js
     'item_bubblering', 'item_draftcloak', 'item_sporering', 'item_wolfcloak', 'item_glassblade', 'item_glassbow', 'item_handbell', 'item_stonefist', 'item_whistle', 'item_mug', 'item_watchcloak', 'item_lantern', 'item_livevine', 'item_raidhorn', 'item_sapperpack', 'item_oath',
     // подмога (docs/camp-allies.md): рисует src/camp-allies-view.js
@@ -181,7 +183,32 @@
     for (const [x, y] of [[5, 12], [24, 4], [26, 20], [7, 28]]) at(x, y, 2, 1, '#8c7d67');
   }, { outline: false }];
 
+  /* Удильщик: соломенная шляпа, кочка, длинная удочка. pose: sit | cast */
+  const angler = (cast) => [(p) => {
+    p.blob(15, 27, 11, 4, ['#2c4426', '#4f7d4a', '#7da35a']);
+    p.r(8, 23, 6, 3, '#4a3424'); p.r(17, 23, 6, 3, '#4a3424');
+    p.blob(15, 18, 6, 6, ['#27485a', '#3f6d82', '#6d9db0']);
+    p.r(12, 11, 7, 5, '#d8a878'); p.r(17, 13, 1, 1, '#1b1024'); p.r(14, 13, 1, 1, '#1b1024');
+    p.r(6, 9, 19, 2, '#a8873c'); p.r(6, 9, 19, 1, '#e8cf7a'); p.r(11, 5, 9, 4, '#d8b85a'); p.r(12, 4, 7, 1, '#f4e09a'); p.r(11, 8, 9, 1, '#8a3b2a');
+    if (cast) { p.line(20, 18, 30, 8, '#8a5a30', 2); p.line(30, 9, 31, 20, '#eafff6'); } else { p.line(20, 19, 27, 2, '#8a5a30', 2); p.line(28, 3, 29, 22, '#dbe8f4'); p.r(28, 22, 2, 2, '#dbe8f4'); }
+  }];
+  /* Громила: колени согнуты, щёки надуты; в прыжке ноги поджаты, руки вверх. */
+  const bruteSeesaw = (up) => [(p) => {
+    const y = up ? -3 : 3;
+    p.blob(16, 18 + y, 11, 8, ['#4a3424', '#8a5a3c', '#b98a5e']);
+    p.r(9, 23 + y, 14, 3, '#3a291c');
+    if (up) { p.r(3, 3, 5, 12, '#a87850'); p.r(24, 3, 5, 12, '#a87850'); p.r(8, 23, 6, 4, '#5b4632'); p.r(18, 23, 6, 4, '#5b4632'); } else { p.r(3, 18, 5, 9, '#a87850'); p.r(24, 18, 5, 9, '#a87850'); p.r(6, 27, 8, 4, '#5b4632'); p.r(18, 27, 8, 4, '#5b4632'); }
+    p.blob(16, 9 + y, 7, 6, ['#8a5a3c', '#c98f66', '#e0b48c']);
+    p.blob(10, 11 + y, 3, 3, ['#b0563c', '#e08a6a', '#f4b090']); p.blob(22, 11 + y, 3, 3, ['#b0563c', '#e08a6a', '#f4b090']);
+    p.r(12, 7 + y, 3, 2, '#1b1024'); p.r(18, 7 + y, 3, 2, '#1b1024'); p.r(15, 12 + y, 3, 2, '#5a1418'); p.r(11, 3 + y, 11, 2, '#3a291c');
+  }];
   const ART = {
+    angler: angler(false), angler_cast: angler(true),
+    angler_down: [(p) => {
+      p.blob(15, 23, 11, 5, ['#27485a', '#3f6d82', '#6d9db0']); p.r(23, 20, 6, 6, '#d8a878'); p.r(25, 22, 1, 1, '#1b1024'); p.r(1, 21, 5, 3, '#4a3424'); p.r(2, 25, 5, 3, '#4a3424');
+      p.r(18, 13, 13, 2, '#d8b85a'); p.r(21, 10, 7, 3, '#e8cf7a'); p.line(2, 30, 26, 29, '#8a5a30');
+    }],
+    brute_seesaw: bruteSeesaw(false), brute_seesaw_jump: bruteSeesaw(true),
     toad: toad('toad'), toad_awake: toad('toad_awake'), toad_mute: toad('toad_mute'),
     mound: [(p) => { p.blob(16, 24, 12, 5, ['#1a3a34', '#2f5f50', '#55917a']); p.blob(16, 21, 5, 2, ['#0d2024', '#1c4048', '#6fc4d0']); for (const x of [5, 9, 24, 27]) p.line(x, 24, x + 1, 17, '#6d9a52'); }],
     bubble: bubble(13), bubble_big: bubble(15.5),
@@ -270,7 +297,8 @@
     return made.get(name);
   }
 
-  const late = (name) => !ART[name] && !!more[name];
+  const PLACE = /^(mound|bubble|vane|plate|sack|cap|toad|honey_bush|glow_bush)(_|$)/; // нужны только в своём месте, у троп в лагере их не видно
+  const late = (name) => PLACE.test(name) || (!ART[name] && !!more[name]);
   const forget = (name) => made.delete(name);
 
   /* Щитоносец смотрит влево и стоит слева за щитом: дерево щита и одежда становятся синими, сталь светлее. */

@@ -214,12 +214,13 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./story.js'),
-      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'), require('./biomes.js'), require('./places.js'), require('./camp-items.js'));
+      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'), require('./biomes.js'), require('./places.js'), require('./camp-items.js'), require('./wild-foes.js'));
     for (const name of ['wilds', 'forest', 'glass', 'chapel', 'quarry', 'outpost', 'nest']) require('./biome-' + name + '.js');
-  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp, root.Biomes, root.Places, root.CampItems);
-})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp, Biomes, Places, CampItems) {
+  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp, root.Biomes, root.Places, root.CampItems, root.WildFoes);
+})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp, Biomes, Places, CampItems, WildFoes) {
   'use strict';
 
+  const { Foes } = Biomes.kit; // Новобранец и Мимик-попутчик: camp-foes.js
   const ZoneFx = Biomes.fx; // эффекты локаций: чей сейчас, решает biomes.js
   const { WALL, FLOOR } = M;
   const { CHASM, DIRS, DIRS8, STEP, dist, near, around, cell, point } = AI;
@@ -240,7 +241,7 @@
   /* hero.sweep: step есть всегда, прочие поля — только когда не пусты. */
   const chainOf = ({ step, ...rest }) => ({ step: !!step, ...Object.fromEntries(Object.entries(rest).filter(([, v]) => v)) });
   const { strOf, dexOf, mainOf } = Items; // главная характеристика — сила воина, ловкость лучника
-  const HEAVY = new Set(['mimic', 'boss', 'spinner', 'ghost', 'cocoon']); // не сдвинуть
+  const HEAVY = new Set(['mimic', 'tree_mimic', 'boss', 'spinner', 'ghost', 'cocoon']); // не сдвинуть
   const SEARCHABLE = new Set(['bookshelf', 'cage']);
   const FRAGILE = new Set(['crate', 'urn']);
   const has = (hero, feat) => hero.feats.includes(feat);
@@ -373,6 +374,7 @@
       if (outcome === 'miss' && this.reroll(who)) return this.attackRoll(who, target, bonus, vs, adv, critFrom, why);
       this.scored = r.total;
       this.natural = r.used; // единица — критический провал, разбирает вызвавший
+      if (this.s.camp && typeof target === 'number') Foes.blow(this, target);
       return outcome;
     }
     check(who, target, purpose, bonus, vs, extra = {}) {
@@ -426,7 +428,7 @@
       if (this.tiles[c] === WALL) return true;
       if (this.obj[c] && this.obj[c].opaque) return true;
       const b = this.who[c];
-      return !!b && !!b.disguised && OBJECTS[b.disguised].opaque;
+      return !!b && !!b.disguised && (b.disguised === Foes.TREE || OBJECTS[b.disguised].opaque);
     }
     fovFrom(p) { return M.computeFov(p.x, p.y, R.AI.sight, (x, y) => this.opaque(x, y)); }
     heroSees(c) {
@@ -503,6 +505,7 @@
       }
       this.place(e, to);
       if (e.type === 'shieldbearer') e.facing = AI.dirTo(from, to);
+      Foes.moved(this, e, from, to);
       this.emit({ kind: 'move', who: e.id, from, to: xy(to), how });
       this.openDoor(cell(to), e.id, 'open');
       ZoneFx.entered(this, e, from, how === 'walk');
@@ -599,6 +602,7 @@
       }
       if (e.type === 'dark') return Camp.Final.hurt(this, e, amount);
       if (STRIPS.has(cause)) this.strip(e);
+      if (this.s.camp) Foes.hurt(this, e);
       if (e.type === 'slime' && e.brood === undefined && amount >= R.SLIME.splitDamage && e.hp >= R.SLIME.minHp) this.splitSlime(e);
       if (e.type === 'boss' && !e.free && e.hp <= e.maxHp * R.BOSS.freeBelow) {
         e.free = true;
@@ -1008,7 +1012,7 @@
       let rolled = this.dice('damage', 'hero', e.id, [outcome === 'crit' ? n * 2 + Feats.critDice(hero, p) : n, sides, plus],
         mainOf(hero) + p.dmg + gear.might + finish + CampItems.oath(s, gear));
       const gift = this.giftOf(e);
-      if (R.SPECIALS.on && e.type === 'brute' && !e.open) rolled = Math.max(1, rolled - R.BRUTE.hide); // толстая шкура
+      if (R.SPECIALS.on && (e.type === 'brute' || e.type === 'brute_seesaw') && !e.open) rolled = Math.max(1, rolled - R.BRUTE.hide); // толстая шкура
       if (gift && gift.soak) rolled = Math.max(1, rolled - gift.soak);
       if (gift && gift.absorb && !(e.shut && !near(this, e, hero))) rolled = Math.max(1, rolled - gift.absorb);
       const amount = (p.own && outcome === 'crit' ? Items.crit(this, e, rolled) : rolled) * CampItems.shatter(this, e, p);
@@ -1523,7 +1527,7 @@
       };
       const mate = (a) => !!a && !!a.id && a !== e && this.fair(a);
       if (e.type === 'shieldbearer') { e.low = true; return say('guard_down'); }
-      if (e.type === 'brute') { say('open'); return this.expose(e); }
+      if (e.type === 'brute' || e.type === 'brute_seesaw') { say('open'); return this.expose(e); }
       if (e.type === 'ghost') { e.noWall = true; return say('no_wall'); }
       if (e.type === 'boss') { e.tangled = true; return say('tangled'); }
       const a = ranged
@@ -1915,6 +1919,7 @@
       e.lost = 0;
       this.fov = null;
       this.emit({ kind: 'reveal', who: e.id, x: e.x, y: e.y, crit });
+      if (e.type === Foes.TREE) Foes.bared(this, e);
       if (first && e.swallowed) this.emit({ kind: 'artifact', who: e.id, ...e.swallowed });
     }
 
@@ -2328,10 +2333,10 @@
     if (src.type === 'slime' || src.type === 'larva') e.rested = false;
     if (src.type === 'larva') Object.assign(e, { meal: 0, fed: 0 });
     if (src.type === 'rats') e.xp = R.RATS.xp[s.floor];
-    if (src.type === 'brute') e.open = false;
+    if (src.type === 'brute' || src.type === 'brute_seesaw') e.open = false;
     if (AI.Movers.keen(e)) AI.Movers.hone(e, s.floor);
     if (e.traits && e.xp) e.xp = Math.round(e.xp * R.TRAITS.reward * (e.xp < 1 ? 4 : 1)) / (e.xp < 1 ? 4 : 1); // мелочь — до четвертей
-    if (s.camp) Camp.harden(e);
+    if (s.camp) { Foes.born(e, src, rng); Camp.harden(e); }
     return e;
   }
 
@@ -2469,7 +2474,7 @@
     for (const q of around(w, cell(hero))) {
       const e = w.who[q];
       const at = cell(hero);
-      if (e && e.disguised && !near(w, e, a) && (bite(w, e) || w.s.over || w.moved || cell(hero) !== at)) return true;
+      if (e && e.disguised && e.disguised !== Foes.TREE && !near(w, e, a) && (bite(w, e) || w.s.over || w.moved || cell(hero) !== at)) return true;
     }
     return false;
   }
@@ -2547,6 +2552,7 @@
       const o = w.obj[c];
       const ally = being && being.camp === 'ally' ? being : null; // с союзником меняется местами
       if (being && !ally) {
+        if (being.disguised === Foes.TREE) return refuse(w, 'forest_tree', a);
         if (being.disguised) { bite(w, being); return true; }
         if (being.hidden) { Camp.Final.reveal(w, being); return FREE; } // наткнулся в темноте
         if (being.mode === 'deal' && being.type === 'anselm') return Elites.trade(w, being) || refuse(w, 'no_potion', a);
@@ -2608,7 +2614,7 @@
     },
 
     attack(w, a) {
-      const zone = w.s.camp && ZoneFx.strike(w, a); // жаба, флюгер, пузырь
+      const zone = w.s.camp && (ZoneFx.strike(w, a) || WildFoes.strike(w, a)); // жаба, флюгер, пузырь; леска удильщика
       if (zone) return zone.no ? refuse(w, zone.no, a) : true;
       if (!adjacent(w, a)) {
         const why = Number.isInteger(a.x) && Number.isInteger(a.y) && M.inside(a.x, a.y) && dist(a, w.s.hero) > 0
@@ -2698,6 +2704,7 @@
         }
         return STEP_LEFT;
       }
+      if (e.disguised === Foes.TREE) { w.reveal(e, false); return true; }
       if (e.disguised) { bite(w, e); return true; }
       if (HEAVY.has(e.type)) {
         w.emit({ kind: 'message', id: 'shove_blocked', who: e.id });
@@ -2865,7 +2872,7 @@
   }
 
   /* Приказ Тихону, варка, чай, зов: сами действия — в camp.js. Прыжок — выше. Затеи локаций — Biomes.actionOf. */
-  const OUTDOOR = { ...Camp.ACTIONS, jump };
+  const OUTDOOR = { ...Camp.ACTIONS, ...WildFoes.ACTIONS, ...Foes.ACTIONS, jump };
   for (const [type, run] of Object.entries(OUTDOOR)) {
     ACTIONS[type] = (w, a) => {
       const out = run(w, a);
@@ -2921,6 +2928,7 @@
       return { state: w.s, events: w.events };
     }
     if (spent !== FREE) Feats.track(w, action, from);
+    if (spent !== FREE && w.s.camp) Foes.acted(w, action, from);
     if (spent !== FREE) ZoneFx.acted(w, action, from);
     const swift = !chain && !state.hero.freeStep && Camp.swift(w, action, from); // мятный чай: шаг без хода врагов
     if (spent !== FREE) Elites.note(w, action, state.hero.freeStep || chain);
@@ -3055,6 +3063,10 @@
   /* Эффекты локаций для экрана (biomes.js): что можно сделать, отметки, пора ли просто ждать. */
   const zoneOptions = (state) => (state.camp && state.camp.fx ? ZoneFx.options(new World(state)) : []);
   const zoneMarks = (state) => (state.camp && state.camp.fx ? ZoneFx.marks(new World(state)) : []);
+  /* Леска удильщика и шанс устоять против новых приёмов: wild-foes.js. */
+  const foeDangers = (state) => (state.camp ? WildFoes.dangers(new World(state)) : []);
+  const foeOptions = (state) => (state.camp && !state.over && !state.choices.length && !state.hero.freeStep && !state.hero.sweep ? [...WildFoes.options(new World(state)), ...Foes.options(new World(state))] : []);
+  const escapeChance = ({ hero }) => { const p = Biomes.kit.odds(mainOf(hero) + bonusOf(hero.level), R.MIMIC.escapeDc); return hero.clumsy ? p * p : p; }; // вырваться из пасти
   const zoneIdle = (state) => !!state.camp && !!state.camp.fx && ZoneFx.idle(new World(state));
 
   /* Сохранённый забег: числа вещей с тех пор могли измениться, поэтому защита и здоровье считаются заново. */
@@ -3110,5 +3122,5 @@
     };
   }
 
-  return { createRun, act, parts, exits, crosses, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, refusal, ridge, lures, tokens, finds, jumps, bridge, marks, zoneOptions, zoneMarks, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, parts, exits, crosses, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, refusal, ridge, lures, tokens, finds, jumps, bridge, marks, zoneOptions, zoneMarks, foeOptions, foeDangers, escapeChance, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

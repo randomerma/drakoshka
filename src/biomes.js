@@ -10,9 +10,9 @@
  * fx — врезки: Combat и AI зовут их и не знают, где герой; отвечает def места, а в лагере — никто.
  * kit — помощники для def: правила (из zone-fx.js) и ground(rng, size) — постройка карты. */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./rules.js'), require('./ai.js'), require('./items.js'), require('./camp.js'), require('./zone-fx.js'));
-  else root.Biomes = factory(root.Content, root.MapGen, root.Rules, root.AI, root.Items, root.Camp, root.ZoneFx);
-})(typeof self !== 'undefined' ? self : this, function (Content, M, R, AI, Items, Camp, ZoneFx) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./rules.js'), require('./ai.js'), require('./items.js'), require('./camp.js'), require('./zone-fx.js'), require('./camp-foes.js'));
+  else root.Biomes = factory(root.Content, root.MapGen, root.Rules, root.AI, root.Items, root.Camp, root.ZoneFx, root.CampFoes);
+})(typeof self !== 'undefined' ? self : this, function (Content, M, R, AI, Items, Camp, ZoneFx, Foes) {
   'use strict';
 
   const { WALL, FLOOR, CHASM } = M;
@@ -24,7 +24,7 @@
   const SIZE = [24, 34]; // этаж первого уровня — 24 x 32
   const TRIES = 400;
   const defs = {};
-  const NAMES = {};
+  const NAMES = { ...Foes.NAMES };
   const xy = (p) => ({ x: p.x, y: p.y });
 
   // ---------- реестр ----------
@@ -207,11 +207,11 @@
     props: (s) => { const def = here(s); return def && def.props && s.camp.fx ? def.props(s) : []; },
     /* Герой вернулся через missed ходов, раньше врагов; уходит. */
     back(w, missed) { if (missed > 0) ask('wake')(w, missed); },
-    leave: ask('leave'),
+    leave(w) { Foes.leave(w); ask('leave')(w); },
   };
   ZoneFx.outside.entered = ask('entered');
   AI.HOOKS.shuns = (w, e) => (w.dream ? null : ask('shuns', null)(w, e)); // dream — враг доживает ходы, пропущенные без героя: эффект его не касается
-  AI.HOOKS.zone = (w, e) => ZoneFx.rise(w, e) || (!w.dream && !!ask('turn', false)(w, e));
+  AI.HOOKS.zone = (w, e) => ZoneFx.rise(w, e) || Foes.turn(w, e) || (!w.dream && !!ask('turn', false)(w, e));
 
   // ---------- постройка карты ----------
 
@@ -446,7 +446,7 @@
     }
   }
   const kit = {
-    ...ZoneFx.kit, M, R, AI, Items, FLOOR, WALL, CHASM, DIRS, DIRS8, dist, near: AI.near, cell, point: AI.point, data, prop, ground,
+    ...ZoneFx.kit, Foes, M, R, AI, Items, FLOOR, WALL, CHASM, DIRS, DIRS8, dist, near: AI.near, cell, point: AI.point, data, prop, ground,
     /* Урон стрелы или броска по герою: железный чай его убавляет. */
     soften: (w, amount) => Camp.soften(w.s, amount),
   };

@@ -18,7 +18,7 @@
   'use strict';
 
   const { kit } = Biomes;
-  const { AI, R, Items, dist, near, cell, point, same, xy, add, DIRS8, FLOOR } = kit;
+  const { AI, R, Items, Foes, dist, near, cell, point, same, xy, add, DIRS8, FLOOR } = kit;
 
   const T = {
     first: 3, warn: 2, under: 3,        // первый шаг леса; за сколько ходов видно корни; то же под ногами
@@ -32,7 +32,7 @@
     fire: 3, scare: 2,                  // ближе к огню не встают деревья; не подходят волки
     leap: 3, scent: 2,
   };
-  const DWELLERS = [['wolf', 'wolf', 'wolf'], ['wolf', 'wolf'], ['rats', 'rats', 'rats', 'rats'], ['raider']];
+  const DWELLERS = [['wolf', 'wolf', 'wolf'], ['wolf', 'wolf'], ['rats', 'rats', 'rats', 'rats']];
   const KEEPERS = [['wolf', 'wolf'], ['raider']];
   AI.ROOTED.add('forest_leap'); // сдвинули волка — прыжок сорван
 
@@ -63,7 +63,10 @@
     for (let i = 0; i < 3; i++) plant(g.spot((p) => dist(p, g.exit) > 6 && fires.every((f) => dist(f, p) > 2) && trees.every((t) => dist(t, p) >= 4)), rng.chance(0.3));
     if (trees.length < 9 || !fires.length) return null;
     g.things = { trees, fires };
-    return g.dress({ herb: 'bark', dwellers: DWELLERS, groups: 3, keepers: KEEPERS }) ? g.done() : null;
+    // лишнее дерево — мимик: один, на открытом месте, среди настоящих
+    const airier = g.floors().filter((p) => airy(p) && trees.every((t) => dist(t, p) >= 2) && fires.every((f) => dist(f, p) > 3));
+    if (!g.foes([Foes.TREE], airier.filter((p) => trees.some((t) => dist(t, p) <= 4)), false) && !g.foes([Foes.TREE], airier, false)) return null;
+    return g.dress({ herb: 'bark', dwellers: DWELLERS, groups: 2, keepers: KEEPERS }) ? g.done() : null;
   }
 
   function init(state) {
@@ -136,7 +139,7 @@
     if (d.spot && d.spot.id === t.id) d.spot.id = null;
     d.logs = [...d.logs, { ...xy(t), dx: f.dx, dy: f.dy, n: cells.trunk }].slice(-10);
     w.emit({ kind: 'forest_fall', ...xy(t), id: t.id, dx: f.dx, dy: f.dy, cells: cells.map(xy), n: cells.trunk });
-    for (const who of kit.beings(w)) {
+    for (const who of [...kit.beings(w), ...Foes.pretenders(w)]) {
       if (w.s.over) return;
       if (who.hp <= 0 || !cells.some((p) => same(p, who)) || !kit.once(w, 'forest_fall', who)) continue;
       if (!kit.wham(w, who, T.fall, 'forest_fall', { kind: 'dex', dc: T.fallDc })) kit.topple(w, who);
@@ -216,7 +219,7 @@
     let who = spot.id === null ? null : d.trees.find((t) => t.id === spot.id && !t.cut && !falling(d, t));
     if (spot.id !== null && !who) return calmDown(w, 'gone');
     if (!holds(w, spot)) return calmDown(w, 'shut');
-    const on = kit.living(w, cell(spot));
+    const on = kit.living(w, cell(spot)) || Foes.pretenders(w).find((e) => same(e, spot));
     if (on) {
       const aside = AI.around(w, cell(spot)).map(point).filter((p) => kit.free(w, p) && !w.isTrap(cell(p)) && !w.fire[cell(p)]).sort((a, b) => dist(b, spot.from) - dist(a, spot.from))[0];
       if (!aside) return calmDown(w, 'shut');
@@ -233,14 +236,14 @@
     Object.assign(who, xy(spot), { woke: w.s.turn });
     stand(w, who);
     w.fov = null;
-    for (const b of kit.beings(w)) {
+    for (const b of [...kit.beings(w), ...Foes.pretenders(w)]) {
       if (w.s.over) return;
       if (b.hp <= 0 || dist(b, spot) > 1 || !kit.once(w, 'forest_roots', b)) continue;
       if (kit.wham(w, b, T.root, 'forest_roots', { kind: 'str', dc: T.rootDc }) || b.hp <= 0 || w.s.over) continue;
       d.grips.push({ ...xy(b), till: w.s.turn + T.grip });
       w.goo[cell(b)] = 1;
       b.mired = false;
-      if (!kit.isHero(w, b)) b.pinned = true;
+      if (!kit.isHero(w, b)) { b.pinned = true; Foes.tangle(w, b); }
       w.emit({ kind: 'forest_grip', who: kit.idOf(w, b), ...xy(b) });
     }
   }
@@ -327,7 +330,7 @@
   function lurkable(w) {
     const d = data(w);
     const { hero, turn } = w.s;
-    return turn >= d.lurk && !(hero.unseen > 0) && hero.heldBy === null && d.trees.some((t) => near(w, t, hero)) && w.s.enemies.some((e) => e.mode === 'chase' || e.mode === 'search') && !eyed(w);
+    return turn >= d.lurk && !(hero.unseen > 0) && hero.heldBy === null && [...d.trees, ...Foes.pretenders(w)].some((t) => near(w, t, hero)) && w.s.enemies.some((e) => e.mode === 'chase' || e.mode === 'search') && !eyed(w);
   }
   function lurk(w) {
     const d = data(w);
@@ -477,7 +480,7 @@
     const out = [];
     const shown = enemies.filter((e) => !e.disguised && w.heroSees(cell(e)));
     const alert = shown.some((e) => e.mode !== 'sleep' && dist(e, hero) <= T.shot) || hunted(w);
-    for (const t of d.trees) {
+    for (const t of [...d.trees, ...Foes.pretenders(w).map((e) => ({ ...xy(e), cut: false }))]) { // мимик с виду такое же дерево
       if (falling(d, t) || !reach(w, t) || (!t.cut && dist(t, hero) > 1)) continue;
       const [dx, dy] = dirOf(hero, t);
       const cells = falls(w, t, dx, dy);

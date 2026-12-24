@@ -109,7 +109,7 @@
     const to = add(e, ...DIRS[d]);
     if (kit.wallish(w, to)) return 'wall';
     const who = w.who[cell(to)];
-    if (who) return isSoldier(who) ? 'mate' : 'body';
+    if (who) return isSoldier(who) || who.type === 'recruit' ? 'mate' : 'body'; // новобранца строй обходит
     return w.solid(cell(to)) ? 'thing' : 'go';
   }
   function trample(w, who, d) {
@@ -583,7 +583,11 @@
     if (g.bushes.length < 3) return null;
     if (!g.find(rng.pick(['cart', 'rest']), g.cells().filter((p) => deepAt(p) >= 8 && !post(p, 2) && dist(p, g.things.chest) >= 7))) return null;
     const lairs = g.cells().filter((p) => !post(p, 4));
-    if (!g.foes(['rats', 'rats', 'rats'], lairs)) return null;
+    // новобранец стоит один, но недалеко от отряда: солдаты попадут под его копьё
+    const alone = lairs.filter((p) => airy(p) && deepAt(p) >= 8);
+    const beside = alone.filter((p) => post(p, 7));
+    if (!g.foes(['recruit'], beside, false) && !g.foes(['recruit'], alone, false)) return null;
+    if (!g.foes(['rats', 'rats'], lairs)) return null;
     for (const r of [entry, yard]) { const p = g.spot((q) => g.around(q).every(g.isFloor) && !post(q, 2), g.floors(r)); if (p) g.put('crate', p); }
     for (let i = rng.int(2, 4); i > 0; i--) { const p = g.spot((q) => g.around(q).every(g.isFloor) && !post(q, 3)); if (p) g.put(rng.pick(['rubble', 'bones', 'crate']), p); }
     return g.done();

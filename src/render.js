@@ -19,7 +19,7 @@
   const VIEW_RADIUS = 9;
   const TEXTURES = [...new Set(['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
     ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
-    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])].filter((id) => id !== 'sporeling' && id !== 'wolf' && id !== 'stone_ridge' && id !== 'final_roots' && id !== 'dark'); // у мимика облик по disguise, споровик, волк и гряда — в рисунках лагеря
+    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])].filter((id) => id !== 'sporeling' && id !== 'angler' && id !== 'brute_seesaw' && id !== 'wolf' && id !== 'recruit' && id !== 'tree_mimic' && id !== 'stone_ridge' && id !== 'final_roots' && id !== 'dark'); // у мимика облик по disguise, споровик, волк и гряда — в рисунках лагеря
   /* Кадры героя: сколько рисунков есть у каждого действия (assets/textures/<облик>_<действие>_<номер>.png).
    * 0 — рисунков нет, стоит обычная картинка. Номер вписываем, когда файлы готовы: запрос отсутствующего файла — ошибка в консоли. */
   const FRAMES = {
@@ -605,7 +605,7 @@
     [...Art.files().filter((name) => !Art.late(name)), 'dragon_fire', 'dragon_walk', ...FLY].forEach(fetchOne);
     const asked = new Set();
     sprites.fetch = (name) => { if (Art.late(name) && !asked.has(name) && Art.files().includes(name)) { asked.add(name); fetchOne(name); } };
-    Art.NAMES.filter((name) => /^(guard_|wolf)/.test(name)).forEach(sprites.fetch); // фигуры — заранее, чтобы не подменялись на глазах
+    Art.NAMES.filter((name) => /^(guard_|wolf|angler|brute_seesaw)/.test(name)).forEach(sprites.fetch); // фигуры — заранее, чтобы не подменялись на глазах
     /* Стражник перекрашен из щитоносца, когда тот загружен. */
     return () => { if (loaded.shieldbearer) for (const name of Art.GUARDS) if (!loaded[name]) sprites[name] = Art.dress(name, sprites.shieldbearer) || sprites[name]; };
   }
@@ -856,14 +856,18 @@
     dragon_fire: 1.6, dragon_walk: 1.6,
     guard_marta: 1.25, guard_marta_attack: 1.25, guard_marta_down: 1.2, guard_osip: 1.25, guard_osip_cast: 1.25, guard_osip_down: 1.2, stone_ridge: 1.2, stone_ridge_crack: 1.2,
     wolf: 1.5, wolf_attack: 1.5, signpost: 1.35, bark_bush: 1.15, pepper_bush: 1.15, moon_bush: 1.15, iron_bush: 1.15, rusk_bush: 1.15,
+    recruit: 1.4, recruit_run: 1.4, recruit_stun: 1.4, tree_mimic: 1.6, tree_mimic_open: 1.6,
     toad: 1.35, toad_awake: 1.35, toad_mute: 1.35, vane_n: 1.4, vane_e: 1.4, vane_s: 1.4, vane_w: 1.4, bubble: 1.05, sporeling: 1.5,
+    angler: 1.35, angler_cast: 1.35, angler_down: 1.3, brute_seesaw: 1.4, brute_seesaw_jump: 1.4,
   };
   /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
   const FOOT = { hookman: 0.92, raider: 0.9, keen_archer: 0.98, rats: 0.78, larva: 1.06, /* выше полоски здоровья */ cocoon: 0.92, beetle: 0.92, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, table_note: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86,
     mute_guard: 0.95, morn_bow: 0.96, anselm: 0.95, cooper_rum: 0.93, blind_widow: 0.94, spinner: 0.95, alchemist: 0.95, spiderling: 0.95, flask_shelf: 0.95, guard_statue: 0.93,
     dragon_fire: 0.92, dragon_walk: 0.92, guard_tikhon: 0.92, guard_tikhon_attack: 0.92, guard_tikhon_down: 0.9, cart: 0.92, cart_empty: 0.92,
     guard_marta: 0.92, guard_marta_attack: 0.92, guard_marta_down: 0.84, guard_osip: 0.91, guard_osip_cast: 0.91, guard_osip_down: 0.87, stone_ridge: 0.92, stone_ridge_crack: 0.92,
-    wolf: 0.82, wolf_attack: 0.8, toad: 0.86, toad_awake: 0.86, toad_mute: 0.86, sporeling: 0.8 };
+    recruit: 0.94, recruit_run: 0.93, recruit_stun: 0.95, tree_mimic: 0.94, tree_mimic_open: 0.94,
+    wolf: 0.82, wolf_attack: 0.8, toad: 0.86, toad_awake: 0.86, toad_mute: 0.86, sporeling: 0.8,
+    angler: 0.94, angler_cast: 0.94, angler_down: 0.9, brute_seesaw: 0.94, brute_seesaw_jump: 0.94 };
   const FOOT_DEFAULT = 0.9;
   let landFoot = {}; // то же у крупных рисунков кодом: называет сама локация
   const MARK = { hero: '#7fb4e8', hero_bow: '#7fb4e8', exit: '#bfe0f5', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
@@ -942,7 +946,7 @@
       useMap(state.map);
       fit(root.MapGen.W, root.MapGen.H);
       facades.clear();
-      if (state.map.ground && !dressUp) { dressUp = campSprites(sprites, loaded, () => { drawings++; view.dirty = true; }); dressUp(); }
+      if (state.map.ground && !dressUp) { dressUp = campSprites(sprites, loaded, (name) => { drawings++; view.dirty = true; if (view.onTexture) view.onTexture(name); }); dressUp(); }
       wild = state.map.ground ? scenery(state.map) : null;
       if (state.map.biome) { const { scale, foot, mark } = landOf(state.map); Object.assign(SCALE, scale); landFoot = foot || {}; Object.assign(FOOT, foot); Object.assign(MARK, mark); }
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rock[idx(x, y)] = touchesFloor(x, y) ? 0 : 1;

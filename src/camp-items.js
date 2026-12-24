@@ -171,7 +171,7 @@
   function horned(w, e) {
     const { camp, hero, turn } = w.s;
     const { horn } = camp.raid;
-    return !!horn && turn < horn.until && e.raid !== undefined && !w.absent && !(hero.unseen > 0) && (horn.band === null || e.band === horn.band);
+    return !!horn && turn < horn.until && e.raid !== undefined && e.type !== 'recruit' && !e.disguised && !w.absent && !(hero.unseen > 0) && (horn.band === null || e.band === horn.band);
   }
   function nearestBand(w) {
     const { raid } = w.s.camp;

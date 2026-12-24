@@ -404,7 +404,7 @@
     /* Громила идёт к котелку напрямик и камень на дороге разбивает: ход замахивается, следующим бьёт. true — ход потрачен. */
     function maul(w, e) {
       const { camp, map, turn } = w.s;
-      if (e.type !== 'brute') return false;
+      if (e.type !== 'brute' && e.type !== 'brute_seesaw') return false;
       const stone = (c) => !!w.obj[c] && w.obj[c].ridge !== undefined;
       if (e.crush) {
         const { at } = e.crush;

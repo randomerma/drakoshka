@@ -82,7 +82,7 @@
   const hisTea = (state) => CampItems.teaFor(state, teaOf(state)); // чай для самого героя
   const SHOOTERS = new Set(['skeleton_archer', 'shaman']);
   const STRAIGHT = new Set(['larva', 'shieldbearer']); // отвлечённые идут прямо, а не занимают узкие места
-  const AIMED = new Set(['aim', 'hook', 'pounce', 'tongue', 'chain', 'charge']); // приёмы в одного героя, не по площади
+  const AIMED = new Set(['aim', 'hook', 'pounce', 'tongue', 'chain', 'charge', 'angler_hook', 'seesaw_jump', 'seesaw_fling', 'recruit_charge', 'tree_tongue', 'tree_chew']); // приёмы в одного героя, не по площади
 
   // ---------- состояние ----------
 
@@ -397,7 +397,7 @@
     const out = [];
     const d = dist(e, hero);
     const known = e.prey === 'hero' || d <= Math.max(1, w.noticeRange); // плащ теней
-    if (!w.absent && !(hero.unseen > 0) && e.baffled !== turn && known && d <= R.AI.sight && w.heroSees(cell(e))) out.push({ who: 'hero', p: hero, d: AI.gap(w, e, hero) });
+    if (!w.absent && !(hero.unseen > 0) && e.baffled !== turn && known && d <= R.AI.sight && w.heroSees(cell(e)) && (e.type !== 'recruit' || w.loud)) out.push({ who: 'hero', p: hero, d: AI.gap(w, e, hero) });
     for (const a of standing(w)) if (dist(e, a) <= R.AI.sight && w.clear(e, a)) out.push({ who: a.id, p: a, d: AI.gap(w, e, a) });
     return out.sort((a, b) => a.d - b.d); // поровну — герой первый
   }
@@ -479,7 +479,7 @@
     if (!home(w.s)) return [];
     const lamps = map.objects.filter(isLit);
     const out = [];
-    const raiders = lamps.length ? enemies.filter((e) => e.raid !== undefined && e.hp > 0 && !CampItems.horned(w, e)) : [];
+    const raiders = lamps.length ? enemies.filter((e) => e.raid !== undefined && e.hp > 0 && !e.disguised && !CampItems.horned(w, e)) : [];
     const seats = (o) => C.heat.seats - out.filter((q) => dist(q, o) === 0).length;
     const band = Object.fromEntries(raiders.map((e) => [e.id, e.band]));
     const spare = (e) => e.band === undefined || out.filter((q) => band[q.id] === e.band).length < C.raid.distract;
@@ -793,6 +793,7 @@
       const own = { raid: raid.n, goal: xy(pot), ...(q.type ? { band: q.band } : {}) };
       const e = q.foe ? Object.assign(Squads.arrive(w, q, point(c)), own) : w.spawn(q.type || q, point(c), 'raid', own);
       if (e.facing !== undefined) e.facing = AI.dirTo(e, pot);
+      if (e.disguised) w.emit({ kind: 'tree_grow', who: e.id, x: e.x, y: e.y }); // у края лагеря выросло лишнее дерево
       came++;
     }
     return came;
@@ -966,5 +967,5 @@
   /* В ход появления враги стоят (places.js). */
   const skips = (w, e) => !!w.woke && w.woke.has(e.id);
 
-  return { Final: { ...CampFinal, ...Final }, chasers: Squads.chasers, join: Squads.join, progress: CampAllies.progress, hisTea, rally, ridge: Allies.preview, Allies, home, guard, ambush, soften, exits, muster, siege, raiders, relieve, alight, land: land_, back: Still.back, NAMES, RECIPES, ACTIONS, ours, init, clone, index, look, trade, before, after, blast, burn, struck, pick, swift, postRefusal, callRefusal, lures, cancel, finds, loot, recipes, mind, sight, harden, hardStats, steel, acOf, skips };
+  return { Final: { ...CampFinal, ...Final }, chasers: Squads.chasers, join: Squads.join, progress: CampAllies.progress, hisTea, rally, ridge: Allies.preview, Allies, home, guard, ambush, soften, exits, muster, siege, raiders, relieve, alight, land: land_, back: Still.back, NAMES, RECIPES, ACTIONS, ours, init, clone, index, look, trade, before, after, blast, burn, struck, pick, swift, postRefusal, callRefusal, lures, cancel, finds, loot, recipes, mind, sight, harden, hardStats, steel, acOf, skips, standing, harm: hurt, drag: put };
 });

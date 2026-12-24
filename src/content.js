@@ -201,7 +201,11 @@
     cocoon:     { name: 'Кокон', hint: 'Скоро из него выйдет жук' },
     beetle:     { name: 'Жук', hint: 'Вырос из личинки' },
     sporeling:  { name: 'Споровик', hint: 'Раздувается и лопается', secret: true },
+    angler:     { name: 'Крючник-удильщик', hint: 'Далеко достаёт удочкой', secret: true },
+    brute_seesaw: { name: 'Громила на качелях', hint: 'Прыгает на плиту и подбрасывает', secret: true },
     wolf:       { name: 'Волк', hint: 'Быстрый, ходит стаей', secret: true },
+    recruit:    { name: 'Новобранец', hint: 'Ведро на глазах, бежит на звук', secret: true },
+    tree_mimic: { name: 'Мимик-попутчик', hint: 'Притворяется деревом', secret: true },
     microbe:     { name: 'Микроб', hint: 'Тайный босс', secret: true }, // secret — в легенде только после открытия
   };
 

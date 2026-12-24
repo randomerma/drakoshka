@@ -4,7 +4,7 @@
   'use strict';
 
   const SAVE_KEY = 'dungeon.save';
-  const TRIAL_KEY = 'dungeon.trial'; // проба лагеря: своё место, обычный забег не трогает
+  const TRIAL_KEY = 'dungeon.trial'; // второй уровень, лагерь: своё место, забег в подземелье не трогает
   const PREF_KEY = 'dungeon.speed';
   const SOUND_KEYS = { sounds: 'dungeon.sounds', music: 'dungeon.music' };
   const BEST_KEY = 'dungeon.best';
@@ -13,6 +13,7 @@
   const CASTS_KEY = 'dungeon.casts';
   const FALLEN_KEY = 'dungeon.fallen'; // прошлый герой, ставший Тёмным
   const WIN_KEY = 'dungeon.win';
+  const LEVELS_KEY = 'dungeon.levels'; // что пройдено, лучшее по уровням и последний сыгранный
   const SAVE_VERSION = 2;
   const SCRIPT = 'https://telegram.org/js/telegram-web-app.js';
   const COLOR = { header: '#17131a', back: '#08070a' };
@@ -23,8 +24,9 @@
 
   // ---------- сохранение ----------
 
-  const keyOf = (trial) => (trial ? TRIAL_KEY : SAVE_KEY);
-  /* data: { state, explored, talked }; trial — сохранение пробы. Возвращает false, если браузер не дал записать. */
+  /* trial — slot из levels.js: ничего — подземелье, true — лагерь, строка — место следующих уровней. */
+  const keyOf = (trial) => (typeof trial === 'string' ? SAVE_KEY + '.' + trial : trial ? TRIAL_KEY : SAVE_KEY);
+  /* data: { state, explored, talked }. Возвращает false, если браузер не дал записать. */
   const writeSave = (data, trial) => quiet(() => {
     root.localStorage.setItem(keyOf(trial), JSON.stringify({ v: SAVE_VERSION, ...data }));
     return true;
@@ -35,7 +37,7 @@
   function readSave(trial) {
     const text = quiet(() => root.localStorage.getItem(keyOf(trial)), null);
     if (!text) return null;
-    const data = quiet(() => check(JSON.parse(text), trial), null);
+    const data = quiet(() => check(JSON.parse(text), trial === true), null);
     if (!data) clearSave(trial);
     return data;
   }
@@ -55,7 +57,7 @@
   /* Карта лагеря — нынешнего вида? У прежней, большой, местности троп (lands) нет. */
   const campMap = ({ place = 'camp', places = {}, map }) => (place === 'camp' ? map : (places.camp || {}).map);
   const newMap = (state) => Array.isArray((campMap(state) || {}).lands);
-  /* Записана проба на прежней большой карте: продолжить её нельзя, readSave сочтёт её негодной. Спрашивать до readSave. */
+  /* Записан лагерь на прежней большой карте: продолжить его нельзя, readSave сочтёт запись негодной. Спрашивать до readSave. */
   const oldTrial = () => quiet(() => { const { state } = JSON.parse(root.localStorage.getItem(TRIAL_KEY)); return !!state.camp && !state.over && !newMap(state); }, false);
 
   /* Лагерь и локации: у каждого места своя карта, свои кусты и туман. Срез лагеря нужен всегда. */
@@ -103,6 +105,28 @@
   /* Лучший результат на этом устройстве: число очков. */
   const readBest = () => { const n = Number(quiet(() => root.localStorage.getItem(BEST_KEY), 0)); return Number.isFinite(n) ? n : 0; };
   const writeBest = (value) => quiet(() => root.localStorage.setItem(BEST_KEY, String(value)));
+
+  /* Успехи по уровням: { last, won: { id: да или нет }, best: { id: число } }. Непонятное в записи отбрасывается. Победы, одержанные раньше самой записи,
+   * видны по сценкам победителя; лучший счёт подземелья лежит там же, где всегда. */
+  function readProgress() {
+    const raw = quiet(() => JSON.parse(root.localStorage.getItem(LEVELS_KEY)), null);
+    const part = (name) => { const q = raw && typeof raw === 'object' ? raw[name] : null; return q && typeof q === 'object' ? q : {}; };
+    const [wins, bests] = [part('won'), part('best')];
+    const seen = readScenes();
+    const won = {};
+    const best = {};
+    for (const { id, most, proofs = [] } of root.Levels.LIST) {
+      won[id] = wins[id] === true || proofs.some((film) => !!seen[film]);
+      best[id] = !most ? readBest() : won[id] ? most : Number.isInteger(bests[id]) && bests[id] > 0 ? Math.min(most, bests[id]) : 0;
+    }
+    return { last: raw && root.Levels.get(raw.last) ? raw.last : null, won, best };
+  }
+  /* Дописать успех: победа и лучшее назад не откатываются. */
+  function noteLevel(id, { won = false, best = 0 } = {}) {
+    const old = readProgress();
+    const next = { last: id, won: { ...old.won, [id]: old.won[id] || won }, best: { ...old.best, [id]: Math.max(old.best[id], best) } };
+    if (JSON.stringify(next) !== JSON.stringify(old)) quiet(() => root.localStorage.setItem(LEVELS_KEY, JSON.stringify(next)));
+  }
 
   /* Дневник живёт отдельно от забега: clearSave его не трогает. Битый читается как пустой. */
   const readDiary = () => root.Diary.parse(quiet(() => root.localStorage.getItem(DIARY_KEY), null));
@@ -203,5 +227,5 @@
     for (const [event, on] of [['activated', false], ['deactivated', true]]) call('onEvent', event, () => { if (root.Sound) root.Sound.sleep('inactive', on); if (root.Scenes) root.Scenes.pause(on); });
   }
 
-  root.Platform = { writeSave, readSave, oldTrial, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, readScenes, writeScenes, readCasts, writeCast, readFallen, writeFallen, readWin, writeWin, buzz, initTelegram, SAVE_KEY, TRIAL_KEY, SAVE_VERSION };
+  root.Platform = { writeSave, readSave, oldTrial, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readProgress, noteLevel, readDiary, writeDiary, readScenes, writeScenes, readCasts, writeCast, readFallen, writeFallen, readWin, writeWin, buzz, initTelegram, SAVE_KEY, TRIAL_KEY, LEVELS_KEY, SAVE_VERSION };
 })(window);

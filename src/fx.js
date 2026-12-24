@@ -24,6 +24,8 @@
     swell: ['190,215,20', '#eaff5a', 'bubbles', 'pop'],
     hook: ['150,175,200', '#dbe8f4', 'cable', 'hook'], pounce: ['255,110,85', '#ffa08c', 'rings', 'leap'], aim: ['255,225,74', '#ffe14a', 'ray', 'eye'],
     spore: ['170,110,235', '#e2b8ff', 'puffs', 'pop'], spore_jump: ['170,110,235', '#e2b8ff', 'rings', 'pop'], cap_jump: ['255,140,70', '#ffc49a', 'rings', 'leap'],
+    angler_hook: ['95,200,185', '#b8f2e6', 'cable', 'hook'], seesaw_jump: ['255,205,50', '#ffe066', 'hatch', 'leap'], seesaw_fling: ['205,150,85', '#ffd2a0', 'rings', 'paw'],
+    recruit_charge: ['255,205,50', '#ffe066', 'chevrons', 'charge'], tree_tongue: ['225,75,130', '#ff9ab8', 'chevrons', 'tongue'], tree_chew: ['235,60,60', '#ff8a80', 'jaws', 'claws'],
     gust: ['140,215,240', '#c8f2ff', 'chevrons', 'wind'], crate: ['205,150,85', '#ffd2a0', 'chevrons', 'hit'], shake: ['255,205,50', '#ffe066', 'hatch', 'leap'], landing: ['255,205,50', '#ffe066', 'rings', 'hit'],
     summon: ['60,40,70', '#d0a8e8', 'hole', 'paw'], sack: ['60,40,70', '#d0a8e8', 'hole', 'paw'],
   };

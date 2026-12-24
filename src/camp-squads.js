@@ -31,7 +31,7 @@
   const C = R.CAMP.raid;
   const ORDER = ['flank', 'wedge', 'archers', 'crawlers']; // в каком порядке выходят из ворот
   /* В какой отряд идёт гость. */
-  const ROLE = { raider: 'flank', hookman: 'flank', wolf: 'flank', skeleton_archer: 'archers', shaman: 'archers', slime: 'crawlers', larva: 'crawlers' };
+  const ROLE = { raider: 'flank', hookman: 'flank', wolf: 'flank', angler: 'flank', tree_mimic: 'flank', skeleton_archer: 'archers', shaman: 'archers', slime: 'crawlers', larva: 'crawlers' };
   const SHOOTERS = new Set(['skeleton_archer', 'shaman']);
   const BREAKS = new Set(['crate', 'urn', 'oil_barrel', 'brazier', 'table', 'bookshelf', 'cage', 'column', 'column_broken']);
   const WAIT_AT = 3; // за сколько шагов до входа в лагерь ждёт обход
@@ -53,7 +53,7 @@
       for (let k = 0; k < many; k++) from.foes.splice(from.foes.lastIndexOf('rats'), 1);
       let to = squads.find((q) => q.role === role && q.zone);
       if (!to) squads.push(to = { role, foes: [], zone, other: false });
-      to.foes.push(type);
+      if (type === 'recruit') to.foes.unshift(type); else to.foes.push(type); // новобранец бежит первым
     }
     return squads.filter((q) => q.foes.length).sort((a, b) => ORDER.indexOf(a.role) - ORDER.indexOf(b.role));
   }

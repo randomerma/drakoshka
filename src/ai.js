@@ -431,7 +431,7 @@
     w.moveEnemy(e, point(spot), 'dash');
     if (w.s.over || e.hp <= 0 || e.mode !== 'chase' || !near(w, e, hero)) return true;
     if (e.facing !== undefined) e.facing = dirTo(e, hero);
-    w.strike(e, e.type === 'brute' ? { dmg: R.BRUTE.jab } : {});
+    w.strike(e, /^brute/.test(e.type) ? { dmg: R.BRUTE.jab } : {});
     return true;
   }
 
@@ -611,7 +611,9 @@
     if (--e.searchLeft <= 0) goHome(e);
   }
 
+  const SITTERS = new Set(['angler', 'brute_seesaw']); // ждут на своём месте: wild-foes.js
   function patrol(w, e) {
+    if (SITTERS.has(e.type)) return;
     if (!e.goal || walkGoal(w, e, 0)) {
       e.stuck = 0;
       const f = field([cell(e.home)], terrain(w, e), w, -1, R.AI.patrolRadius);
@@ -1589,7 +1591,7 @@
   // ---------- ход ----------
 
   const PRESSING = new Set(['chain', 'spin', 'brazier_throw', 'knives', 'spit']); // после такого удара ещё и шагает к герою
-  const LUNGERS = new Set(['rats', 'shieldbearer', 'brute', 'rat_mother', 'garrick', 'hookman']);
+  const LUNGERS = new Set(['rats', 'shieldbearer', 'brute', 'brute_seesaw', 'rat_mother', 'garrick', 'hookman']);
   const COVERS = new Set(['rats', 'slime', 'shieldbearer', 'brute', 'hookman', 'raider']);
   /* Ход преследователя, который видит героя. */
   function fight(w, e) {
@@ -1644,6 +1646,7 @@
     }
     if (Movers.resting(e)) return;
     if (e.open) { // промахнулся с размаха — открыт
+      if (e.rests > 1) { e.rests--; return; } // громила на качелях переводит дух дольше: wild-foes.js
       e.open = false;
       return;
     }

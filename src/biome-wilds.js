@@ -19,8 +19,8 @@
   const KEEPERS = [['brute'], ['shieldbearer', 'skeleton_archer'], ['hookman', 'raider'], ['shieldbearer', 'shaman']];
   /* По силам герою 8–9 уровня (числа врагов ещё подняты, Rules.CAMP.foes). */
   const DWELLERS = {
-    meadow: [['slime'], ['skeleton_archer'], ['rats', 'rats', 'rats', 'rats'], ['raider'], ['brute'], ['shieldbearer', 'skeleton_archer'], ['shaman', 'raider'], ['rats', 'rats', 'rats', 'raider']],
-    cliffs: [['raider'], ['hookman'], ['hookman', 'skeleton_archer'], ['raider', 'skeleton_archer'], ['hookman', 'raider']],
+    meadow: [['slime'], ['skeleton_archer'], ['rats', 'rats', 'rats', 'rats'], ['angler'], ['brute'], ['shieldbearer', 'skeleton_archer'], ['shaman', 'raider'], ['rats', 'rats', 'rats', 'raider']],
+    cliffs: [['raider'], ['brute_seesaw'], ['hookman', 'skeleton_archer'], ['raider', 'skeleton_archer'], ['hookman', 'raider']],
     lowland: [['slime'], ['beetle', 'larva', 'larva', 'larva'], ['beetle'], ['beetle', 'larva', 'larva', 'larva', 'larva'], ['slime', 'larva', 'larva', 'larva'], ['beetle', 'slime']],
   };
 
@@ -204,6 +204,14 @@
     cliffs: { land: cliffsLand, lay: layCliffs, junk: ['rubble', 'rubble', 'bones'], cover: 'rock' },
     lowland: { land: lowlandLand, lay: layLowland, junk: ['mushrooms'], cover: 'moss' },
   };
+  /* Первая встреча на поляне у входа: один Удильщик, лучше у жабы; один Громила у качелей и крыса, которую он подбросит. */
+  function greet(g, id, { glade, side }) {
+    const { toads, plates } = g.things;
+    const own = [...g.cells(glade), ...g.cells(side)];
+    if (id === 'meadow') return [own.filter((p) => within(glade, p) && toads.some((t) => dist(t, p) <= 3)), own].some((cells) => g.foes(['angler'], cells, false));
+    const near = plates.filter((p) => within(glade, p));
+    return g.foes(['brute_seesaw', 'rats'], own.filter((q) => near.some((p) => dist(p, q) <= 4)), false);
+  }
   function build(id, rng) {
     const { land, lay, junk, cover } = LAND[id];
     const g = kit.ground(rng, { w: rng.int(26, 28), h: rng.int(32, 34) });
@@ -219,7 +227,8 @@
     const sides = rows.flatMap((q) => g.floors(q.side));
     for (let n = 0; n < 2; n++) g.bush(g.spot((p) => far.get(g.at(p)) >= 9 && g.bushes.every((b) => dist(b, p) >= 7), sides), herb); // по кусту в боковых частях
     if (id === 'lowland') for (const q of rows.slice(1)) if (!g.foes(new Array(F.spore.count).fill('sporeling'), g.cells(q.glade), false)) return null;
-    if (!g.dress({ herb, dwellers: DWELLERS[id], groups: 3, keepers: KEEPERS, junk })) return null;
+    if (id !== 'lowland' && !greet(g, id, rows[0])) return null;
+    if (!g.dress({ herb, dwellers: DWELLERS[id], groups: id === 'lowland' ? 3 : 2, keepers: KEEPERS, junk })) return null;
     if (id === 'meadow') for (const b of g.bushes) for (const p of rng.shuffle(g.around(b, 2))) if (g.free(p) && airy(g, p) && things.mounds.every((q) => dist(q, p) >= 3) && g.block(p)) { things.mounds.push({ ...p, up: 0 }); break; }
     if (id === 'lowland') {
       const strew = (type, n, cells) => { for (; n > 0; n--) { const p = g.spot(() => true, cells); if (p) g.put(type, p); } };

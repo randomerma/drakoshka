@@ -384,7 +384,7 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 button:disabled { opacity: .45; cursor: default; }
 
 /* Заставка и концовка */
-#overlay { position: fixed; inset: 0; z-index: 20; overflow: auto; display: grid; align-content: center; justify-items: center; gap: 14px; text-align: center;
+#overlay { position: fixed; inset: 0; z-index: 20; overflow: auto; display: grid; align-content: center; align-content: safe center; justify-items: center; gap: 14px; text-align: center;
   padding: calc(24px + var(--top)) 24px calc(24px + var(--bottom));
   background: radial-gradient(ellipse at 50% 32%, #3a1f2b 0, #150f16 48%, #08070a 80%); }
 #overlay h1 { font: 700 30px/1.1 Consolas, "Courier New", monospace; margin: 0; color: #ffd9b0; text-shadow: 3px 3px 0 #000; text-wrap: balance; }
@@ -396,9 +396,39 @@ button:disabled { opacity: .45; cursor: default; }
 #overlay .kinds img { width: 64px; height: 64px; image-rendering: pixelated; }
 #overlay .kinds b { display: block; font-size: 17px; color: #ffd27a; }
 #overlay .kinds small { display: block; font-size: 14px; color: var(--text); line-height: 1.3; }
-#overlay .trial { display: grid; gap: 6px; width: min(320px, 100%); padding-top: 12px; border-top: 1px solid var(--line); }
-#overlay .trial button { border-color: #5f95ea; }
-#overlay .trial small { font-size: 13px; line-height: 1.35; color: var(--muted); }
+#overlay { touch-action: pan-y; }
+#overlay .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#overlay h1:focus { outline: none; }
+#overlay .num { font-size: 14px; line-height: 1.3; color: var(--ember); }
+/* Выбор уровня: карточка по центру, край соседней виден. Листает сам браузер, прилипание — его же */
+#overlay.levels { --card: min(320px, 100vw - 84px); grid-template-columns: minmax(0, 1fr); gap: 10px; padding: calc(16px + var(--top)) var(--right) calc(16px + var(--bottom)) var(--left); }
+#overlay .carousel { position: relative; width: 100%; }
+#overlay .track { position: relative; display: flex; gap: 12px; overflow: auto hidden; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; padding: 2px calc(50% - var(--card) / 2); }
+#overlay .track::-webkit-scrollbar { display: none; }
+#overlay .level { flex: 0 0 var(--card); width: var(--card); min-width: 0; scroll-snap-align: center; scroll-snap-stop: always; display: grid; grid-template-rows: auto 1fr auto; background: var(--panel); border: 2px solid var(--line); border-radius: 4px;
+  box-shadow: inset 0 -4px 0 rgba(0,0,0,.28); transition: opacity .2s, border-color .2s; }
+#overlay .level[inert] { opacity: .5; }
+#overlay .level:not([inert]) { border-color: var(--ember); }
+#overlay .pic { position: relative; border-bottom: 2px solid var(--line); overflow: hidden; background: #0d1016; }
+#overlay .pic canvas { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; object-position: 50% 85%; image-rendering: pixelated; }
+#overlay .pic b { position: absolute; top: 8px; right: 8px; padding: 3px 9px 5px; font-size: 13px; color: #10240f; background: #9fe07a; border: 2px solid #0d0a0d; border-radius: 2px; box-shadow: inset 0 -2px 0 rgba(0,0,0,.2); }
+#overlay .about { display: grid; align-content: start; gap: 5px; padding: 10px 12px 0; }
+#overlay .about h2 { font: 700 21px/1.15 Consolas, "Courier New", monospace; margin: 0; color: #ffd27a; text-shadow: 2px 2px 0 #000; }
+#overlay .about p { max-width: none; font-size: 15px; line-height: 1.35; text-wrap: pretty; }
+#overlay .about .num, #overlay .about .muted { font-size: 13px; }
+#overlay .about .hint { font-size: 14px; color: #9cc2ff; }
+#overlay .level .buttons { width: 100%; margin: 0; padding: 10px 12px 14px; gap: 8px; }
+#overlay .carousel > .prev, #overlay .carousel > .next { position: absolute; top: calc(var(--card) / 3 - 26px); width: 44px; height: 52px; padding: 0; display: grid; place-items: center; background: rgba(23,19,26,.92); }
+#overlay .carousel > .prev { left: max(2px, 50% - var(--card) / 2 - 56px); } #overlay .carousel > .next { right: max(2px, 50% - var(--card) / 2 - 56px); }
+#overlay .carousel > [aria-disabled="true"] { visibility: hidden; }
+#overlay .carousel > button i { width: 12px; height: 21px; background: #ffd27a; clip-path: polygon(0 0, 25% 0, 25% 14%, 50% 14%, 50% 28%, 75% 28%, 75% 43%, 100% 43%, 100% 57%, 75% 57%, 75% 72%, 50% 72%, 50% 86%, 25% 86%, 25% 100%, 0 100%); }
+#overlay .carousel > .prev i { transform: scaleX(-1); }
+#overlay .dots { display: flex; justify-content: center; }
+#overlay .dots button { width: 44px; height: 44px; min-height: 44px; padding: 0; display: grid; place-items: center; background: none; border-color: transparent; box-shadow: none; }
+#overlay .dots i { width: 12px; height: 12px; background: var(--line); border: 2px solid #0d0a0d; outline: 1px solid var(--muted); }
+#overlay .dots [aria-current] i { background: var(--ember); outline-color: var(--ember); }
+#overlay .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#overlay.levels > .buttons { width: min(320px, 100% - 32px); margin: 0; }
 #overlay .score { display: grid; grid-template-columns: 1fr auto; gap: 2px 0; margin: 0; width: min(260px, 100%); text-align: left; }
 #overlay .score dt { color: var(--muted); }
 #overlay .score dd { margin: 0; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -492,6 +522,31 @@ button:disabled { opacity: .45; cursor: default; }
   #overlay .scene { width: 128px; height: 120px; }
   #overlay .scene .main { width: 120px; height: 120px; left: 4px; }
   #overlay h1 { font-size: 25px; }
+  #overlay.levels { gap: 4px; padding-top: calc(8px + var(--top)); padding-bottom: calc(8px + var(--bottom)); }
+  #overlay .pic canvas { aspect-ratio: 2 / 1; }
+  #overlay .carousel > .prev, #overlay .carousel > .next { top: calc(var(--card) / 4 - 26px); }
+  #overlay .about { gap: 3px; padding-top: 7px; }
+  #overlay .about p { font-size: 14px; }
+  #overlay .level .buttons { padding: 8px 10px 11px; }
+}
+@media (min-width: 900px) and (min-height: 760px) { #overlay.levels { --card: 380px; } }
+@media (max-width: 339px) { #overlay.levels h1 { font-size: 22px; } }
+/* Телефон боком: картинка слева, слова и кнопки справа */
+@media (max-height: 500px) {
+  #overlay.levels { --card: min(540px, 100vw - 120px); gap: 2px; padding-top: calc(6px + var(--top)); padding-bottom: calc(4px + var(--bottom)); }
+  #overlay.levels h1 { font-size: 20px; }
+  #overlay .level { grid-template: 1fr auto / 44% minmax(0, 1fr); }
+  #overlay .pic { grid-row: 1 / -1; border-bottom: 0; border-right: 2px solid var(--line); }
+  #overlay .pic canvas { position: absolute; inset: 0; height: 100%; aspect-ratio: auto; }
+  #overlay .about { min-height: 116px; }
+  #overlay .level .buttons { grid-auto-flow: column; grid-auto-columns: 1fr; }
+  #overlay .level .buttons button { padding: 0 4px; line-height: 1.15; }
+  #overlay .carousel > .prev, #overlay .carousel > .next { top: calc(50% - 48px); }
+  /* точки — между кнопками дневника и управления */
+  #overlay.levels > .buttons { position: relative; width: 400px; margin-top: -46px; grid-template-columns: 130px 130px; justify-content: space-between; pointer-events: none; }
+  #overlay.levels > .buttons button { pointer-events: auto; min-height: 44px; padding: 0 6px; }
+  #overlay .kinds { grid-template-columns: 1fr 1fr; width: min(620px, 100%); }
+  #overlay.title:not(.levels) { gap: 8px; padding-top: calc(12px + var(--top)); padding-bottom: calc(12px + var(--bottom)); }
 }
 @media (max-width: 899px) and (max-height: 500px) {
   #app { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) 300px; }
@@ -514,4 +569,4 @@ button:disabled { opacity: .45; cursor: default; }
   #actions button:not([aria-disabled="true"]):hover, #overlay button:hover, #card button:hover { filter: brightness(1.15); }
 }
 @media (max-height: 500px) { #scene .talk { min-height: 76px; padding: 6px 18px 10px; font-size: 17px; } #scene > * { width: min(100%, calc((100vh - 128px) * .8)); } }
-@media (prefers-reduced-motion: reduce) { #scene, #scene .show { transition: none; } #hp.low #hpFill, #goal.alarm, #choice > div, #gold.up dd { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #scene, #scene .show { transition: none; } #hp.low #hpFill, #goal.alarm, #choice > div, #gold.up dd { animation: none; } #overlay .level { transition: none; } }

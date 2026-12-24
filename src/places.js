@@ -45,6 +45,8 @@
       for (const e of s.enemies) {
         Object.assign(e, { telegraph: null, open: false, hurt: false, sniped: false });
         for (const k of ['rally', 'pinned', 'fear', 'low', 'prone', 'retreated', 'winded', 'warm', 'prey', 'lured']) if (e[k]) e[k] = k === 'warm' || k === 'prey' || k === 'rally' ? null : k === 'fear' || k === 'lured' ? 0 : false;
+        if (e.line) e.line = null; // леска удильщика
+        if (e.rests) e.rests = 0;
         if (e.raid === undefined && !['sleep', 'patrol', 'eat'].includes(e.mode) && !e.disguised && e.type !== 'cocoon' && !pack.includes(e)) AI.kit.goHome(e);
       }
       if (hero.heldBy !== null) w.emit({ kind: 'release', who: hero.heldBy, target: 'hero' });
