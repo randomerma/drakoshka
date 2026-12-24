@@ -116,7 +116,7 @@
     if (!kit.once(w, 'outpost_sweep', who)) return;
     if (!kit.isHero(w, who)) who.mode = who.mode === 'sleep' ? 'patrol' : who.mode;
     const firm = kit.wham(w, who, SWEEP, 'outpost_sweep', { kind: 'str', dc: DC });
-    if (firm || who.hp <= 0 || w.s.over) return;
+    if (firm || who.hp <= 0 || w.s.over || (kit.isHero(w, who) && w.holds())) return;
     const to = add(who, ...DIRS[d]);
     if (kit.free(w, to) && !w.dangerAt(cell(to))) kit.put(w, who, to, 'pushed');
     else kit.topple(w, who);
@@ -317,6 +317,7 @@
       const { hero } = w.s;
       const [p] = cells;
       if (same(hero, p) && near(w, e, hero)) {
+        if (w.holds(e)) return undefined;
         if (kit.heroRoll(w, 'best', DC)) return w.emit({ kind: 'outpost_firm', x: hero.x, y: hero.y });
         const c = AI.around(w, cell(hero)).filter((q) => kit.free(w, kit.point(q)) && !w.dangerAt(q) && !w.s.map.exits.some((x) => cell(x) === q)).sort((q, r) => dist(kit.point(r), e) - dist(kit.point(q), e) || q - r)[0];
         if (c === undefined) return undefined;

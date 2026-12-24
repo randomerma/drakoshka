@@ -23,9 +23,9 @@
  * glide(at, v, to, time, dt) плавное движение к цели, которая может сдвинуться: [где, скорость]; wings(beat) — { frame: 1..4, bob } по фазе взмаха
  * group(points, reach)     соседние точки собрать в кучки [{ px, py, n, first }] — стрелки у края */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./rules.js'), require('./camp.js'));
-  else root.CampView = factory(root.Rules, root.Camp);
-})(typeof self !== 'undefined' ? self : this, function (R, Camp) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./rules.js'), require('./camp.js'), require('./camp-items.js'));
+  else root.CampView = factory(root.Rules, root.Camp, root.CampItems);
+})(typeof self !== 'undefined' ? self : this, function (R, Camp, CampItems) {
   'use strict';
 
   const C = R.CAMP;
@@ -210,9 +210,14 @@
     return pot.lives < C.pot.lives ? 'pot_cracked' : 'pot';
   }
 
+  /* «Кружка дракошки»: сколько даст герою. */
+  function mugged(s, tea) {
+    const his = CampItems.teaFor(s, tea);
+    return his === tea ? {} : { about: effect(his) + (tea.heal || tea.hit ? ' Прибавка от кружки — только вам.' : '') };
+  }
   function brews(s) {
     const { pot } = s.camp;
-    return pot.brewing || pot.ready ? [] : Camp.recipes(s.camp).map((q) => ({ ...q, ...TEAS[q.tea] }));
+    return pot.brewing || pot.ready ? [] : Camp.recipes(s.camp).map((q) => ({ ...q, ...TEAS[q.tea], ...mugged(s, C.teas[q.tea]) }));
   }
 
   function call(s) {

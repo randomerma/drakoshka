@@ -180,7 +180,7 @@
     return def && def[name] && w.s.camp.fx ? def[name](w, ...rest) : other;
   };
   const fx = {
-    NAMES: ZoneFx.NAMES, entered: ZoneFx.entered, heroIn: ZoneFx.heroIn, chanceOf: ZoneFx.chanceOf,
+    NAMES: ZoneFx.NAMES, entered: ZoneFx.entered, heroIn: ZoneFx.heroIn, chanceOf: ZoneFx.chanceOf, topple: ZoneFx.kit.topple, put: ZoneFx.kit.put,
     clone(camp) {
       if (camp.fx) camp.fx = copyOf(camp.fx);
       return camp;

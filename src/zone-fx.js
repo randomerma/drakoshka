@@ -164,6 +164,7 @@
     w.emit({ kind: 'tongue', who: idOf(w, who), from: xy(t), to: xy(who), soft });
     if (!isHero(w, who)) who.telegraph = null;
     if (!soft && wham(w, who, F.choir.dmg, 'choir', plain ? null : { kind: 'str', dc: F.choir.dc })) return;
+    if (isHero(w, who) && !w.s.over && w.holds()) return; // «Плащ сквозняка»
     for (let k = 0; k < F.choir.pull && who.hp > 0 && !w.s.over && dist(t, who) > 1; k++) {
       const to = add(who, Math.sign(t.x - who.x), Math.sign(t.y - who.y));
       if (AI.corner(w, cell(who), cell(to)) >= 0 || bump(w, who, to)) break;
@@ -365,7 +366,7 @@
     }
     for (const who of beings(w).sort(front)) {
       if (w.s.over) return;
-      if (who.hp <= 0 || kept.has(who) || who.prone || who.mode === 'sleep' || R.BOSSES.includes(who.type) || (isHero(w, who) && (w.braced || w.flown))) continue;
+      if (who.hp <= 0 || kept.has(who) || who.prone || who.mode === 'sleep' || R.BOSSES.includes(who.type) || (isHero(w, who) && (w.braced || w.flown || w.gear.firm))) continue;
       for (let i = 0; i < (HEAVY.has(who.type) ? 1 : V.far) && who.hp > 0 && !w.s.over; i++) {
         const to = add(who, dx, dy);
         if (M.inside(to.x, to.y) && drop(w, to)) {

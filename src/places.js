@@ -14,9 +14,9 @@
  *   away { turns, tipped, down, won, foes } — вернулся в лагерь: опрокинут ли котелок, сбит ли кто из стражи (fallen [id] — кого сбили), перебиты ли налётчики (награда — в конце хода),
  *   сколько налётчиков осталось. */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./mapgen.js'), require('./rules.js'), require('./ai.js'), require('./camp.js'), require('./biomes.js'));
-  else root.Places = factory(root.MapGen, root.Rules, root.AI, root.Camp, root.Biomes);
-})(typeof self !== 'undefined' ? self : this, function (M, R, AI, Camp, Biomes) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./mapgen.js'), require('./rules.js'), require('./ai.js'), require('./camp.js'), require('./biomes.js'), require('./camp-items.js'));
+  else root.Places = factory(root.MapGen, root.Rules, root.AI, root.Camp, root.Biomes, root.CampItems);
+})(typeof self !== 'undefined' ? self : this, function (M, R, AI, Camp, Biomes, CampItems) {
   'use strict';
 
   const { dist, cell, point } = AI;
@@ -39,13 +39,14 @@
       const { s } = w;
       const { hero } = s;
       Biomes.fx.leave(w);
+      CampItems.leave(w);
       for (const e of s.enemies) {
         Object.assign(e, { telegraph: null, open: false, hurt: false, sniped: false });
         for (const k of ['rally', 'pinned', 'fear', 'low', 'prone', 'retreated', 'winded', 'warm', 'prey', 'lured']) if (e[k]) e[k] = k === 'warm' || k === 'prey' || k === 'rally' ? null : k === 'fear' || k === 'lured' ? 0 : false;
         if (e.raid === undefined && !['sleep', 'patrol', 'eat'].includes(e.mode) && !e.disguised && e.type !== 'cocoon') AI.kit.goHome(e);
       }
       if (hero.heldBy !== null) w.emit({ kind: 'release', who: hero.heldBy, target: 'hero' });
-      Object.assign(hero, { heldBy: null, mired: false, mark: null, freeStep: false, sweep: null, surge: false });
+      Object.assign(hero, { heldBy: null, mired: false, freeStep: false, sweep: null, surge: false });
       if (hero.run) hero.run = null;
       s.places = { ...s.places, [placeOf(s)]: { turn: s.turn, ...some(s, KEYS), camp: some(s.camp, CAMP_KEYS) } };
     }

@@ -7,7 +7,7 @@
   'use strict';
 
   const { MapGen, Content, Rules, Items, AI, Combat, MapRender, Dice, Platform, Texts, Fx } = root;
-  const { Feats, Reading, Diary, Sound, Scenes, Camp, CampView, CampArt, AlliesView, ZoneView, Biomes, BiomeView } = root;
+  const { Feats, Reading, Diary, Sound, Scenes, Camp, CampView, CampArt, AlliesView, ItemsView, ZoneView, Biomes, BiomeView } = root;
   const { WALL, FLOOR, CHASM } = MapGen;
   let W = MapGen.BASE_W; // размер карты забега, см. measure
   let H = MapGen.BASE_H;
@@ -16,7 +16,7 @@
   const { OBJECTS, ENEMIES, MARKERS, TRAITS = {}, INNATE = {} } = Content;
   const TONGUED = !!(AI.STRIKES && AI.STRIKES.tongue); // умеет ли уже мимик бить языком
   const CALLING = !!(Rules.BOSS.call || Rules.BOSS.summon || TONGUED); // зовут ли уже боссы мелочь
-  Object.assign(Dice.PLUS, { feast: 'враг ест', unheard: 'не слышит вас', prone: 'враг лежит' });
+  Object.assign(Dice.PLUS, { feast: 'враг ест', unheard: 'не слышит вас', prone: 'враг лежит', pack: 'рядом стража' });
   Object.assign(Dice.MINUS, { wind: 'ветер в лицо' });
   const $ = (id) => document.getElementById(id);
   const canvas = $('view');
@@ -1413,6 +1413,7 @@
       const at = ev.x === undefined ? null : { x: ev.x, y: ev.y };
       thrown = id === 'throwshield';
       if (!thrown) sound(use === 'toggle' ? 'item' : 'magic');
+      special.used(id, at);
       if (id === 'pusher' && at) { effect(Fx.trail({ x: hero.x, y: hero.y }, at, '#8fe6d8', 300)); return pause(120); }
       if (id === 'sporeshell') effect(Fx.burst(hero, ['#9bdc4a', '#d8ccb0', '#5f958f'], 30, 1.8, 800));
       else if (id === 'terrorskull') effect(Fx.ring(hero, 5, '#c2a0ff', 900));
@@ -1421,7 +1422,7 @@
     },
     mark(ev) {
       show.hero.mark = ev.who;
-      if (noticed(ev.who)) { say(being(ev.who), 'помечен', '#ffd27a', 0.38); log(nameOf(ev.who) + ': цель вендетты на этом этаже', 'good'); }
+      if (noticed(ev.who)) { say(being(ev.who), 'помечен', '#ffd27a', 0.38); log(nameOf(ev.who) + ': цель вендетты ' + (run.camp ? 'до конца волны' : 'на этом этаже'), 'good'); }
     },
     wound(ev) {
       if (ev.who === 'hero') {
@@ -1653,6 +1654,7 @@
         if (ev.id === 'mimic_spores') effect(Fx.burst({ x: b.x, y: b.y }, ['#9bdc4a', '#d8ccb0', '#5f958f'], 24, 1.4, 700));
         return log(Texts.MESSAGES[ev.id], 'bad');
       }
+      if (special.message(ev)) return ev.id === 'oath_broken' ? pause(120) : undefined;
       if (ev.id === 'arrow_wasted') {
         const text = show.hero.kind === 'bow' ? Texts.MESSAGES.arrow_wasted : 'Обычный предмет, удар впустую'; // копьём
         hint(text);
@@ -2192,6 +2194,12 @@
     known: (c) => inside(c.x, c.y) && explored[cellOf(c)] === 1, sprite: (name) => view.sprite(name),
   });
   Object.assign(SHOW, allies.shows);
+  const special = ItemsView.create({
+    get show() { return show; }, get run() { return run; }, get time() { return paintTime; },
+    being, spotted, effect, say, log, banner, sound, pause, look, buzz: (kind) => Platform.buzz(kind),
+    known: (c) => inside(c.x, c.y) && explored[cellOf(c)] === 1, sprite: (name) => view.sprite(name),
+  });
+  Object.assign(SHOW, special.shows);
   bar.after(zoneFx.bar);
   for (const kind of Object.keys(zoneFx.shows)) if (SHOW[kind]) throw new Error('Событие ' + kind + ' уже показывает сама игра');
   Object.assign(SHOW, zoneFx.shows);
@@ -3003,9 +3011,12 @@
     const { map } = show;
     if (foeAt(c)) return false;
     const hole = map.tiles[cellOf(c)] === MapGen.CHASM;
-    const j = leaps.find((q) => same(q.over, c)) || leaps.find((q) => same(q, c) && !route(show.hero, c));
+    const span = (q) => dist(show.hero, q);
+    const under = (q, k) => ({ x: show.hero.x + (q.x - show.hero.x) / span(q) * k, y: show.hero.y + (q.y - show.hero.y) / span(q) * k });
+    const j = leaps.find((q) => same(q.over, c)) || leaps.find((q) => span(q) > 2 && same(under(q, 2), c)) || leaps.find((q) => same(q, c) && !route(show.hero, c));
     if (j) {
-      if (zoneFx.teach('jump')) { hint(Texts.CAMP.jump, 5000); save(); } else perform({ type: 'jump', x: j.x, y: j.y });
+      const wide = span(j) > 2;
+      if (zoneFx.teach(wide ? 'leap' : 'jump')) { hint(Texts.CAMP[wide ? 'leap' : 'jump'], 5000); save(); } else perform({ type: 'jump', x: j.x, y: j.y });
       return true;
     }
     const { gap } = map;
@@ -3165,7 +3176,11 @@
       return perform({ type: 'post', ally: who, x: c.x, y: c.y });
     }
     if (type === 'use') {
-      if (!cells.some((p) => same(p, c))) return hint('Отменено, ход не потрачен');
+      if (!cells.some((p) => same(p, c))) { // особая вещь объясняет, чем цель не подошла
+        const { id } = run.hero.gear[slot];
+        const no = Items.ITEMS[id].camp && !same(c, run.hero) && Combat.act(run, { type: 'use', slot, x: c.x, y: c.y }).events.find((e) => e.kind === 'invalid');
+        return hint((no && (Texts.USE_REASONS[id] || {})[no.reason]) || 'Отменено, ход не потрачен');
+      }
       $('hint').classList.remove('on');
       return perform({ type: 'use', slot, x: c.x, y: c.y });
     }
@@ -3211,10 +3226,10 @@
     if (!u) return;
     if (again) return hint('Отменено, ход не потрачен');
     const bad = useRefusal(u);
-    if (bad) return hint((Texts.USE_REASONS[u.id] || {})[bad] || Texts.REASONS[bad] || 'Сейчас нельзя');
+    if (bad) return hint((Texts.USE_REASONS[u.id] || {})[bad] || (run.camp && bad === 'no_charges' && Texts.ITEMS.spent) || Texts.REASONS[bad] || 'Сейчас нельзя');
     if (u.use !== 'target') return perform({ type: 'use', slot });
     const cells = useCells(slot);
-    if (!cells.length) return hint(u.name + ': подходящей цели не видно');
+    if (!cells.length) return hint((Texts.USE_REASONS[u.id] || {}).no_target || u.name + ': подходящей цели не видно');
     return setAiming({ type: 'use', slot, name: u.name, cells });
   }
   /* Записка: на столе лежит сразу, в шкафу её находят обыском. */
@@ -3329,6 +3344,7 @@
     if (show.hero.surge) list.push(['Всплеск: ход без ответа', '']);
     if (Feats.has(show.hero, 'charger') && show.hero.run && show.hero.run.n >= Rules.FEATS.charger.cells) list.push(['Разбег готов', '']);
     for (const q of (show.reading ? show.reading.effects : []).map(Reading.describeEffect)) list.push([q.name + ': ' + q.left, q.good ? '' : 'bad']);
+    list.push(...special.tags());
     if (show.hero.pact) list.push(['Следующее попадание сильнее', '']);
     if (show.hero.unseen > 0) list.push(['Вас не видят, ходов: ' + show.hero.unseen, '']);
     if (show.hero.spores > 0) list.push(['Споры вокруг вас, ходов: ' + show.hero.spores, '']);
@@ -3349,6 +3365,7 @@
   function refresh() {
     zoneFx.refresh();
     leaps = show.camp ? Combat.jumps(run) : [];
+    special.refresh();
     hud();
     mark($('menu'));
     offerRead();
@@ -3462,18 +3479,19 @@
   const TIER_COLORS = ['#e9dfd2', '#8fd07a', '#7fb8f5', '#ffb84d'];
   const SPARE = { weapon: 'item_weapon', offhand: 'item_offhand', armor: 'item_armor', amulet: 'item_amulet', ring: 'item_ring' };
   const itemPicture = (item) => {
-    const { slot, kind } = Items.ITEMS[item.id];
+    const { slot, kind, camp } = Items.ITEMS[item.id];
+    if (camp) return el('img', { src: drawn('item_' + item.id), alt: '', draggable: false }); // файла пока нет: рисует код
     return picture('item_' + item.id, '', slot === 'weapon' && kind === 'bow' ? 'item_bow' : SPARE[slot]);
   };
   /* Строка вещи: рисунок, имя цветом ступени, ступень и что даёт. */
   function itemRow(item, hero, slot, worn) {
     if (!item) return el('span', { className: 'item' }, el('span', { className: 'none' }), el('span', {}, el('b', { textContent: 'Пусто' }), el('small', { textContent: Items.SLOTS[slot] })));
-    const d = Items.describe(item, hero);
+    const d = Items.describe(item, hero, !!run.camp);
     const cursed = isCursed(item);
     const curse = cursed ? d.lines.filter((line) => CURSE.test(line)) : [];
     const left = worn && Items.charge ? Items.charge(hero, slot) : null;
     return el('span', { className: 'item t' + d.tier + (cursed ? ' cursed' : '') }, itemPicture(item), el('span', {}, el('b', { textContent: d.name }),
-      el('small', { textContent: d.slotName + ', ' + d.tierName.toLowerCase() }),
+      el('small', {}, d.slotName + ', ' + d.tierName.toLowerCase(), ...(d.special ? [el('em', { className: 'special', textContent: Texts.ITEMS.special })] : [])),
       el('span', { className: 'lines' }, ...d.lines.filter((line) => !curse.includes(line)).map((line) => el('span', { textContent: line })), ...(left ? [el('span', { textContent: 'Осталось зарядов: ' + left.left })] : [])),
       ...(cursed ? [el('span', { className: 'curse' }, el('b', { textContent: 'Проклятие' }),
         ...curse.map((line) => el('span', { textContent: line.replace(/^Проклятие:\s*/, '').replace(/^./, (ch) => ch.toUpperCase()) })))] : [])));
@@ -3483,6 +3501,8 @@
   const FROM = { chest: 'В сундуке', elite: 'Добыча с элиты', boss: 'Добыча с босса', mimic: 'Мимик её проглотил' };
   const MODES = { equip: 'Надеть', upgrade: 'Усилить надетое', gold: 'В золото' };
 
+  /* «За этаж» на втором уровне — «за волну». */
+  const aboutFeat = (text) => (run.camp ? Items.waved(text) : text);
   let choiceTime = 0;
   function showChoice() {
     const [choice] = run.choices;
@@ -3503,7 +3523,7 @@
       perform(isItem ? { type: 'choose', index: picked, mode } : { type: 'choose', index: picked });
     };
     const list = choice.options.map((option, i) => {
-      const inside = isItem ? itemRow(option, hero) : [el('b', { textContent: table[option].name }), table[option].text];
+      const inside = isItem ? itemRow(option, hero) : [el('b', { textContent: table[option].name }), aboutFeat(table[option].text)];
       const b = el('button', { type: 'button', className: isItem ? '' : 'feat', onclick: () => { picked = i; mark(); } }, ...[inside].flat());
       b.setAttribute('role', 'radio');
       return b;
@@ -3744,7 +3764,7 @@
     if (!busy) for (const c of steps) Fx.choice(g, box, c, paintTime);
     if (!busy) paintSweep(g, box);
     if (show.hero.staggered) Fx.stars(g, box, show.hero, paintTime);
-    if (show.camp) { zoneFx.paintOver(g, box); allies.paintOver(g, box); paintCamp(g, box); }
+    if (show.camp) { zoneFx.paintOver(g, box); special.paintOver(g, box); allies.paintOver(g, box); paintCamp(g, box); }
     if (using && using.type !== 'zone') for (const c of using.cells) Fx.choice(g, box, c, paintTime, using.type === 'post' ? '95,149,234' : '127,224,208');
     else if (aiming && !using) {
       for (const b of spansAt(aiming.cells)) { // куда ляжет мост
@@ -4135,7 +4155,7 @@
     if (run && run.exitOpen) found.push(FOUND.exit);
     if (run && run.map.dragon && run.map.secret && run.map.secret.open) found.push(FOUND.dragon);
     body.append(el('h3', { textContent: 'Что вокруг' }), el('ul', {}, ...[...Texts.LEGEND, ...found].map(([sprite, name, text]) => li(picture(sprite), name, text))));
-    body.append(el('h3', { textContent: 'Вещи' }), el('p', { textContent: Texts.USES }));
+    body.append(el('h3', { textContent: 'Вещи' }), el('p', { textContent: run && run.camp ? Texts.USES.replace(', на новом этаже они полные', '') + ' ' + Texts.ITEMS.whole : Texts.USES }));
     if (run && !run.over && $('overlay').hidden) {
       const trial = !!run.camp;
       const again = el('button', { type: 'button', textContent: trial ? 'Начать пробу заново' : 'Начать забег заново', onclick: () => {
@@ -4237,7 +4257,7 @@
       el('h3', { textContent: 'Вещи' }), el('div', { className: 'gear' }, ...Object.keys(Items.SLOTS).map((slot) => itemRow(hero.gear[slot], hero, slot, true))),
       ...(run.camp && run.camp.moss ? [el('h3', { textContent: 'В сумке' }), el('div', { className: 'gear' }, el('div', { className: 'moss' }, el('img', { src: drawn('item_moss'), alt: '' }), el('span', {}, el('b', { textContent: Texts.CAMP.moss[0] }), el('small', { textContent: Texts.CAMP.moss[1] }))))] : []),
       el('h3', { textContent: 'Черты' }), el('div', { className: 'feats' }, ...(hero.feats.length
-        ? hero.feats.map((id) => el('p', {}, el('b', { textContent: Items.FEATS[id].name }), Items.FEATS[id].text))
+        ? hero.feats.map((id) => el('p', {}, el('b', { textContent: Items.FEATS[id].name }), aboutFeat(Items.FEATS[id].text)))
         : [el('p', { className: 'muted', textContent: 'Пока нет. Первая на уровне ' + Rules.HERO.featLevels[0] })])),
       ...skills(hero),
       el('h3', { textContent: 'Показатели' }), el('dl', { className: 'facts' }, ...factsOf(hero).flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })])));

@@ -28,6 +28,8 @@
     'signpost', 'tree_walker', 'tree_cut', 'tree_fallen', 'roots', 'glass_frame', 'glass_shake', 'glass_shards', 'vine', 'vine_bud',
     'pew', 'bell', 'bell_low', 'water_low', 'water_high', 'rail_ns', 'rail_ew', 'rail_ne', 'rail_se', 'rail_sw', 'rail_nw', 'switch', 'switch_on', 'minecart', 'palm', 'palm_shut',
     'plate_drum', 'banner_post', 'drum', 'wolf', 'wolf_attack', 'nest_bed', 'moss_warm', 'item_moss', 'nest_note', 'nest_hoard', 'steam',
+    // особые вещи (docs/camp-items.md): рисует src/camp-items-view.js
+    'item_bubblering', 'item_draftcloak', 'item_sporering', 'item_wolfcloak', 'item_glassblade', 'item_glassbow', 'item_handbell', 'item_stonefist', 'item_whistle', 'item_mug', 'item_watchcloak', 'item_lantern', 'item_livevine', 'item_raidhorn', 'item_sapperpack', 'item_oath',
     // подмога (docs/camp-allies.md): рисует src/camp-allies-view.js
     'guard_marta', 'guard_marta_attack', 'guard_marta_down', 'guard_osip', 'guard_osip_cast', 'guard_osip_down', 'stone_ridge', 'stone_ridge_crack'];
   const GUARDS = ['guard_tikhon', 'guard_tikhon_attack', 'guard_tikhon_down'];

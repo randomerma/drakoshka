@@ -214,10 +214,10 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./story.js'),
-      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'), require('./biomes.js'), require('./places.js'));
+      require('./rules.js'), require('./ai.js'), require('./items.js'), require('./feats.js'), require('./reading.js'), require('./elites.js'), require('./camp-map.js'), require('./camp.js'), require('./biomes.js'), require('./places.js'), require('./camp-items.js'));
     for (const name of ['wilds', 'forest', 'glass', 'chapel', 'quarry', 'outpost', 'nest']) require('./biome-' + name + '.js');
-  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp, root.Biomes, root.Places);
-})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp, Biomes, Places) {
+  } else root.Combat = factory(root.Content, root.MapGen, root.Story, root.Rules, root.AI, root.Items, root.Feats, root.Reading, root.Elites, root.CampMap, root.Camp, root.Biomes, root.Places, root.CampItems);
+})(typeof self !== 'undefined' ? self : this, function (Content, M, Story, R, AI, Items, Feats, Reading, Elites, CampMap, Camp, Biomes, Places, CampItems) {
   'use strict';
 
   const ZoneFx = Biomes.fx; // эффекты локаций: чей сейчас, решает biomes.js
@@ -360,7 +360,8 @@
     }
     attackRoll(who, target, bonus, vs, adv = 0, critFrom = 20, why = {}) {
       const asked = adv;
-      if (target === 'hero') adv = clamp(adv - Items.hinder(this, who));
+      if (target === 'hero') adv = clamp(adv - Math.max(Items.hinder(this, who), CampItems.choked(this, who)));
+      else if (this.s.camp) adv = clamp(adv - CampItems.choked(this, who)); // облачко мешает бить и стражу
       const r = this.throwD20(bonus, adv);
       let outcome = r.used >= critFrom ? 'crit' : r.used > 1 && r.total >= vs ? 'hit' : 'miss';
       if (outcome === 'crit' && target === 'hero' && this.gear.tempered) outcome = 'hit';
@@ -535,7 +536,7 @@
       if (this.absent) return; // лагерь доигрывает ходы без героя
       if (this.s.camp && ZoneFx.shield(this, hero, cause)) return; // удар достался пузырю
       amount = Items.guard(this, amount, cause, who, ranged);
-      if (amount <= 0) return;
+      if (amount <= 0 || CampItems.bubble(this, amount, cause)) return;
       const soak = gear.soak + Feats.soak(hero);
       if (typeof who === 'number' && soak) amount = Math.max(1, amount - soak);
       amount = Feats.trap(hero, amount, cause);
@@ -675,6 +676,7 @@
       this.remove(e);
       this.emit({ kind: 'death', who: e.id, type: e.type, x: e.x, y: e.y, cause });
       if (statsOf(e).corpse !== false && cause !== 'fall') this.leaveCorpse(e);
+      CampItems.killed(this, e, cause);
       const { hero } = this.s;
       if (e.xp > 0) this.s.foes += Math.min(1, e.xp); // приплод и осколки не в счёт
       else if (e.type === 'larva' && e.brood === undefined) this.s.foes += R.SCORE.larva;
@@ -828,7 +830,9 @@
       if (tier > before) this.emit({ kind: 'message', id: 'luck', tier });
     }
     /* Вещи на выбор не ниже ступени least. */
-    wares(count, least) { return Items.rollMany(this, this.s.hero, count, { least }); }
+    wares(count, least) { return Items.rollMany(this, this.s.hero, count, { least, skip: this.unfit() }); }
+    /* Чего на втором уровне не бывает. */
+    unfit() { return this.s.camp ? R.CAMP.treasure.unfit : []; }
     offer(choice) {
       this.s.choices = [...this.s.choices, choice];
       this.emit({ kind: 'offer_choice', choice });
@@ -871,7 +875,7 @@
       if (!boss) this.gainPotions(R.LOOT.elitePotions + (e.stolen || 0), e.type, e);
       e.stolen = 0;
       this.gainGold(this.int(...R.LOOT.gold[boss ? 'boss' : e.type]), e.type, e);
-      const options = Items.rollMany(this, this.s.hero, R.LOOT.optionsElite, { tierUp: R.LOOT.eliteTier });
+      const options = Items.rollMany(this, this.s.hero, R.LOOT.optionsElite, { tierUp: R.LOOT.eliteTier, skip: this.unfit() });
       this.offer({ kind: 'item', from: boss ? 'boss' : 'elite', options: Elites.signature(this, e, options) });
     }
     gainXp(xp) {
@@ -944,7 +948,13 @@
         return this.swing(e, { ...p, hit: p.hit + R.FEATS.sentinel.hit, dmg: p.dmg + R.FEATS.sentinel.dmg });
       });
     }
-    firm(e) { return Feats.firm(this, e); }
+    firm(e) { return Feats.firm(this, e) || CampItems.firm(this, e); }
+    /* Для особых вещей (camp-items.js) и эффектов локаций. */
+    holds(e) { return CampItems.firm(this, e); }
+    topple(e) { ZoneFx.topple(this, e); }
+    drag(e, to) { ZoneFx.put(this, e, to, 'pulled'); }
+    rally(dry) { return Camp.rally(this, dry); }
+    props() { return ZoneFx.props(this.s); }
     armor(e, from) { return armorOf(e, from); } // для camp.js
     statsOf(e) { return statsOf(e); }
     walled(e) { return this.tiles[cell(e)] === WALL && e.type !== 'mimic'; }
@@ -962,7 +972,7 @@
         p.crowded && 'close', far && 'far', (this.smoky(hero) || this.smoky(e)) && 'smoke', hero.scared > 0 && 'scared', e.spores > 0 && 'spores',
         hero.staggered && 'staggered', p.style === 'shoot' && ZoneFx.headwind(this, hero, e) && 'wind',
       ].filter(Boolean);
-      const plus = [p.marked && 'marked', e.open && 'open', e.prone && near(this, e, hero) && 'prone', Elites.unaware(e)].filter(Boolean);
+      const plus = [p.marked && 'marked', e.open && 'open', e.prone && near(this, e, hero) && 'prone', CampItems.flanked(this, e) && 'pack', Elites.unaware(e)].filter(Boolean);
       return { adv: clamp(plus.length - minus.length), ...(minus.length ? { minus } : {}), ...(plus.length ? { plus } : {}), ...(p.feats ? { feats: p.feats } : {}) };
     }
     /* Один удар или выстрел: бросок, урон, свойства оружия. true — попал. */
@@ -993,12 +1003,12 @@
       const [n, sides, plus = 0] = p.dice;
       const finish = has(hero, 'executioner') && e.hp * 2 < e.maxHp ? R.FEATS.executioner.dmg : 0;
       let rolled = this.dice('damage', 'hero', e.id, [outcome === 'crit' ? n * 2 + Feats.critDice(hero, p) : n, sides, plus],
-        mainOf(hero) + p.dmg + gear.might + finish);
+        mainOf(hero) + p.dmg + gear.might + finish + CampItems.oath(s, gear));
       const gift = this.giftOf(e);
       if (R.SPECIALS.on && e.type === 'brute' && !e.open) rolled = Math.max(1, rolled - R.BRUTE.hide); // толстая шкура
       if (gift && gift.soak) rolled = Math.max(1, rolled - gift.soak);
       if (gift && gift.absorb && !(e.shut && !near(this, e, hero))) rolled = Math.max(1, rolled - gift.absorb);
-      const amount = p.own && outcome === 'crit' ? Items.crit(this, e, rolled) : rolled;
+      const amount = (p.own && outcome === 'crit' ? Items.crit(this, e, rolled) : rolled) * CampItems.shatter(this, e, p);
       const at = xy(e);
       const beside = p.own && gear.splash ? s.enemies.find((a) => a !== e && this.fair(a) &&
         dist(a, e) === 1) : null;
@@ -1015,7 +1025,7 @@
         if (s.over) return true;
         this.scorch(cell(at), gear.burn);
       }
-      const { burn } = (s.camp && R.CAMP.teas[s.camp.tea]) || {};
+      const { burn } = s.camp ? Camp.hisTea(s) : {};
       if (burn && e.hp > 0) this.hurtEnemy(e, this.dice('damage', 'hero', e.id, burn), 'fire', 'hero'); // жгучий чай
       if (s.over) return true;
       if (beside && beside.hp > 0) this.hurtEnemy(beside, Math.max(1, Math.floor(amount * gear.splash)), gear.weapon, 'hero');
@@ -1265,6 +1275,7 @@
         for (const d of STEP) this.igniteOil(cell(being) + d, by.type);
       }
       this.stagger(being);
+      if (by === 'hero') CampItems.slammed(this, being);
     }
     /* Ящик или урна разбиты: щебень и содержимое. */
     smashObject(o, loot = true) {
@@ -1285,7 +1296,7 @@
         this.obj[n] = o;
       }
       if (cells.length) this.emit({ kind: 'spill', cells: cells.map(point) });
-      if (loot) this.find({ ...xy(at), type: 'oil_barrel' });
+      if (loot && !barrel.own) this.find({ ...xy(at), type: 'oil_barrel' });
       const source = by || this.fireBy(c);
       if (lit) this.scorch(c, R.FIRE.turns, source);
       for (const n of cells) if (lit || this.fire[n]) this.igniteOil(n, this.fireBy(n) || source);
@@ -1624,7 +1635,7 @@
     shoveHero(e, to, swap = false) {
       const { hero } = this.s;
       this.fought = true;
-      if (Feats.firm(this, e)) {
+      if (this.firm(e)) {
         return this.emit(swap ? { kind: 'swap', who: e.id, target: 'hero', from: xy(e), to: xy(hero), success: false }
           : { kind: 'push', who: e.id, target: 'hero', to: xy(to), success: false });
       }
@@ -1660,7 +1671,7 @@
     swapHero(e) {
       const { hero } = this.s;
       this.fought = true;
-      if (Feats.firm(this, e)) {
+      if (this.firm(e)) {
         this.emit({ kind: 'swap', who: e.id, target: 'hero', from: xy(e), to: xy(hero), success: false });
         return false;
       }
@@ -2097,6 +2108,7 @@
       Items.afterTurn(this);
       this.prowl();
       ZoneFx.after(this);
+      if (s.camp) CampItems.after(this);
       if (s.over) return;
       Camp.after(this);
       s.turn++;
@@ -2279,7 +2291,7 @@
 
   /* Мимик-сундук проглотил вещь: ступень как в сундуке, но не ниже необычной; свой генератор — остальные броски не сдвигает. */
   function swallow(s, e) {
-    const roll = Items.roll(M.createRng(s.seed + '|' + s.floor + '|mimic'), s.hero);
+    const roll = Items.roll(M.createRng(s.seed + '|' + s.floor + '|mimic'), s.hero, { skip: s.camp ? R.CAMP.treasure.unfit : [] });
     const item = { ...roll, tier: Math.max(R.MIMIC_GIFT.minTier, roll.tier) };
     const { text, hp = 0 } = Items.mimicGift(item);
     e.swallowed = { item, effect: text };
@@ -2454,15 +2466,18 @@
     }
     return false;
   }
-  /* Клетка провала между героем и a, если через неё можно перепрыгнуть, иначе null. Углы — как у шага. */
+  /* Первая клетка провала между героем и a, если через него можно перепрыгнуть, иначе null. Углы — как у шага. «Плащ сквозняка» берёт и две клетки. */
   function gapTo(w, a) {
     const { hero, map } = w.s;
     if (!w.s.camp || !Number.isInteger(a.x) || !Number.isInteger(a.y) || !M.inside(a.x, a.y)) return null;
-    const [dx, dy] = [(a.x - hero.x) / 2, (a.y - hero.y) / 2];
-    if (Math.max(Math.abs(dx), Math.abs(dy)) !== 1 || !Number.isInteger(dx) || !Number.isInteger(dy)) return null;
-    const over = { x: hero.x + dx, y: hero.y + dy };
+    const far = dist(a, hero);
+    if (far < 2 || far > (w.gear.leap || 1) + 1) return null;
+    const [dx, dy] = [(a.x - hero.x) / far, (a.y - hero.y) / far];
+    if (!Number.isInteger(dx) || !Number.isInteger(dy)) return null;
+    const gap = Array.from({ length: far - 1 }, (_, i) => ({ x: hero.x + dx * (i + 1), y: hero.y + dy * (i + 1) }));
+    const [over] = gap;
     const wall = (x, y) => w.tiles[cell({ x, y })] === WALL;
-    if (w.tiles[cell(over)] !== CHASM || (dx && dy && [hero, over].some((p) => wall(p.x + dx, p.y) || wall(p.x, p.y + dy)))) return null;
+    if (gap.some((p) => w.tiles[cell(p)] !== CHASM) || (dx && dy && [hero, ...gap].some((p) => wall(p.x + dx, p.y) || wall(p.x, p.y + dy)))) return null;
     return w.canStand(cell(a)) && !w.isPit(cell(a)) && !(map.exits || []).some((q) => dist(q, a) === 0) ? over : null;
   }
 
@@ -2837,7 +2852,8 @@
     if (!state.camp || state.over || state.choices.length || hero.freeStep || hero.sweep || hero.heldBy !== null || hero.mired || !state.map.tiles.includes(M.CHASM)) return [];
     const w = new World(state);
     if (w.goo[cell(hero)]) return [];
-    return DIRS8.map(([dx, dy]) => ({ x: hero.x + 2 * dx, y: hero.y + 2 * dy })).map((a) => ({ ...a, over: gapTo(w, a) })).filter((q) => q.over);
+    const far = Array.from({ length: w.gear.leap || 1 }, (_, i) => i + 2);
+    return far.flatMap((n) => DIRS8.map(([dx, dy]) => ({ x: hero.x + n * dx, y: hero.y + n * dy }))).map((a) => ({ ...a, over: gapTo(w, a) })).filter((q) => q.over);
   }
 
   /* Приказ Тихону, варка, чай, зов: сами действия — в camp.js. Прыжок — выше. Затеи локаций — Biomes.actionOf. */
@@ -3024,6 +3040,9 @@
   const ridge = (state, x, y) => (state.camp && !state.over && Camp.home(state) ? Camp.ridge(new World(state), { x, y }) : null);
   const lures = (state) => (state.camp && !state.over ? Camp.lures(new World(state)) : []);
 
+  /* Отметки особых вещей для экрана: CampItems.tokens; glassReady(state) — цело ли стекло. */
+  const tokens = (state) => (state.camp && !state.over ? CampItems.tokens(new World(state)) : []);
+
   const marks = (state) => Feats.marks(state, visible(state));
   /* Эффекты локаций для экрана (biomes.js): что можно сделать, отметки, пора ли просто ждать. */
   const zoneOptions = (state) => (state.camp && state.camp.fx ? ZoneFx.options(new World(state)) : []);
@@ -3078,10 +3097,10 @@
     const rage = Items.rage(hero, g);
     return {
       str: strOf(hero), dex: dexOf(hero), con: R.HERO.con, proficiency: bonusOf(hero.level), ac: hero.ac + Camp.guard(state),
-      hit: main + bonusOf(hero.level) + g.hit + rage + on.hit + Camp.mind(state, Reading.bonuses(state.reading || Reading.fresh())).hit, damage: [...g.dice, main + g.dmg + g.might + rage + on.dmg],
+      hit: main + bonusOf(hero.level) + g.hit + rage + on.hit + Camp.mind(state, Reading.bonuses(state.reading || Reading.fresh())).hit, damage: [...g.dice, main + g.dmg + g.might + rage + on.dmg + CampItems.oath(state, g)],
       range: g.range || g.reach, attacks: R.HERO.attacks[hero.level],
     };
   }
 
-  return { createRun, act, parts, exits, crosses, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, refusal, ridge, lures, finds, jumps, bridge, marks, zoneOptions, zoneMarks, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
+  return { createRun, act, parts, exits, crosses, visible, canAttack, aim, canStep, isNear, sweep, canUse, canProbe, canPost, canCall, refusal, ridge, lures, tokens, finds, jumps, bridge, marks, zoneOptions, zoneMarks, zoneIdle, adopt, score, heroStats, armorOf, titleOf, dist, DIRS, DIRS8 };
 });

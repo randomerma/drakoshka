@@ -1,6 +1,6 @@
 /* Марта и Осип (docs/camp-allies.md): награда за две волны подряд, ход лучницы и мага, каменная гряда. Числа — Rules.CAMP.guards и aid.
  * Модуль создаёт camp.js, остальное о страже (урон, посты, чай, зрение) — там, общее для всех. Размеров и формы карты не знает.
- * Браузер: глобал CampAllies (после ai, до camp). Node: require('./camp-allies.js').
+ * Браузер: глобал CampAllies (после ai и camp-items, до camp). Node: require('./camp-allies.js').
  *
  * state.camp.aid { tea, guards, teas, came } — tea: в этом круге сварен чай; guards, teas — сколько волн подряд выполнено условие; came [id] — кто пришёл.
  * state.camp.ridges [{ id, gap, cells, up, at, falls }] — гряды: gap — проход, cells — где камни; up: false — пока отметка; falls — ход, в который осыпется.
@@ -19,9 +19,9 @@
  *   ridge_mark, ridge_rise { id, cells, gap }; ridge_shake { id, left } — Осипа сбили; ridge_fall { id, cells, why: 'end'|'down'|'move' };
  *   ridge_crack { who, x, y } — следующим ходом громила разобьёт (обычное break, what: 'stone_ridge'). */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./rules.js'), require('./ai.js'));
-  else root.CampAllies = factory(root.Content, root.MapGen, root.Rules, root.AI);
-})(typeof self !== 'undefined' ? self : this, function (Content, M, R, AI) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./content.js'), require('./mapgen.js'), require('./rules.js'), require('./ai.js'), require('./camp-items.js'));
+  else root.CampAllies = factory(root.Content, root.MapGen, root.Rules, root.AI, root.CampItems);
+})(typeof self !== 'undefined' ? self : this, function (Content, M, R, AI, CampItems) {
   'use strict';
 
   const { dist, near, around, cell, point } = AI;
@@ -118,7 +118,7 @@
       a.face = AI.dirTo(a, e);
       w.emit({ kind: 'ally_shot', id: a.id, target: e.id, from: xy(a), to: xy(e) });
       const adv = (e.open ? 1 : 0) - (near(w, a, e) ? 1 : 0);
-      const outcome = w.attackRoll(a.id, e.id, st.atk + (tea.hit || 0), w.armor(e, a), adv);
+      const outcome = w.attackRoll(a.id, e.id, st.atk + (tea.hit || 0) + CampItems.lantern(w, e), w.armor(e, a), adv);
       if (outcome === 'miss') return;
       const [n, sides, plus] = st.dmg;
       w.hurtEnemy(e, w.dice('damage', a.id, e.id, [outcome === 'crit' ? n * 2 : n, sides, plus]), 'marta', a.id);
@@ -150,16 +150,16 @@
 
     // ---------- Осип ----------
 
-    /* Свистнул — ближнего врага отбросило на клетку. */
-    function whistle(w, a) {
-      if (a.cd > 0) a.cd--;
-      if (a.cd > 0) return false;
+    /* Свистнул — ближнего врага отбросило на клетку. extra — вне очереди, по свистку героя: свой отдых не трогает; dry — только узнать, есть ли кого. */
+    function whistle(w, a, extra = false, dry = false) {
+      if (!extra && a.cd > 0) a.cd--;
+      if (!extra && a.cd > 0) return false;
       const spots = (e) => around(w, cell(e)).map(point).filter((p) => dist(p, a) > 1 && w.canShove(p, e))
         .sort((p, q) => Math.hypot(q.x - a.x, q.y - a.y) - Math.hypot(p.x - a.x, p.y - a.y) || cell(p) - cell(q));
       const e = choose(w, a, w.s.enemies.filter((q) => w.fair(q) && near(w, q, a) && w.movable(q) && spots(q).length));
-      if (!e) return false;
+      if (!e || dry) return !!e;
       const [to] = spots(e);
-      a.cd = G.osip.whistle - (teaOf(w.s).step ? 1 : 0);
+      if (!extra) a.cd = G.osip.whistle - (teaOf(w.s).step ? 1 : 0);
       a.face = AI.dirTo(a, e);
       w.emit({ kind: 'ally_push', id: a.id, target: e.id, to });
       e.hurt = true;
@@ -169,6 +169,13 @@
     function osip(w, a) {
       if (whistle(w, a) || w.s.over || cast(w, a)) return;
       if (dist(a, a.post) > 0) step(w, a, cell(a.post));
+    }
+    /* Удар вне очереди (Свисток сержанта): true — было кого. dry — только проверить. */
+    function encore(w, a, dry) {
+      if (a.id === 'osip') return whistle(w, a, true, dry);
+      const e = mark(w, a);
+      if (e && !dry) shoot(w, a, e);
+      return !!e;
     }
     /* Ход Марты или Осипа; false — это не они. */
     const TURNS = { marta, osip };
@@ -411,7 +418,7 @@
       return true;
     }
 
-    return { brewed, tally, arrive, turn, before, calm, maul, preview, find, own };
+    return { brewed, tally, arrive, turn, encore, before, calm, maul, preview, find, own };
   }
 
   return { NAMES, ROSTER, STONE, fresh, clone, create };

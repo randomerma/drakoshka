@@ -305,6 +305,32 @@
     turtleshell:  { ac: [17, 18, 19, 20, 21, 21, 22], hp: [2, 2, 2, 2, 2, 5, 5], lag: 5 }, // в бою каждый lag-й шаг пропадает
   };
 
+  /* Особые вещи второго уровня (camp-items.js, docs/camp-items.md): лежат только в главных сундуках локаций, всегда легендарные. Массивы — как в ITEMS.
+   * Числа слота — чуть скромнее соседних легендарных: остальное даёт особенность. charges — раз за волну.
+   * bubble — гасит удар целиком; leap — через сколько клеток провала прыгает; firm — ветер, толчки и рывки не сдвигают; puff — ходов врагов держится облачко;
+   * pack — преимущество рядом со стражей; glass — ходов срастается; bell — радиус; fist — отброшенный в преграду падает; rally — стража бьёт вне очереди;
+   * mug — во сколько раз чай сильнее; watch — к защите обоих, watchReach — на каком расстоянии от стража; lantern — к попаданию стражи;
+   * vine и sapper — приёмы с целью, aim — дальность; horn — ходов отряд идёт на героя; oath — к урону, пока котелок цел. */
+  const CAMP_ITEMS = {
+    bubblering:  { hp: [4, 7, 10, 13, 16, 19, 22], charges: 1, bubble: true },
+    draftcloak:  { ac: [14, 15, 15, 16, 17, 17, 18], hp: [3, 5, 7, 9, 11, 14, 15], leap: 2, firm: true },
+    sporering:   { hp: [2, 5, 8, 10, 13, 16, 19], puff: [1, 2, 2, 2, 3, 3, 4] },
+    wolfcloak:   { ac: [14, 15, 15, 16, 17, 17, 18], hp: [3, 5, 7, 10, 12, 15, 16], pack: true },
+    glassblade:  { dice: [1, 8], dmg: [2, 3, 4, 5, 6, 7, 8], hit: [1, 1, 2, 2, 2, 3, 3], glass: 3, shatter: 2 }, // shatter — во сколько раз сильнее первый удар
+    glassbow:    { dice: [1, 8], dmg: [2, 3, 4, 5, 6, 7, 8], hit: [1, 1, 2, 2, 2, 3, 3], range: 7, clear: 3, glass: 3, shatter: 2 },
+    handbell:    { hp: [1, 4, 7, 10, 13, 16, 19], charges: 1, bell: 2 },
+    stonefist:   { push: [1, 2, 2, 3, 3, 4, 4], hp: [1, 4, 7, 9, 12, 15, 18], fist: true },
+    whistle:     { hp: [1, 4, 7, 10, 13, 16, 19], charges: 1, rally: true },
+    mug:         { hp: [3, 6, 9, 12, 15, 18, 21], mug: 1.5 },
+    watchcloak:  { ac: [14, 15, 15, 16, 17, 17, 18], hp: [2, 4, 6, 9, 11, 14, 15], watch: 2, watchReach: 3 },
+    lantern:     { hp: [2, 5, 8, 11, 14, 17, 20], lantern: 3 },
+    livevine:    { hp: [2, 5, 8, 11, 14, 17, 20], charges: 1, aim: 4, vine: true },
+    raidhorn:    { hp: [1, 4, 7, 10, 13, 16, 19], charges: 1, horn: 8 },
+    sapperpack:  { ac: [15, 16, 16, 17, 18, 18, 19], hp: [2, 4, 6, 8, 10, 13, 14], charges: 1, aim: 1, sapper: true },
+    oath:        { hp: [2, 4, 6, 8, 11, 14, 17], oath: 3 },
+  };
+  Object.assign(ITEMS, CAMP_ITEMS);
+
   /* Правила второй волны: радиус спор; с какой ступени вещь снимает проклятую; какие объявленные приёмы — броски (их ловят перчатки). */
   const WAVE2 = { sporeRadius: 2, curseTier: 2, thrown: ['knives', 'brazier_throw', 'torch', 'web', 'flask_acid', 'flask_fire', 'flask_smoke'] };
 
@@ -505,6 +531,9 @@
     teas: TEAS, mint: TEAS.mint,
     /* Сундуки на карте: tier — ступень не ниже, options — вещей на выбор. sign — с какого расстояния видна примета находки. */
     chests: { item: { tier: 2, options: 2 }, best: { tier: 3, options: 3 }, cart: { gold: [25, 40], potions: 1 } },
+    /* Главный сундук локации: одна особая вещь и common из общего набора ступенью не ниже least. unfit — чего на втором уровне нет ни в каком сундуке:
+     * заразы почти нет, привал редок, кости лечения не пополнить. */
+    treasure: { common: 2, least: 2, tier: 3, unfit: ['purity', 'bonesetter', 'bloodpact'] },
     sign: 16, goo: 99999,             // goo — слизь низины не высыхает
     /* Эффекты луга, обрывов и низины (zone-fx.js), числа — с арены, docs/zones-result.md. dc — сложность проверки, r и shot — клетки, остальное — ходы, если не сказано.
      * Сколько чего (toads, mounds, ponds, count, cracks, crates, plates, pits) — на одну поляну локации, а полян три. */
@@ -521,7 +550,7 @@
 
   return {
     HERO, HERO_CAMP, heroOf, CAMP_HERO, ENEMIES, MICROBE_BIT, AI, NOISE, RATS, LARVA, SLIME, BRUTE, GHOST, HOOKMAN, RAIDER, KEEN, RALLY, MIMIC, SHIELD, SHAMAN, MOTHER, SUMMON, GARRICK,
-    BOSS, MICROBE, DRAGON, FIRE, SPIKES, FALL, PUSH, LOOT, LUCK, SCORE, ITEMS, FEATS, DODGE, TRAITS, SPECIALS,
+    BOSS, MICROBE, DRAGON, FIRE, SPIKES, FALL, PUSH, LOOT, LUCK, SCORE, ITEMS, CAMP_ITEMS, FEATS, DODGE, TRAITS, SPECIALS,
     WAVE2, MIMIC_GIFT, READING, ELITES, BOSSES, SPINNER, ALCHEMIST, CAMP,
   };
 });

@@ -4,8 +4,12 @@
  * Вещь: { id, tier: 0..3, plus: 0..3 }; у сработавшего феникса ещё spent: true, у «Двуликого» в защите — on: true.
  * ITEMS[id] = { slot, name, kind, drop, use, charges, cursed }   drop: false — стартовая, из добычи не выпадает;
  *                        use: null | self | target | toggle; charges — раз за этаж у обычной ступени, 0 — без зарядов
+ *                        camp: true — особая вещь второго уровня (camp-items.js); spot: true — приём ставит что-то на клетку, а не бьёт врага
  *                        condition: { id, text } — есть у вещей, чья полная сила требует трудного условия
- * describe(item, hero) → { name (уже с «+N»), tier, tierName, slotName, cursed, lines }; проклятие — отдельной строкой
+ * describe(item, hero, camp) → { name (уже с «+N»), tier, tierName, slotName, cursed, special, lines }; проклятие — отдельной строкой;
+ *                        camp: true — второй уровень, там вместо «за этаж» везде «за волну» (waved(text) — эта же замена)
+ * teach({ id: { refuse, use } }) — приёмы вещей из другого модуля; refuse(w, n, a, e) → причина | null, use(w, n, it, a, e) → как USE
+ * tierOf(rng, hero, least) — ступень по прежней удаче
  * uses(hero)           → [{ slot, id, name, use, left, max, active }] что можно применить действием use;
  *                        left и max — null, если без счёта; у «Кровавого договора» это кости лечения
  * charge(hero, slot)   → { left, max } или null; годится и для вещей, которые срабатывают сами (кольцо ловкача)
@@ -76,6 +80,26 @@
     madaxe: { ...item('weapon', 'sword', 'Топор безумца'), cursed: true },
     turtleshell: { ...item('armor', 'any', 'Панцирь черепахи'), cursed: true },
   };
+  /* Особые вещи второго уровня: в подземелье не выпадают, мимик их не глотает. */
+  const special = (slot, name, use = null, kind = 'any') => ({ ...item(slot, kind, name, false), use, camp: true });
+  Object.assign(ITEMS, {
+    bubblering: special('ring', 'Кольцо пузыря'),
+    draftcloak: special('armor', 'Плащ сквозняка'),
+    sporering: special('ring', 'Кольцо спор'),
+    wolfcloak: special('armor', 'Волчий плащ'),
+    glassblade: special('weapon', 'Стеклянный клинок', null, 'sword'),
+    glassbow: special('weapon', 'Стеклянный лук', null, 'bow'),
+    handbell: special('amulet', 'Колокольчик', 'self'),
+    stonefist: special('ring', 'Каменный кулак'),
+    whistle: special('amulet', 'Свисток сержанта', 'self'),
+    mug: special('amulet', 'Кружка дракошки'),
+    watchcloak: special('armor', 'Плащ часового'),
+    lantern: special('amulet', 'Фонарь смотрителя'),
+    livevine: special('ring', 'Живая лоза', 'target'),
+    raidhorn: special('amulet', 'Рог налёта', 'self'),
+    sapperpack: { ...special('armor', 'Сапёрный ранец', 'target'), spot: true },
+    oath: special('ring', 'Обет караульного'),
+  });
   for (const [id, it] of Object.entries(ITEMS)) {
     const n = R.ITEMS[id].charges || 0;
     ITEMS[id] = { use: null, cursed: false, ...it, charges: Array.isArray(n) ? n[0] : n };
@@ -218,18 +242,37 @@
     ['fear', (n) => `Все, кого видите, бегут от вас (ходов: ${n.fear}). Босс не боится`],
     ['evade', () => 'Сам избегает урона от удара по области'],
     ['smoke', (n) => `Дым: враги теряют вас из виду (ходов: ${n.smoke}). Ваша атака его развеет`],
+    ['bubble', () => 'Раз за волну сам целиком гасит первый удар по вам. Огонь, раны и падение не гасит'],
+    ['leap', (n) => `Прыжок через провал до ${n.leap} клеток шириной`],
+    ['firm', () => 'Ветер, толчки и рывки не сдвигают вас'],
+    ['puff', (n) => `Убитый враг оставляет облачко: враги в нём и вплотную к нему бьют с помехой (ходов: ${n.puff})`],
+    ['pack', () => 'Преимущество по врагу, рядом с которым стоит стражник'],
+    ['glass', (n) => `Удар по целому врагу сильнее в ${n.shatter} раза. Потом стекло срастается, ходов: ${n.glass}`],
+    ['bell', (n) => `Валит с ног всех, кого видите в ${n.bell} клетках: они теряют ход, бить их легче. Хода не тратит. Босс устоит`],
+    ['fist', () => 'Враг, которого вы отбросили в преграду, падает и теряет ход'],
+    ['rally', () => 'Вся стража сразу бьёт ещё раз — каждый, кто достаёт до врага. Хода не тратит'],
+    ['mug', (n) => `Чай действует на вас сильнее в ${String(n.mug).replace('.', ',')} раза`],
+    ['watch', (n) => `Ближе ${n.watchReach + 1} клеток от стражника защита +${n.watch} и вам, и ему`],
+    ['lantern', (n) => `По врагам, которых видите вы сами, стража попадает чаще: +${n.lantern}`],
+    ['vine', (n) => `Подтягивает врага за ${n.aim} клетки вплотную к вам. Хода не тратит`],
+    ['horn', (n) => `Ближайший отряд налёта бросает котелок и идёт на вас, ходов: ${n.horn}`],
+    ['sapper', () => 'Ставит рядом с вами бочку с маслом'],
+    ['oath', (n) => `+${n.oath} к урону, пока котелок цел с начала волны`],
     ['charges', (n) => `Зарядов на этаж: ${n.charges}`],
     ['rooted', () => 'Проклятие: рядом с врагом нельзя отойти'],
     ['lag', (n) => `Проклятие: в бою каждый ${n.lag}-й шаг пропадает, ход потрачен`],
   ];
-  function describe(it, hero = null) {
+  /* На втором уровне этажей нет: заряды и метки возвращает отбитая волна. */
+  const waved = (text) => text.replace(/за этаж|на этаже/g, 'за волну').replace(/на этаж/g, 'на волну');
+  function describe(it, hero = null, camp = false) {
     const n = numbers(it);
     const { slot, name, cursed, condition } = ITEMS[it.id];
+    const text = camp ? waved : (line) => line;
     const stuck = cursed ? ['Снять можно, только заменив вещью редкой ступени или выше'] : [];
     if (condition && !it.spent) stuck.unshift('Условие: ' + condition.text);
     return {
-      name: name + (it.plus ? ' +' + it.plus : ''), tier: it.tier, tierName: TIERS[it.tier], slotName: SLOTS[slot], cursed,
-      lines: LINES.filter(([key]) => n[key] !== undefined).map(([, line]) => line(n, it, hero)).filter(Boolean).concat(stuck),
+      name: name + (it.plus ? ' +' + it.plus : ''), tier: it.tier, tierName: TIERS[it.tier], slotName: SLOTS[slot], cursed, special: !!ITEMS[it.id].camp,
+      lines: LINES.filter(([key]) => n[key] !== undefined).map(([, line]) => line(n, it, hero)).filter(Boolean).concat(stuck).map(text),
     };
   }
 
@@ -281,8 +324,9 @@
   }
   /* tierUp — насколько ступень выше обычной; least — не ниже какой; skip — какие id уже предложены.
    * То, что на герое уже не хуже, не выпадает. */
+  const tierOf = (rng, hero, least = 0, tierUp = 0) => Math.max(least, Math.min(TIERS.length - 1, weighted(rng, R.LUCK.tiers[luck(hero).tier]) + tierUp));
   function roll(rng, hero, { tierUp = 0, least = 0, skip = [] } = {}) {
-    const tier = Math.max(least, Math.min(TIERS.length - 1, weighted(rng, R.LUCK.tiers[luck(hero).tier]) + tierUp));
+    const tier = tierOf(rng, hero, least, tierUp);
     const pool = Object.keys(ITEMS).filter((id) => {
       const worn = hero.gear[ITEMS[id].slot];
       return ITEMS[id].drop && fits(hero.kind, id) && !skip.includes(id) && !(worn && worn.id === id && !worn.spent && power(worn) >= tier);
@@ -291,7 +335,7 @@
   }
   function rollMany(rng, hero, count, more = {}) {
     const out = [];
-    while (out.length < count) out.push(roll(rng, hero, { ...more, skip: out.map((it) => it.id) }));
+    while (out.length < count) out.push(roll(rng, hero, { ...more, skip: [...(more.skip || []), ...out.map((it) => it.id)] }));
     return out;
   }
   /* Черты на выбор: подходящие герою, которых у него нет. */
@@ -446,7 +490,7 @@
     const { [slot]: old, ...rest } = hero.charges || {};
     hero.charges = kept === undefined ? rest : { ...rest, [slot]: kept + max - maxCharge(was) };
     if (was) return;
-    if (slot === 'weapon') Object.assign(hero, { mark: null, pact: false });
+    if (slot === 'weapon') Object.assign(hero, { mark: null, pact: false, ...(hero.glassAt ? { glassAt: 0 } : {}) });
     if (slot === 'armor') Object.assign(hero, { spores: 0, steps: 0 });
   }
 
@@ -478,7 +522,8 @@
     if (u.left === 0) return 'no_charges';
     if (u.use === 'self' && u.active) return 'spent';
     if (u.id === 'terrorskull' && !scared(w).length) return 'no_target';
-    if (u.use !== 'target') return null;
+    const own = TAUGHT[u.id];
+    if (u.use !== 'target') return own ? own.refuse(w, numbers(hero.gear[slot]), a) : null;
     if (!Number.isInteger(a.x) || !Number.isInteger(a.y) || a.x < 0 || a.y < 0 || a.x >= map.w || a.y >= map.h) return 'no_target';
     const n = numbers(hero.gear[slot]);
     const d = dist(a, hero);
@@ -486,12 +531,14 @@
     if (n.aim === 1 && d === 1 && !w.near(hero, a)) return 'corner';
     const c = cellOf(w, a);
     if (!w.heroSees(c)) return 'no_sight';
+    if (ITEMS[u.id].spot) return own.refuse(w, n, a);
     const e = w.who[c];
     if (!e || e === hero || e.disguised) return 'no_target'; // мимика ничем не выдаём
     if (e.camp) return e.camp; // союзник или котелок
     if (!e.id) return e.type === 'npc' ? 'npc' : 'dragon';
     if (e.aloft) return 'aloft'; // Пряха на потолке
     if (inWall(w, e) && (d > 1 || e.type === 'ghost')) return 'no_sight';
+    if (own) return own.refuse(w, n, a, e);
     return n.ram && !w.movable(e) ? 'heavy' : null;
   }
 
@@ -551,6 +598,8 @@
     },
   };
   USE.pusher = USE.ramshield;
+  const TAUGHT = {};
+  const teach = (tricks) => Object.assign(TAUGHT, tricks);
   /* Применить; refusal уже вернул null. */
   function use(w, slot, a) {
     const { hero } = w.s;
@@ -559,11 +608,12 @@
     const has = charge(hero, slot);
     if (has) setCharge(hero, slot, has.left - 1);
     w.emit({ kind: 'use', slot, item: it.id === 'janus' ? { ...it, on: !it.on } : it, ...(aimed ? { x: a.x, y: a.y } : {}) });
+    if (TAUGHT[it.id]) return TAUGHT[it.id].use(w, numbers(it), it, a, aimed ? w.who[cellOf(w, a)] : null);
     return USE[it.id](w, numbers(it), it, aimed ? w.who[cellOf(w, a)] : null);
   }
 
   return {
-    charge, uses, rage, sharpen, crit, landed, hinder, guard, beforeTurn, afterTurn, newFloor, received, rooted, stumbles, trips, refusal, use,
+    charge, uses, rage, sharpen, crit, landed, hinder, guard, beforeTurn, afterTurn, newFloor, received, rooted, stumbles, trips, refusal, use, teach, waved, tierOf, setCharge,
     ITEMS, TIERS, SLOTS, FEATS, MAX_PLUS, make, startGear, numbers, stats, describe, mimicGift, modes, meltGold, luck,
     roll, rollMany, rollFeats, fits, mainOf, strOf, dexOf, suitsFeat, slip, isBoss, isBig,
   };
