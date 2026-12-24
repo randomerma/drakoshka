@@ -1,19 +1,19 @@
-/* Сценки: три коротких мультика как данные и проигрыватель поверх игры.
- * Браузер: глобал Scenes (после sound). Node: require('./scenes.js') — данные и ход времени без DOM.
+/* Сценки: короткие мультики как данные и проигрыватель поверх игры. Три сценки первого уровня — здесь, шесть сценок лагеря — в camp-scenes.js и final-scenes.js.
+ * Браузер: глобал Scenes (после sound и final-scenes). Node: require('./scenes.js') — данные и ход времени без DOM.
  *
- * play({ id, kind, still, onEnd })  показать сценку; onEnd зовётся ровно один раз, даже если всё сломалось
+ * play({ id, kind, still, onEnd, cast, stage })  показать сценку; onEnd зовётся ровно один раз, даже если всё сломалось; cast и stage — состав и карта сценок лагеря
  * preload()                         заранее взять рисунки; pause(on) — остановить время
  *
  * Мир сценки — точки фона 270x480, всё рисуется в них один к одному и увеличивается целиком: пиксели одного размера.
  * Кадр: { id, time, look, lines, sounds, flashes, shakes, layers }; время в секундах от начала кадра.
- * Реплика: [когда, hero | dragon, текст]; без говорящего — просто следующий шаг, слова убираются.
+ * Реплика: [когда, hero | dragon | tikhon | marta | osip, текст]; без говорящего — просто следующий шаг, слова убираются.
  * Слой: { art } — рисунок, x и y — где стоят ноги; { fx } — эффект кодом. Число меняется во времени так: [[t, значение], ...].
  * В имени рисунка: @ — hero или hero_bow, % — sword или bow, # — номер кадра (fps или phase, count). */
 (function (root, factory) {
-  const api = factory(typeof document === 'undefined' ? null : root);
+  const api = factory(typeof document === 'undefined' ? null : root, typeof module === 'object' && module.exports ? require('./final-scenes.js') : root.FinalScenes);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.Scenes = api;
-})(typeof self !== 'undefined' ? self : this, function (page) {
+})(typeof self !== 'undefined' ? self : this, function (page, Final) {
   'use strict';
 
   const WORLD = { w: 270, h: 480 };
@@ -134,7 +134,9 @@
       ],
     },
   };
+  for (const id of Final.ALL) SCENES[id] = Final.build(id); // обычный состав; настоящий соберёт sceneOf
   const ORDER = Object.keys(SCENES);
+  const sceneOf = (id, cast) => (cast && Final.has(id) ? Final.build(id, cast) : SCENES[id]);
 
   // ---------- время: чистые функции ----------
 
@@ -151,7 +153,7 @@
   }
 
   /* Шаги — то, что листает касание: начало кадра и каждая реплика. still — миг, который стоит на экране без анимации. */
-  const plans = new Map();
+  const plans = new WeakMap();
   function plan(scene) {
     if (plans.has(scene)) return plans.get(scene);
     const steps = [];
@@ -215,9 +217,10 @@
   }
   /* Все рисунки и звуки сценки: для загрузки и проверок. */
   function artsOf(scene, kind) {
-    const names = new Set([scene.back]);
+    const files = (name) => !scene.world || /^scene_/.test(name); // фон сценок лагеря — снимок карты, не файл
+    const names = new Set([...(files(scene.back) ? [scene.back] : []), ...(scene.needs || [])]);
     for (const f of scene.frames) {
-      if (f.back) names.add(f.back);
+      if (f.back && files(f.back)) names.add(f.back);
       for (const l of f.layers) if (l.art) for (let n = 1; n <= (l.count || 1); n++) names.add(nameOf(l.art, kind, n));
     }
     return [...names];
@@ -225,17 +228,17 @@
   const soundsOf = (scene) => [...new Set([...(scene.loop ? [scene.loop] : []), ...scene.frames.flatMap((f) => (f.sounds || []).map(([, name]) => name))])];
 
   /* Холст в точках фона: фон покрывает сцену без растяжения и с запасом на сдвиг. */
-  function fit(width, height) {
-    const k = Math.min((WORLD.w - 18) / width, (WORLD.h - 8) / height);
+  function fit(width, height, world = WORLD) {
+    const k = Math.min((world.w - 18) / width, (world.h - 8) / height);
     return { w: Math.max(1, Math.round(width * k)), h: Math.max(1, Math.round(height * k)) };
   }
   /* Левый верхний угол вида: сдвиг look не выводит за край фона. */
-  function camera(look, t, w, h) {
+  function camera(look, t, w, h, world = WORLD) {
     const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(v)));
-    return { x: clamp((WORLD.w - w) / 2 + track(look.x, t), WORLD.w - w), y: clamp(track(look.y, t) - h / 2, WORLD.h - h) };
+    return { x: clamp((world.w - w) / 2 + track(look.x, t), world.w - w), y: clamp(track(look.y, t) - h / 2, world.h - h) };
   }
 
-  const pure = { SCENES, ORDER, WORLD, FLASH_GAP, track, plan, duration, at, next, events, artAt, artsOf, soundsOf, fit, camera };
+  const pure = { SCENES, ORDER, sceneOf, WORLD, FLASH_GAP, track, plan, duration, at, next, events, artAt, artsOf, soundsOf, fit, camera };
   if (!page) return pure;
 
   // ---------- рисунки ----------
@@ -254,14 +257,14 @@
     it.img.src = 'assets/textures/' + name + '.png';
     return it;
   }
-  function load(id, kind) {
-    const names = artsOf(SCENES[id], kind);
+  const load = (scene, kind) => fetch(artsOf(scene, kind));
+  function fetch(names) {
     return Promise.all(names.map((name) => image(name).done.then(() => { // замену берём, только если понадобилась
       const spare = images[name].state === 'none' && SPARE(name);
       return spare ? image(spare[0]).done : null;
     })));
   }
-  function preload(kinds = ['sword', 'bow']) { for (const id of ORDER) for (const kind of kinds) load(id, kind); }
+  function preload(kinds = ['sword', 'bow']) { for (const id of ORDER) for (const kind of kinds) load(SCENES[id], kind); }
 
   function pick(name) {
     if (image(name).state === 'ready') return { img: images[name].img, scale: 1, key: name };
@@ -272,11 +275,13 @@
   const sheet = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
   /* Где у рисунка ноги: нижняя непрозрачная строка. */
   const feet = {};
+  const wide = (img) => img.naturalWidth || img.width;
+  const high = (img) => img.naturalHeight || img.height;
   function footOf(img, key) {
     if (feet[key]) return feet[key];
-    let foot = img.naturalHeight * 0.92;
+    let foot = high(img) * 0.92;
     try {
-      const c = sheet(img.naturalWidth, img.naturalHeight);
+      const c = sheet(wide(img), high(img));
       const g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(img, 0, 0);
       const { data } = g.getImageData(0, 0, c.width, c.height);
@@ -436,7 +441,7 @@
       for (let i = 13; i >= 0; i--) {
         const p = (i / 14 + T * 1.6) % 1;
         if (p > born) continue;
-        puff(g, l.x + l.dx * p, l.y + Math.sin(i * 2.4 + T * 9) * 13 * p - 6 * p, (3 + 21 * p) * fade, p < 0.3 ? '#fff0a8' : p < 0.65 ? '#ffb038' : '#e8601f', 0.95 * (1 - p * 0.5));
+        puff(g, l.x + l.dx * p, l.y + (l.dy || 0) * p + Math.sin(i * 2.4 + T * 9) * 13 * p - 6 * p, (3 + 21 * p) * fade * (l.size || 1), p < 0.3 ? '#fff0a8' : p < 0.65 ? '#ffb038' : '#e8601f', 0.95 * (1 - p * 0.5));
       }
     },
     glow(g, l, t, T) {
@@ -484,8 +489,8 @@
   const toned = sheet(1, 1);
   /* Рисунок с подмешанным цветом: темнота проёма, силуэт. */
   function tinted(img, color, power) {
-    toned.width = img.naturalWidth;
-    toned.height = img.naturalHeight;
+    toned.width = wide(img);
+    toned.height = high(img);
     const g = toned.getContext('2d');
     g.drawImage(img, 0, 0);
     g.globalCompositeOperation = 'source-atop';
@@ -495,12 +500,19 @@
     return toned;
   }
 
-  function actor(g, l, t, T, kind) {
-    if (l.show && (t < l.show[0] || t >= l.show[1])) return;
-    const found = pick(artAt(l, kind, t));
+  /* Свой рисунок сценки финала: из кода или с карты; мелкий растёт до 64 точек. */
+  function ownPick(name, stage) {
+    const img = stage && stage.sprite(name, pick);
+    return img ? { img, scale: wide(img) < 33 && name !== 'mug' ? 64 / wide(img) : 1, key: 'own:' + name + wide(img) } : null;
+  }
+  /* Глаза героя на рисунке: [левый, правый, строка, сторона] в долях ширины. */
+  const EYES = (big) => (big ? [60, 67, 32, 3] : [31, 35, 17, 1]);
+
+  function actor(g, l, t, T, kind, stage) {
+    const found = l.own ? ownPick(l.own, stage) : pick(artAt(l, kind, t));
     if (!found) return;
     const { img } = found;
-    const base = l.art.includes('#') ? pick(nameOf(l.art, kind, 1)) || found : found; // походка не пляшет: ноги считаем по первому кадру
+    const base = l.art && l.art.includes('#') ? pick(nameOf(l.art, kind, 1)) || found : found; // походка не пляшет: ноги считаем по первому кадру
     const size = track(l.size === undefined ? 1 : l.size, t) * found.scale;
     const foot = (l.foot && found.scale === 1 ? l.foot : footOf(base.img, base.key)) * size;
     let [x, y] = [track(l.x, t), track(l.y, t)];
@@ -508,13 +520,15 @@
     if (l.bob) y += Math.sin(T * 3) * l.bob;
     if (l.hop && t > l.hop[0] && t < l.hop[1]) y -= Math.abs(Math.sin((t - l.hop[0]) * 9)) * 3;
     if (l.shiver && t > l.shiver[0] && t < l.shiver[1]) x += Math.sin(T * 40) > 0 ? 1 : 0;
-    const [w, h] = [img.naturalWidth * size, img.naturalHeight * size];
+    const [w, h] = [wide(img) * size, high(img) * size];
+    const scaled = !!stage; // у сценок финала фигуры мельче: тень по ширине рисунка
     const alpha = l.alpha === undefined ? 1 : track(l.alpha, t);
     if (alpha <= 0) return;
     if (!l.noShadow) { // тень остаётся на земле, в прыжке бледнеет
-      const lift = l.art.startsWith('fly') ? Math.max(0, 376 - ground) : 0;
+      const flies = !!l.art && l.art.startsWith('fly');
+      const lift = flies ? Math.max(0, 376 - ground) : 0;
       g.fillStyle = `rgba(0,0,0,${0.34 * alpha / (1 + lift / 14)})`;
-      const r = Math.round((l.art.startsWith('fly') ? 46 : 30) * size / found.scale);
+      const r = Math.round((flies ? 46 : scaled ? w * 0.3 : 30) * (scaled ? 1 : size / found.scale));
       for (const [k, dy] of [[0.72, -2], [0.92, -1], [1, 0], [0.92, 1], [0.72, 2]]) g.fillRect(Math.round(x - r * k), Math.round(ground + lift - 2 + dy), Math.round(r * 2 * k), 1);
     }
     const mix = l.tint ? track(l.tint[1], t) : 0;
@@ -522,7 +536,24 @@
     g.save();
     g.translate(Math.round(x), Math.round(y - foot));
     if (l.flip) g.scale(-1, 1);
-    g.drawImage(mix > 0.01 ? tinted(img, l.tint[0], mix) : img, Math.round(-w / 2), 0, Math.round(w), Math.round(h));
+    if (l.turn) g.scale(Math.cos((1 - track(l.turn, t)) * Math.PI / 2) || 0.01, 1);
+    if (l.tilt) { g.translate(0, foot); g.rotate(track(l.tilt, t)); g.translate(0, -foot); }
+    const put = (pic) => g.drawImage(pic, Math.round(-w / 2), 0, Math.round(w), Math.round(h));
+    const gloom = l.dark === undefined ? 0 : track(l.dark, t);
+    const twin = gloom > 0 && l.twin && stage ? stage.sprite(l.twin, pick) : null; // у Тёмного свои рисунки: герой виден, только когда тьма сходит
+    if (!twin || gloom < 1) put(mix > 0.01 ? tinted(img, l.tint[0], mix) : img);
+    if (gloom > 0) { g.globalAlpha = alpha * gloom; put(twin || page.FinalArt.dark(img)); }
+    const stare = l.glare ? track(l.glare[1], t) : 0;
+    if (stare > 0) {
+      const [a, b, row, side] = EYES(wide(img) > 64);
+      g.fillStyle = l.glare[0];
+      for (const at of [a, b]) {
+        g.globalAlpha = alpha * stare * 0.35;
+        g.fillRect((at - 1) * size - w / 2, (row - 1) * size, (side + 2) * size, (side > 1 ? 4 : 3) * size);
+        g.globalAlpha = alpha * stare;
+        g.fillRect(at * size - w / 2, row * size, side * size, (side > 1 ? 2 : 1) * size);
+      }
+    }
     g.restore();
     g.globalAlpha = 1;
   }
@@ -530,36 +561,43 @@
   function paint(g, scene, now, kind, extra) {
     const { frame, local, clock } = now;
     const { width: w, height: h } = g.canvas;
-    const cam = camera(frame.look, local, w, h);
+    const { stage } = extra;
+    const world = scene.world || WORLD;
+    const cam = camera(frame.look, local, w, h, world);
     const v = { ...cam, w, h };
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.imageSmoothingEnabled = false;
     g.fillStyle = '#0b0c12';
     g.fillRect(0, 0, w, h);
     g.translate(-cam.x, -cam.y + (extra.shake || 0));
-    const back = pick(frame.back || scene.back);
+    const place = frame.back || scene.back;
+    const shot = stage && stage.back(place);
+    const back = shot ? { img: shot } : scene.world && !/^scene_/.test(place) ? null : pick(place);
     if (back) {
       g.save();
       if (scene.mirror) { g.translate(WORLD.w, 0); g.scale(-1, 1); }
-      g.drawImage(back.img, 0, 0, WORLD.w, WORLD.h);
+      g.drawImage(back.img, 0, 0, world.w, world.h);
       g.restore();
-    } else plainBack(g, frame.back || scene.back);
-    for (const l of frame.layers) if (l.art) actor(g, l, local, clock, kind); else FX[l.fx](g, l, local, clock, v);
+    } else plainBack(g, place, world);
+    for (const l of frame.layers) {
+      if (l.show && (local < l.show[0] || local >= l.show[1])) continue;
+      if (l.fx) (FX[l.fx] || Final.fx[l.fx])(g, l, local, clock, v, track); else actor(g, l, local, clock, kind, stage);
+    }
     if (extra.flash > 0) {
       g.fillStyle = `rgba(190,210,255,${extra.flash})`;
       g.fillRect(cam.x, cam.y - 4, w, h + 8);
     }
   }
   /* Фон не загрузился: небо или стена и земля одним цветом. */
-  function plainBack(g, name) {
+  function plainBack(g, name, world) {
     const [top, low, ground] = /sky/.test(name) ? ['#4a5f96', '#f2b48c', '#f2b48c'] : /dawn/.test(name) ? ['#8f86ad', '#e8b79c', '#3a2f2c'] : /cell/.test(name) ? ['#222a30', '#333c42', '#2c2826'] : ['#0a1222', '#1a2940', '#1e1a18'];
     const sky = g.createLinearGradient(0, 0, 0, 330);
     sky.addColorStop(0, top);
     sky.addColorStop(1, low);
     g.fillStyle = sky;
-    g.fillRect(0, 0, WORLD.w, WORLD.h);
-    g.fillStyle = ground;
-    g.fillRect(0, 328, WORLD.w, WORLD.h);
+    g.fillRect(0, 0, world.w, world.h);
+    g.fillStyle = /^camp/.test(name) ? '#33422c' : ground;
+    g.fillRect(0, /^camp/.test(name) ? 180 : 328, world.w, world.h);
   }
 
   // ---------- проигрыватель ----------
@@ -568,11 +606,11 @@
   let lastFlash = -1e9;   // между сценками тоже: два нажатия подряд не дают мигания
   let resting = false;    // Telegram свернул окно
 
-  function play({ id, kind = 'sword', still = false, onEnd = () => {} }) {
+  function play({ id, kind = 'sword', still = false, onEnd = () => {}, cast = null, stage = null }) {
     if (current || !SCENES[id]) return onEnd();
     let ended = false;
     const end = () => { if (!ended) { ended = true; onEnd(); } };
-    try { current = open(id, kind, still, end); } catch { // не собралась: убрать всё за собой и пустить игру дальше
+    try { current = open(id, kind, still, end, cast, stage); } catch { // не собралась: убрать всё за собой и пустить игру дальше
       const layer = document.getElementById('scene');
       if (layer) layer.remove();
       for (const n of document.body.children) n.inert = false;
@@ -581,8 +619,8 @@
     }
   }
 
-  function open(id, kind, still, end) {
-    const scene = SCENES[id];
+  function open(id, kind, still, end, cast, stage) {
+    const scene = sceneOf(id, cast);
     const { Sound, Texts } = page;
     const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
     const layer = el('section', still ? 'still' : '');
@@ -627,7 +665,7 @@
     function resize() {
       const { width, height } = box.getBoundingClientRect();
       if (width < 1 || height < 1) return;
-      const { w, h } = fit(width, height);
+      const { w, h } = fit(width, height, scene.view);
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       shown = '';
     }
@@ -655,7 +693,7 @@
       if (key !== shown.split('|')[0]) words(s);
       if (still && shown === key + '|' + loadedCount()) return; // застывший кадр рисуем один раз
       shown = key + '|' + loadedCount();
-      paint(g, scene, s, kind, { flash: flashOf(now), shake: now - shake < 260 ? Math.round(Math.sin(now / 18) * 2.4 * (1 - (now - shake) / 260)) : 0 });
+      paint(g, scene, s, kind, { stage, flash: flashOf(now), shake: now - shake < 260 ? Math.round(Math.sin(now / 18) * 2.4 * (1 - (now - shake) / 260)) : 0 });
     }
     function tick(now) {
       if (over) return;
@@ -711,7 +749,7 @@
       layer.remove();
       for (const n of asleep) n.inert = false;
       current = null;
-      const button = past && past.isConnected && past.closest('#sheet, #overlay') ? past : null;
+      const button = past && past.isConnected && past.closest('#sheet, #overlay, #choice') ? past : null;
       if (button) button.focus({ preventScroll: true });
     }
 
@@ -723,7 +761,7 @@
     resize();
     Sound.loop(scene.loop || null, 1, !!scene.outside);
     const go = () => { if (over || ready) return; ready = true; last = performance.now(); layer.classList.add('on'); };
-    load(id, kind).then(go, go);
+    load(scene, kind).then(go, go);
     setTimeout(go, WAIT_MS);
     raf = page.requestAnimationFrame(tick);
     return { close, get state() { return { id, kind, still, t, ready, over, ...(({ index, step, local, line, title: head }) => ({ index, step, local, line, title: head }))(at(scene, t, still)) }; },
@@ -732,5 +770,5 @@
   }
   const loadedCount = () => Object.values(images).filter((i) => i.state === 'ready').length;
 
-  return { ...pure, play, preload, pause(on) { resting = on; }, get current() { return current; } };
+  return { ...pure, play, preload, pick, fetch, pause(on) { resting = on; }, get current() { return current; } };
 });

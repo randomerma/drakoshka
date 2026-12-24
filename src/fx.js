@@ -599,6 +599,8 @@
   }
 
   /* Знак над головой: «z», «?», «!». */
+  const CUP = ['..#..#...', '...#..#..', '.........', '#######..', '#######.#', '#######.#', '########.', '.#####...'];
+  const cup = (g, { s, ox, oy }, e) => glyph(g, CUP, ox + (e.x + 0.62) * s, oy + (e.y - 0.12) * s, s * 0.42, '#8ff0b0'); // лежит: поднимет чай
   const badge = (g, { s, ox, oy }, e, text, color) =>
     label(g, text, ox + (e.x + (e.dx || 0) + 0.86) * s, oy + (e.y + (e.dy || 0) + 0.06) * s, s * 0.4, color);
 
@@ -774,9 +776,11 @@
     const r = s * 0.24;
     return { x, y, r, px: Math.min(width - r * 1.6, Math.max(r * 1.6, x)), py: Math.min(height - r * 1.6, Math.max(r * 1.6, y)) };
   }
+  const arrows = []; // стрелки последнего кадра: { x, y, r }, игра очищает перед рисованием
   function pointer(g, box, e, width, height, color = '#ff5a3c') {
     const at = pointerAt(box, e, width, height);
     if (!at) return;
+    arrows.push({ x: at.px, y: at.py, r: at.r });
     const { x, y, r, px, py } = at;
     g.save();
     g.translate(px, py);
@@ -798,6 +802,7 @@
   function crowd(g, box, at, to, n, color) {
     const angle = Math.atan2(box.oy + (to.y + 0.5) * box.s - at.py, box.ox + (to.x + 0.5) * box.s - at.px);
     const r = at.r * 1.15;
+    arrows.push({ x: at.px, y: at.py, r });
     g.save();
     g.translate(at.px, at.py);
     g.rotate(angle);
@@ -853,16 +858,17 @@
   const center = (box, p) => [box.ox + (p.x + 0.5) * box.s, box.oy + (p.y + 0.5) * box.s];
 
   /* rest — сколько мс можно не перерисовывать поле, если на нём только такие показы: см. frame в game.js. */
-  const text = (p, value, color, size = 0.46) => ({
+  const RISE = (t) => 0.35 + 0.75 * Math.sqrt(t);
+  const text = (p, value, color, size = 0.46, up = 0) => ({ // up — на сколько клеток выше обычного
     life: 950, rest: 15,
     draw(g, box, t) {
       const [x, y] = center(box, p);
       g.globalAlpha = t > 0.7 ? (1 - t) / 0.3 : 1;
-      label(g, value, x, y - box.s * (0.35 + 0.75 * Math.sqrt(t)), box.s * size, color);
+      label(g, value, x, y - box.s * (RISE(t) + up), box.s * size, color);
     },
   });
   /* Реплика над головой. Говорящий за краем экрана — плашка прижата к краю. */
-  const speech = (p, words, color, head = 0, life = 2400) => ({
+  const speech = (p, words, color, head = 0, life = 2400, place = null) => ({ // place(w, h, x, y) — куда встать, если на своём месте занято
     life, rest: 32,
     draw(g, box, t) {
       const [cx, cy] = [box.ox + (p.x + (p.dx || 0) + 0.5) * box.s, box.oy + (p.y + (p.dy || 0)) * box.s];
@@ -881,8 +887,9 @@
       const w = Math.max(...lines.map((q) => g.measureText(q).width)) + size * 1.1;
       const h = lines.length * size * 1.2 + size * 0.6;
       const edge = size * 0.4;
-      const x = Math.min(g.canvas.width - w - edge, Math.max(edge, cx - w / 2));
-      const y = Math.min(g.canvas.height - h - size, Math.max(edge + head, cy - h - box.s * 0.42));
+      const own = { x: Math.min(g.canvas.width - w - edge, Math.max(edge, cx - w / 2)), y: Math.min(g.canvas.height - h - size, Math.max(edge + head, cy - h - box.s * 0.42)) };
+      const { x, y } = place ? place(w, h, own.x, own.y) : own;
+      this.spot = { x, y, w, h };
       g.fillStyle = '#0d0a0d';
       g.fillRect(x - box.px * 2, y - box.px * 2, w + box.px * 4, h + box.px * 4);
       g.fillStyle = '#f4ead8';
@@ -1194,7 +1201,7 @@
   root.Fx = {
     TELEGRAPH, GLYPHS, PATTERN,
     acid, aura, thread, strand, rising, plea,
-    telegraph, countdown, sight, arc, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, lead, hinder, pointer, pointerAt,
-    crowd, pot, flag, speech, text, ring, burst, slash, coins, arrow, bolt, chain, tongue, hook, blast, lob, knives, whirl, pillar, trail, flash,
+    telegraph, countdown, sight, arc, eyes, sample, fire, infection, goo, glow, swollen, ripening, smoke, shield, health, badge, cup, opening, mark, traits, traitIcon, stars, heard, clue, hold, choice, aim, lead, hinder, pointer, pointerAt,
+    crowd, arrows, pot, flag, speech, text, rise: RISE, ring, burst, slash, coins, arrow, bolt, chain, tongue, hook, blast, lob, knives, whirl, pillar, trail, flash,
   };
 })(window);

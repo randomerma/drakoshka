@@ -64,6 +64,7 @@
     blind_widow:     { hp: 34, ac: 13, atk: 7, dmg: [2, 8, 3], str: 1, dex: 2, xp: 5 },
     spinner:         { hp: 168, ac: 15, atk: 13, dmg: [2, 8, 12], str: 4, dex: 3, xp: 10 },
     alchemist:       { hp: 265, ac: 14, atk: 13, dmg: [2, 8, 7], str: 3, dex: 2, xp: 10 },
+    dark:            { hp: 420, ac: 15, atk: 13, dmg: [2, 8, 9], str: 4, dex: 3, xp: 0, corpse: false }, // Тёмный: финал лагеря, camp-final.js
     spiderling:      { hp: 7, ac: 12, atk: 5, dmg: [1, 4, 1], str: -2, dex: 2, xp: 0.5 },
     larva:           { hp: 3, ac: 8, atk: 1, dmg: [0, 0, 1], str: -3, dex: -2, xp: 0, corpse: false },
     cocoon:          { hp: 8, ac: 8, atk: 0, dmg: [0, 0, 0], str: 0, dex: -5, xp: 0, corpse: false },
@@ -493,6 +494,8 @@
       /* Место стрелка: в скольких клетках от цели, как далеко его ищет, с какого расстояния до котелка; ближе push стреляет, наступая. */
       nest: { from: 5, to: 6, seek: 14, near: 14, push: 3 },
       blind: 3, volley: 10,           // ходов без цели и выстрелов с места, после которых стрелок идёт вперёд
+      /* Кто погнался за героем до лагеря: виды, сколько их бывает разом, через сколько ходов входят в уже идущий налёт, сколько ждут, пока герой отойдёт от их тропы. */
+      trackers: { types: ['wolf'], most: 6, after: [3, 5], patience: 6 },
       perTurn: 12, spread: 4,         // сколько входит за ход; не дальше скольких шагов от ворот
       lure: 2, wander: 4, patience: 2, // с какого расстояния защитник отвлекает; то же у только что опрокинутого котелка; сколько ходов гонится зря
       potChance: 1,                   // рядом и котелок, и защитник: шанс, что замахнётся на котелок
@@ -524,6 +527,27 @@
       osip: { hp: 30, ac: 14, whistle: 4, ridge: { reach: 6, pot: 3, stones: 8, count: 2, second: 4, move: 8, fall: 3, detour: 6, tries: 10 } },
     },
     drake: { hp: 1, ac: 10, every: 4, range: 3, fire: [4, 6, 0] },
+    /* Финальная волна (camp-final.js, docs/final-wave.md). Числа самого Тёмного — ENEMIES.dark. */
+    final: {
+      parts: [2 / 3, 1 / 3],          // доля здоровья, с которой начинаются вторая и третья части
+      wave: { squads: [{ role: 'wedge', foes: ['brute', 'shieldbearer', 'shieldbearer', ...rats(6)] }, { role: 'archers', foes: ['skeleton_archer', 'skeleton_archer'] }] },
+      traits: 3, fetch: 3, apart: 4,  // черт от прошлого героя; ходов дома, если дракошка принёс из локации; ближе к герою Тёмный не выйдет
+      lose: 12, back: 4,              // столько ходов не достал героя — идёт к котелку; герой ближе стольких клеток к котелку — снова за ним
+      ring: { radius: [10, 7, 5], turns: 3, wait: 12 }, // клеток от котелка по частям; за сколько ходов видно; дольше отряд на тропе не ждут
+      /* every — перерыв приёма в ходах, first — от начала волны или части. */
+      every: { push: 4, rush: 5, volley: 5, keg: 5, trip: 4, trick: 6, clot: 5 },
+      first: { keg: 3, trick: 4, clot: 4 },
+      shot: [2, 6, 7],                // простой выстрел; простой удар — ENEMIES.dark.dmg
+      rush: { far: 4, dmg: [3, 8, 8], dc: 15 }, volley: { dmg: [3, 8, 6], dc: 15 },
+      keg: { near: 6, far: 7, dmg: [3, 6, 2] }, // до героя и длина качения
+      rite: { turns: 2, every: 10, breaks: 12, seek: 5, stains: 5 }, // breaks — урон в 1/12 здоровья срывает; seek — за сколько клеток идёт к лежащему
+      potion: { below: 0.2, heal: 45, apart: 3, steps: 3 },
+      night: { ac: 3, heal: 2, lamp: 3, fire: 2, glow: 2, lamps: 2 }, // на свету защита ниже на ac; lamp, fire — на сколько клеток светят жаровня и огонь; lamps — меньше жаровен не бывает
+      warn: 2,                        // за сколько ходов видны приёмы арены
+      wind: { half: 1, far: 2 }, water: { r: 2 }, cart: { dmg: [2, 8, 4], dc: 14 },
+      clot: { turns: 4, hit: 3, ac: 3, heal: 12, lies: 8, most: 3 },
+      powers: { hp: 40, ac: 1, hit: 2, dmg: 2, push: 2, soak: 2, finish: 4, potion: 20 }, // что дают черты прошлого героя
+    },
     reward: { xp: [11, 12, 13, 14], gold: [20, 32, 44, 56], mark: 0.25 }, // за отбитую волну: основа по номеру; доля основы за каждую из трёх отметок
     heat: { seats: 2, turns: 3, walk: 10 }, // жаровня манит налётчиков: сколько мест; сколько ходов греется, прежде чем опрокинуть; дольше не идёт
     call: { far: 6, to: 3, back: 3 },  // позвать дракошку: только если герой дальше far от котелка; сколько летит к нему и назад

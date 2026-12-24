@@ -82,7 +82,7 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 @media (max-width: 379px) { #camp b { font-size: 13px; } #camp .chip { padding: 0 2px 0 4px; gap: 0 4px; } #camp i svg { width: 16px; } }
 
 /* Карта */
-#stage { position: relative; overflow: hidden; background: var(--bg); min-height: 0; --rdc-bottom: 10px; --rdc-top: 8px; }
+#stage { position: relative; overflow: hidden; background: var(--bg); min-height: 0; }
 #view { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; cursor: pointer; }
 #view.dragging { cursor: grabbing; }
 #hurt, #fade { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
@@ -99,11 +99,21 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
   background: rgba(15,12,17,.95); border: 1px solid var(--line); border-radius: 4px; text-align: center; pointer-events: none;
   opacity: 0; transition: opacity .15s; z-index: 6; width: max-content; }
 #hint.on { opacity: 1; }
-#banner { position: absolute; left: 0; right: 0; top: 24%; text-align: center; pointer-events: none; opacity: 0; z-index: 3;
+/* Здоровье Тёмного: три части боя */
+#darkbar { position: absolute; left: 0; right: 0; top: 0; z-index: 4; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; background: rgba(18,7,14,.9); border-bottom: 2px solid #7a1f36; pointer-events: none; }
+#darkbar[hidden] { display: none; }
+#darkbar b { font-size: 13px; color: #ff9aa8; }
+#darkbar span { position: relative; flex: 1; height: 12px; background: #2a0f1a; box-shadow: 0 0 0 1px #000, 0 0 0 2px #6e3a4a; overflow: hidden; }
+#darkbar i { position: absolute; inset: 0; background: linear-gradient(#e0485e, #8a1a34); transform-origin: left; transition: transform .25s; }
+#darkbar u { position: absolute; top: 0; bottom: 0; left: 33.33%; width: 3px; margin-left: -1px; background: #f4d6b0; box-shadow: 0 0 0 1px #000; }
+#darkbar u:last-child { left: 66.66%; }
+.dark #tags { top: 32px; }
+#banner { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 16px); top: 24%; text-align: center; pointer-events: none; opacity: 0; z-index: 3;
   transition: opacity .25s; text-shadow: 2px 2px 0 #000, 0 0 14px #000; }
 #banner.on { opacity: 1; }
 #banner b { display: block; font: 700 30px/1.1 Consolas, "Courier New", monospace; color: #ffd27a; }
 #banner span { font-size: 15px; }
+@media (max-width: 379px) { #banner b { font-size: 26px; } #banner span { font-size: 14px; } }
 
 /* Лагерь: цель и тревога — строка над полем, высота всегда одна, чтобы поле не прыгало; «Варить» и «Выпить» — на поле внизу */
 #goal { grid-column: 1 / -1; position: relative; height: 44px; min-height: 44px; margin-bottom: -4px; padding: 0 8px; overflow: hidden; display: grid; align-content: center; text-align: left; font-size: 14px; font-weight: 400; line-height: 1.25;
@@ -121,6 +131,7 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #goal small i { font-style: normal; color: #b9adb5; text-decoration: line-through; }
 #goal small i.ok { color: #8ff0b0; text-decoration: none; }
 #goal.alarm small { justify-content: center; }
+@media (max-width: 379px) { #goal.alarm.map { padding: 0 42px 0 2px; font-size: 12.5px; } #goal.alarm.map small { flex-wrap: nowrap; gap: 0 6px; font-size: 11px; white-space: nowrap; letter-spacing: -.02em; } }
 #goal.alarm small i { color: #ffd0c8; }
 #goal.alarm small i.ok { color: #d6ffe2; }
 #campActs { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 4; }
@@ -128,13 +139,11 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #campActs img { width: 36px; height: 36px; image-rendering: pixelated; }
 #campActs b { display: block; line-height: 1.2; }
 #campActs small { display: block; font-size: 13px; color: #8ff0b0; }
-#campActs:not([hidden]) ~ #hint { bottom: 74px; }
 #campActs.many { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); justify-content: center; gap: 5px; width: calc(100% - 16px); }
 #campActs.many button { min-height: 46px; padding: 2px 9px 4px 5px; grid-template-columns: 24px auto; gap: 0 7px; font-size: 14px; }
 #campActs.many img { width: 24px; height: 24px; }
 #campActs.many small { font-size: 12px; white-space: normal; line-height: 1.15; }
 #campActs.many button:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; }
-#campActs.many:not([hidden]) ~ #hint { bottom: 120px; }
 /* Фаза зоны: песня жаб или ветер. В потоке, под строкой лагеря: поле, цель и броски не закрывает. */
 #zonebar { grid-column: 1 / -1; height: 34px; display: grid; grid-template-columns: 26px auto minmax(0, 1fr); gap: 0 8px; align-items: center; padding: 0 8px; overflow: hidden; background: #16202a; border-left: 3px solid #7fd8e8; font-size: 14px; line-height: 1.2; }
 #zonebar b { white-space: nowrap; }
@@ -151,11 +160,8 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #choice .chart button[aria-current] { background: #3a2a26; }
 #choice .chart .options { grid-template-columns: minmax(0, 1fr); }
 #choice .chart button i { display: block; width: 24px; height: 24px; background: var(--zone); clip-path: polygon(0 36%, 50% 36%, 50% 8%, 100% 50%, 50% 92%, 50% 64%, 0 64%); }
-#choice .chart button b, #choice .teas button b { display: block; color: #ffd27a; }
-#choice .chart button small, #choice .teas button small { display: block; font-size: 13px; }
-#choice .teas .options button { display: grid; grid-template-columns: 68px 1fr; gap: 0 10px; align-items: center; min-height: 60px; }
-#choice .teas i { display: flex; justify-content: center; }
-#choice .teas i img { width: 34px; height: 34px; image-rendering: pixelated; }
+#choice .chart button b { display: block; color: #ffd27a; }
+#choice .chart button small { display: block; font-size: 13px; }
 
 /* Итог волны */
 #choice .wave ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -175,26 +181,61 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 /* Записка рядом: кнопка поверх карты, чтобы ряд действий не прыгал */
 #read { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 4; max-width: calc(100% - 24px); min-height: 52px; padding: 4px 14px 7px 8px;
   display: grid; grid-template-columns: 40px auto; gap: 0 10px; align-items: center; text-align: left; border-color: var(--ember); }
-#read:active { transform: translate(-50%, 1px); }
 #read img { width: 40px; height: 40px; image-rendering: pixelated; }
 #read b { display: block; line-height: 1.2; }
 #read small { display: block; font-size: 13px; line-height: 1.25; color: #ffd27a; white-space: nowrap; }
-#read:not([hidden]) ~ #hint { bottom: 74px; }
 
-/* Броски стаи одной пачкой */
-#pack { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: min(320px, calc(100% - 20px)); z-index: 5;
-  padding: 6px 10px 8px; background: rgba(22,9,14,.95); border: 2px solid #8c2f3c; border-radius: 4px; box-shadow: 0 0 0 2px #000;
-  pointer-events: none; opacity: 0; transition: opacity .15s; color: #f0d2d2; font-size: 14px; display: grid; gap: 3px; }
-#pack.on { opacity: 1; }
-#pack .row { display: grid; grid-template-columns: minmax(0, 1fr) 30px 80px 34px; gap: 8px; align-items: center; animation: row .12s steps(3); }
-#pack .row span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-@keyframes row { from { transform: translateX(-12px); opacity: 0; } }
-#pack .die { height: 24px; display: grid; place-items: center; background: #84283a; border: 1px solid #d86a70; font: 700 15px/1 Consolas, monospace; color: #ffe4e0; }
-#pack .crit .die { background: #dea826; border-color: #fff2ae; color: #3a2400; }
-#pack .word { color: #c59a9c; }
+/* Окно бросков: одно и на одном месте. Своя строка сверху, под ней кубик или сводка; касания проходят сквозь него в поле */
+#rolls { position: absolute; left: 0; right: 0; margin: 0 auto; bottom: 10px; width: min(356px, calc(100% - 20px)); z-index: 5; pointer-events: none; }
+#rolls.up { bottom: auto; }
+#rolls:not(:has(.rdc-on, #pack.on)) { display: none; }
+#stage:has(#rolls .rdc-on, #rolls #pack.on) :is(#campActs, #read) { visibility: hidden; }
+#mine { display: flex; gap: 4px; height: 24px; margin-bottom: 2px; padding: 0 6px; align-items: center; overflow: hidden; background: rgba(21,15,12,.95); box-shadow: 0 0 0 1px #6b4a30, 0 0 0 2px #000; font: 700 14px/20px Consolas, "Courier New", monospace; color: #ffe27a; }
+#mine:empty { display: none; }
+#mine b { color: #b9a595; margin-right: 2px; }
+#mine span { padding: 0 6px; border: 1px solid #6b4a30; background: #2a1c13; white-space: nowrap; }
+#mine .miss { color: #a89a90; }
+#mine .crit { border-color: #ffd54a; background: #5a3c06; }
+#pack { display: none; width: 100%; padding: 2px 48px 4px 10px; background: rgba(22,9,14,.95); border: 2px solid #8c2f3c; border-radius: 4px; box-shadow: 0 0 0 2px #000; color: #f0d2d2; font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; }
+#pack.on { display: block; }
+#rolls.up #pack.on { min-height: 44px; }
+/* Стрелка раскрывает каждый бросок */
+#packMore { display: none; position: absolute; bottom: 0; right: 0; width: 48px; height: 44px; min-height: 0; padding: 0; background: none; border: 0; box-shadow: none; pointer-events: auto; }
+#packMore.on { display: block; }
+#packMore i { position: absolute; right: 4px; bottom: 4px; width: 34px; height: 28px; background: #35121a; border: 1px solid #8c2f3c; border-radius: 4px; }
+#packMore i::after { content: ""; position: absolute; left: 9px; top: 2px; border: 7px solid transparent; border-bottom-color: #ffb4a8; }
+#packMore.open i::after { top: 9px; border-color: #ffb4a8 transparent transparent; }
+#pack .head, #pack .row { display: grid; gap: 8px; align-items: center; white-space: nowrap; }
+#pack .head { grid-template-columns: minmax(0, 1fr) auto; height: 24px; font-size: 16px; font-weight: 700; }
+#pack .head b { font-size: 18px; }
+#pack .row { grid-template-columns: minmax(0, 1fr) auto 36px; height: 20px; }
+@media (max-width: 379px) { #pack .head { font-size: 14px; gap: 6px; } #pack .head b { font-size: 16px; } }
+#pack .head span, #pack .row span:first-child { overflow: hidden; text-overflow: ellipsis; }
+#pack b { text-align: right; color: #ff7a66; }
+#pack .word, #pack .miss, #pack small { color: #c59a9c; }
 #pack .hit .word { color: #ff9c88; }
-#pack .crit .word { color: #ffd54a; }
-#pack .sum { text-align: right; font-weight: 700; color: #ff7a66; font-variant-numeric: tabular-nums; }
+#pack .crit, #pack .crit .word { color: #ffd54a; }
+#pack .death { color: #ff6b5e; }
+#pack .big { color: #ffb84d; }
+#pack .botch { color: #a8d98a; }
+#pack .guard, #pack .guard .word, #pack .guard b { color: #a9c4e8; }
+#pack.open { pointer-events: auto; max-height: var(--tall, 300px); overflow-y: auto; padding: 4px 48px 6px 10px; }
+#pack .item { display: grid; grid-template-columns: minmax(0, 1fr) auto 36px; gap: 0 8px; padding: 3px 0; border-top: 1px solid #4a2029; }
+#pack .item:first-child { border-top: 0; }
+#pack .item small { grid-column: 1 / -1; font-size: 13px; line-height: 16px; }
+#pack .item small:empty { display: none; }
+#stage:has(#pack.open) #hint { opacity: 0; }
+#pack .again { opacity: .55; }
+
+/* Стражника сбили с ног */
+#fallen { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 4; width: max-content; max-width: calc(100% - 20px); display: flex; gap: 10px; align-items: center; padding: 3px 14px 5px 6px;
+  background: #4a1218; border: 2px solid #ff8a70; border-radius: 4px; box-shadow: 0 0 0 2px #000; color: #fff; pointer-events: none; visibility: hidden; opacity: 0; transition: opacity .12s, visibility .12s; }
+#fallen.on { opacity: 1; visibility: visible; }
+#fallen .faces { display: flex; }
+#fallen img { width: 46px; height: 46px; image-rendering: pixelated; transform: rotate(80deg); }
+#fallen img + img { margin-left: -14px; }
+#fallen b { display: block; font-size: 18px; line-height: 22px; }
+#fallen small { display: block; font-size: 13px; line-height: 17px; color: #ffd0c8; }
 
 /* Карточка врага, вопрос, реплика */
 #card { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); width: min(400px, calc(100% - 20px)); z-index: 6;
@@ -214,6 +255,15 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #card .chance.hard { color: #ff9c88; }
 #card .result { grid-column: 1 / -1; margin-top: 4px; padding: 5px 9px; background: #1d1720; border-left: 3px solid #e2523f; }
 #card .result.good { border-color: #8fd07a; }
+#card .aid { grid-column: 1 / -1; margin-top: 4px; font-size: 13px; line-height: 1.35; }
+#card .aid h3 { margin: 0 0 3px; font-size: 14px; }
+#card .aid ul { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 3px; }
+#card .aid li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; padding: 4px 9px; background: #1d1720; border-left: 3px solid #6b5a60; }
+#card .aid li b { color: #ff9c88; }
+#card .aid li.ok { border-color: #8ff0b0; }
+#card .aid li.ok b { color: #8ff0b0; }
+#card .aid small { color: var(--muted); font-size: 13px; }
+#card .aid p { color: #ffd27a; }
 #card .result b { display: block; }
 #card .life { color: #ff9c88; font-weight: 600; }
 #card .buttons { grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 8px; }
@@ -234,6 +284,39 @@ button.primary { background: var(--ember-deep); border-color: var(--ember); colo
 #actions button[aria-disabled="true"] svg { color: #5a4e55; }
 #actions button.ready { background: var(--ember-deep); border-color: var(--ember); color: #fff1dc; }
 #actions button.ready svg { color: #ffd27a; }
+
+/* Панель смешивания: встаёт поверх кнопок, --brew — её высота. Поле под ней не меняет размер, герой остаётся выше */
+#brew { position: fixed; left: 0; right: 0; bottom: 0; z-index: 12; padding: 8px calc(8px + var(--right)) calc(8px + var(--bottom)) calc(8px + var(--left)); display: grid; gap: 6px;
+  border-top: 3px solid #b8672f; box-shadow: 0 -2px 0 #1c0f0a, 0 -10px 24px rgba(0,0,0,.6), inset 0 2px 0 #f0a860;
+  background: radial-gradient(ellipse at 50% 62%, rgba(255,164,84,.26), transparent 58%), repeating-linear-gradient(0deg, #1f130d 0 2px, #38241a 2px 22px, #1f130d 22px 24px, #3f291c 24px 44px), #38241a; }
+#brew[hidden] { display: none; }
+#brew .words { margin: 0; min-height: 68px; font-size: 13px; line-height: 1.25; text-align: center; text-wrap: balance; display: grid; align-content: center; padding: 4px 8px; background: rgba(16,9,7,.72); border: 1px solid #5b3520; border-radius: 4px; }
+#brew .words b { font-size: 16px; line-height: 1.25; color: #ffd27a; }
+#brew .words.why b { font-size: 14px; color: #ffb59f; }
+#brew .table { display: grid; grid-template-columns: minmax(0, 1fr) 132px minmax(0, 1fr); gap: 6px; align-items: center; width: 100%; max-width: 440px; margin: 0 auto; }
+#brew .pot canvas { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; }
+#brew .pot { border-radius: 50%; transition: box-shadow .5s; }
+#brew .pot.warm { box-shadow: 0 0 6px 3px #ffc06a, 0 0 22px 9px rgba(255,160,70,.65); }
+#brew .side { display: grid; grid-template-columns: minmax(0, 72px); gap: 4px; justify-content: center; }
+#brew .side.two { grid-template-columns: repeat(2, minmax(44px, 64px)); }
+#brew .cup { position: relative; min-width: 0; min-height: 52px; padding: 1px 0 3px; display: grid; justify-items: center; align-content: center; background: rgba(20,11,8,.55); border-color: #5b3520; box-shadow: none; }
+#brew .cup canvas { width: 34px; height: 34px; image-rendering: pixelated; pointer-events: none; }
+#brew .cup small { font-size: 11px; line-height: 12px; color: #ecd9bd; white-space: nowrap; }
+#brew .cup i { position: absolute; right: 2px; top: 1px; min-width: 15px; padding: 0 3px; font: 700 12px/15px inherit; font-style: normal; font-size: 12px; line-height: 15px; font-weight: 700; color: #ffe3bd; background: #1c0f0a; border-radius: 3px; }
+#brew .cup i:empty { display: none; }
+#brew .cup.on { border-color: var(--herb); background: rgba(240,160,75,.24); box-shadow: 0 0 0 1px var(--herb); }
+#brew .cup.empty canvas, #brew .cup.no canvas { opacity: .5; }
+#brew .cup.moss.on canvas { opacity: 1; }
+#brew .cup.moss { border-color: #ffb35c; box-shadow: 0 0 10px rgba(255,170,80,.6); }
+#brew .fly { position: fixed; left: 0; top: 0; width: 36px; height: 36px; image-rendering: pixelated; pointer-events: none; z-index: 13; }
+#brew .buttons { display: grid; grid-template-columns: 2fr 3fr; gap: 8px; width: 100%; max-width: 440px; margin: 0 auto; }
+#brew .buttons button { min-height: 46px; }
+#brew .buttons small { margin-left: 8px; font-size: 13px; font-weight: 400; color: #f1d3b0; }
+#brew .buttons [aria-disabled="true"] { background: #2a1d18; border-color: #5b3520; color: #a08d80; }
+#brew .buttons [aria-disabled="true"] small { color: #a08d80; }
+#app.brewing #actions { visibility: hidden; }
+#app.brewing #campActs, #app.brewing #read { display: none; }
+#app.brewing #card, #app.brewing #hint { z-index: 14; }
 
 /* Вещи с действием: ряд над остальными кнопками, есть только при таких вещах */
 #uses { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(var(--n, 1), minmax(0, 1fr)); gap: 6px; }
@@ -415,6 +498,10 @@ button:disabled { opacity: .45; cursor: default; }
   #hud, #log, #actions { grid-column: 2; }
   #hud { grid-row: 1; } #log { grid-row: 2; } #actions { grid-row: 3; align-content: start; }
   #stage { grid-column: 1; grid-row: 1 / -1; }
+  #brew { left: auto; width: calc(300px + var(--right)); padding-left: 8px; }
+  #brew .words { min-height: 56px; }
+  #brew .table { grid-template-columns: minmax(0, 1fr) 90px minmax(0, 1fr); gap: 3px; }
+  #brew .side.two { grid-template-columns: repeat(2, 44px); gap: 3px 2px; }
 }
 @media (min-width: 900px) {
   #app { grid-template: auto auto minmax(0, 1fr) / 360px minmax(0, 1fr); }
@@ -423,7 +510,8 @@ button:disabled { opacity: .45; cursor: default; }
   #log p { white-space: normal; }
   #stage { grid-column: 2; grid-row: 1 / -1; }
   #actions button { height: 64px; }
+  #brew { right: auto; width: 360px; }
   #actions button:not([aria-disabled="true"]):hover, #overlay button:hover, #card button:hover { filter: brightness(1.15); }
 }
 @media (max-height: 500px) { #scene .talk { min-height: 76px; padding: 6px 18px 10px; font-size: 17px; } #scene > * { width: min(100%, calc((100vh - 128px) * .8)); } }
-@media (prefers-reduced-motion: reduce) { #scene, #scene .show { transition: none; } #hp.low #hpFill, #goal.alarm, #pack .row, #choice > div, #gold.up dd { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #scene, #scene .show { transition: none; } #hp.low #hpFill, #goal.alarm, #choice > div, #gold.up dd { animation: none; } }

@@ -369,7 +369,7 @@
   // ---------- Вещи в бою: w — мир из combat.js, его состояние здесь меняется ----------
 
   const UNDEAD = new Set(['skeleton_archer', 'ghost']);
-  const isBoss = (e) => R.BOSSES.includes(e.type) || (e.type === 'microbe' && !e.bit);
+  const isBoss = (e) => R.BOSSES.includes(e.type) || e.type === 'dark' || (e.type === 'microbe' && !e.bit);
   const isBig = (e) => isBoss(e) || e.type === 'rat_mother' || e.type === 'garrick' || !!R.ELITES.signature[e.type];
   const dist = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)); // как в бою: 8 направлений
   const cellOf = (w, p) => p.y * w.s.map.w + p.x;

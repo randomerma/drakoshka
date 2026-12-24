@@ -5,12 +5,15 @@
  *   shows               показ событий: вливается в SHOW
  *   look(a)             имя рисунка союзника; pose(a) — рисунок удара; words(a) — слова карточки (Texts.CAMP[a.id])
  *   aid(ev)             строки о подмоге для окна итога волны; ev — wave_help
+ *   progress()          счёт подмоги к ближайшей волне для карточки котелка
  *   plan(a, at)         прибавка к выбору поста: у Осипа — где встанет гряда; confirm(aiming, c) — новый выбор, пока касание не повторили, иначе null
+ *   falls(ev), rises(ev)  сбит с ног и поднялся: фигура валится набок, плашка с портретом; reset() — новый ход, skip() — касание
+ *   lie(a)              как рисовать падающего и лежащего; paintDown(g, box) — чашка над лежащим и значок у края, если он за экраном
  *   paintOver(g, box)   отметки камней, проход и показ гряды */
 (function (root) {
   'use strict';
 
-  const { Combat, Texts, Fx, CampArt } = root;
+  const { Combat, Texts, Fx, CampArt, CampView, RollsView, Camp } = root;
   const same = (a, b) => a.x === b.x && a.y === b.y;
   const T = () => Texts.CAMP;
   const GAP = '143,240,176';
@@ -118,6 +121,76 @@
       },
     };
 
+    // ---------- падение ----------
+
+    const FLAT = 1.42; // поворот лежащего
+    const plate = d.el('div', { id: 'fallen' });
+    plate.setAttribute('role', 'status');
+    d.stage.append(plate);
+    let felled = []; // кто упал за этот ход
+    let timer = 0;
+    const lie = (a) => { const k = a.fall === undefined ? (a.down ? 1 : 0) : a.fall; return !k ? null : a.fall === undefined ? { look: look(a), flip: false, lying: true, dy: 0.05 } : { look: a.type, tilt: FLAT * k, lying: true, dy: 0.12 * k }; }; // пока падает — валится набок, упал — свой рисунок лёжа
+    const hide = () => { clearTimeout(timer); plate.classList.remove('on'); };
+    function announce(time) {
+      const ids = felled.map((a) => a.id);
+      plate.replaceChildren(d.el('span', { className: 'faces' }, ...felled.map((a) => d.el('img', { src: d.drawn(a.type), alt: '' }))),
+        d.el('span', {}, d.el('b', { textContent: CampView.fell(ids) }), d.el('small', { textContent: T().rise })));
+      plate.classList.add('on');
+      d.seat(plate, felled.map((a) => ({ x: a.x, y: a.y })));
+      clearTimeout(timer);
+      timer = setTimeout(hide, time);
+    }
+    async function falls(ev) {
+      const a = d.ally(ev.id);
+      if (!a) return;
+      const time = RollsView.fallTime(felled.length, d.quick());
+      felled.push(a);
+      const at = { x: a.x, y: a.y };
+      d.log(CampView.fell([ev.id]) + '. ' + T().rise, 'bad');
+      d.sound('collide');
+      d.buzz('hurt');
+      announce(time.plate);
+      if (time.hitch) await d.pause(time.hitch);
+      a.fall = 0;
+      a.down = true;
+      d.look();
+      await d.tween(time.drop, (t) => { a.fall = t < 0.75 ? (t / 0.75) ** 2 : 1 - 0.09 * Math.sin((t - 0.75) * 4 * Math.PI); }); // ударился и качнулся
+      delete a.fall;
+      d.effect(Fx.burst({ x: at.x, y: at.y + 0.25 }, ['#b09a78', '#7d6a55', '#d8c4a0'], 16, 0.9));
+      if (time.hold) await d.pause(time.hold);
+    }
+    function rises(ev) {
+      const a = d.ally(ev.id);
+      if (!a) return;
+      Object.assign(a, { down: false, hp: ev.hp, fall: 1 });
+      d.look();
+      d.sound('magic');
+      d.effect(Fx.ring({ x: a.x, y: a.y }, 1.3, '#8ff0b0', 700));
+      d.log(Camp.NAMES[ev.id] + ' снова на ногах', 'good');
+      d.fly(d.tween(260, (t) => { a.fall = 1 - t * t * (3 - 2 * t); }).then(() => { delete a.fall; }));
+    }
+    function paintDown(g, box) {
+      if (!d.atCamp()) return;
+      for (const a of d.show.camp.allies) {
+        if (!a.down || a.type === 'drake') continue;
+        const at = d.edge(box, a);
+        if (!at) { if (a.fall === undefined) Fx.cup(g, box, a); continue; }
+        const turn = Math.atan2(at.y - at.py, at.x - at.px);
+        const k = box.s * 0.78;
+        const [x, y] = [at.px - Math.cos(turn) * box.s * 0.6, at.py - Math.sin(turn) * box.s * 0.6];
+        Fx.crowd(g, box, at, a, 1, '#5f95ea');
+        g.save();
+        g.fillStyle = '#0d0a0d';
+        g.fillRect(x - k / 2 - box.px, y - k / 2 - box.px, k + box.px * 2, k + box.px * 2);
+        g.fillStyle = '#5a1418';
+        g.fillRect(x - k / 2, y - k / 2, k, k);
+        g.translate(x, y);
+        g.rotate(FLAT);
+        g.drawImage(d.sprite(a.type), -k / 2, -k / 2, k, k);
+        g.restore();
+      }
+    }
+
     // ---------- итог волны ----------
 
     function aid(ev) {
@@ -126,6 +199,16 @@
       const A = T().aid;
       const row = ({ id, ok, run }) => el('li', { className: ok ? 'ok' : '' }, el('span', { textContent: A.marks[id] }), el('b', { textContent: A.run(Math.min(2, run)) }));
       return [el('h3', { textContent: A.title }), el('ul', { className: 'aid' }, ...ev.marks.map(row)), el('p', { className: 'aid', textContent: ev.came ? A.came : A[ev.next] })];
+    }
+
+    /* В карточке котелка: что уже выполнено к этой волне и сколько волн подряд до неё. Оба пришли — пусто. */
+    function progress() {
+      const list = d.run.camp.raid.active ? null : CampView.help(d.run); // в налёт — отметки в строке цели
+      if (!list) return [];
+      const { el } = d;
+      const A = T().aid;
+      const row = ({ id, ok, run }) => el('li', { className: ok ? 'ok' : '' }, el('span', {}, A.now[id] + ': ', el('b', { textContent: A.state[id][ok ? 0 : 1] })), el('small', { textContent: A.streak + run }));
+      return [el('div', { className: 'aid' }, el('h3', { textContent: A.title }), el('ul', {}, ...list.map(row)), el('p', { textContent: A.rule }))];
     }
 
     // ---------- «Встать здесь» ----------
@@ -187,7 +270,7 @@
       gate(g, box, aiming.ridge.gap);
     }
 
-    return { shows, look, pose, words, aid, plan, confirm, paintOver };
+    return { shows, look, pose, words, aid, progress, plan, confirm, paintOver, falls, rises, lie, paintDown, reset: () => { felled = []; }, skip: () => { if (plate.classList.contains('on')) { clearTimeout(timer); timer = setTimeout(hide, 250); } }, hide, look, pose, words, aid, plan, confirm, paintOver };
   }
 
   // ---------- рисунки: 64x64, лицом влево, как Тихон; свет сверху слева ----------

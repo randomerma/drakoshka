@@ -1,8 +1,10 @@
 /* Визуализация бросков кубиков. Ничего не бросает: показывает переданные числа.
  *
- * Dice.create(container, options?) → { play(rollEvent) → Promise, skip(), setSpeed('normal'|'fast'|'off'), destroy() }
+ * Dice.create(container, options?) → { play(rollEvent) → Promise, skip(), setSpeed('normal'|'fast'|'brief'|'off'), hide(), landed, destroy() }
+ * Окно одно: следующий бросок приходит на смену прежнему. brief — второй и следующие удары хода; landed — когда встал последний свой кубик.
+ * options.room() — сколько пикселей высоты есть под окно: кубик становится меньше, а совсем в тесноте — слева от слов.
  * options.isOwn(ev) → true для броска игрока; по умолчанию ev.side === 'hero' или ev.who — «hero»/«Герой»/«Вы».
- * Отступы панелей от краёв контейнера: CSS-переменные --rdc-bottom (свой бросок) и --rdc-top (чужой).
+ * Где стоит окно, решает container: карточка занимает его по ширине.
  */
 (function (root) {
   'use strict';
@@ -11,6 +13,8 @@
   const RADIUS = 21;
   const OWN = { tumble: 900, hold: 500, linger: 1800, size: 96 };
   const FOE = { tumble: 450, hold: 300, linger: 1200, size: 62 };
+  const PACE = { fast: .5, brief: .34 }; // доля обычного времени
+  const TIGHT = 44;     // меньше кубик не бывает: дальше он встаёт слева от слов
   const OWN_NAMES = /^(hero|player|you|герой|вы|ты)$/i;
 
   const PURPOSES = { attack: 'атака', damage: 'урон', save: 'спасбросок', saving_throw: 'спасбросок',
@@ -69,15 +73,16 @@
   const CRACK = [[30, 4], [28, 9], [32, 13], [29, 17], [34, 22], [33, 26], [37, 30], [36, 35]];
 
   const CSS = `
-.rdc-root{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:4;font:14px/1.3 "Segoe UI",Roboto,system-ui,sans-serif}
-.rdc-card{position:absolute;left:50%;transform:translateX(-50%);box-sizing:border-box;text-align:center;border:2px solid;
-  border-radius:4px;box-shadow:0 0 0 2px #000,0 8px 24px rgba(0,0,0,.7);opacity:0;visibility:hidden;
-  transition:opacity .15s,visibility .15s}
-.rdc-card.rdc-on{opacity:1;visibility:visible}
-.rdc-own{bottom:var(--rdc-bottom,12px);width:min(356px,calc(100% - 20px));padding:8px 10px 10px;background:rgba(21,15,12,.95);
-  border-color:#a8672c;color:#f1e3cd}
-.rdc-foe{top:var(--rdc-top,44px);width:min(300px,calc(100% - 40px));padding:4px 8px 6px;background:rgba(22,9,14,.93);
-  border-color:#8c2f3c;color:#f0d2d2;font-size:12px}
+.rdc-root{font:14px/1.3 "Segoe UI",Roboto,system-ui,sans-serif;pointer-events:none}
+.rdc-card{display:none;box-sizing:border-box;width:100%;text-align:center;border:2px solid;border-radius:4px;box-shadow:0 0 0 2px #000,0 8px 24px rgba(0,0,0,.7)}
+.rdc-card.rdc-on{display:block}
+.rdc-own{padding:8px 10px 10px;background:rgba(21,15,12,.95);border-color:#a8672c;color:#f1e3cd}
+.rdc-foe{padding:4px 8px 6px;background:rgba(22,9,14,.95);border-color:#8c2f3c;color:#f0d2d2;font-size:12px}
+.rdc-card.rdc-on.rdc-tight{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 10px;align-items:center;padding:3px 8px 4px;text-align:left}
+.rdc-tight .rdc-dice{grid-row:1/3;max-width:140px}
+.rdc-card.rdc-tight .rdc-line{min-height:0;flex-flow:row wrap;justify-content:flex-start;align-items:baseline;gap:0 8px}
+.rdc-card.rdc-tight .rdc-sum{font-size:15px}
+.rdc-card.rdc-tight .rdc-word{font-size:12px;letter-spacing:.04em}
 .rdc-head{color:#b9a595;font-size:12px;letter-spacing:.03em;line-height:1.35;overflow:hidden;white-space:pre;text-overflow:ellipsis}
 .rdc-foe .rdc-head{color:#d59a9e}
 .rdc-dice{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:0 2px}
@@ -102,7 +107,7 @@
 .rdc-botch .rdc-dice{animation:rdc-shake .4s steps(8) 1}
 @keyframes rdc-pop{40%{transform:scale(1.18)}}
 @keyframes rdc-shake{20%,60%{transform:translateX(-5px)}40%,80%{transform:translateX(5px)}}
-@media (prefers-reduced-motion:reduce){.rdc-card{transition:none}.rdc-crit .rdc-dice,.rdc-botch .rdc-dice{animation:none}}
+@media (prefers-reduced-motion:reduce){.rdc-crit .rdc-dice,.rdc-botch .rdc-dice{animation:none}}
 `;
 
   let styleNode = null;
@@ -269,31 +274,25 @@
       parent.append(node);
       return node;
     };
-    const wasPosition = container.style.position;
-    if (root.getComputedStyle(container).position === 'static') container.style.position = 'relative';
     const layer = el('div', 'rdc-root', container);
-    const panel = (side) => {
-      const card = el('div', 'rdc-card rdc-' + side, layer);
-      card.setAttribute('role', 'status');
-      const head = el('div', 'rdc-head', card);
-      const dice = el('div', 'rdc-dice', card);
-      const line = el('div', 'rdc-line', card);
-      return { side, card, head, dice, line, sum: el('div', 'rdc-sum', line), word: el('div', 'rdc-word', line), linger: 0 };
-    };
-    const panels = { own: panel('own'), foe: panel('foe') };
+    const card = el('div', 'rdc-card', layer);
+    card.setAttribute('role', 'status');
+    const box = { card, head: el('div', 'rdc-head', card), dice: el('div', 'rdc-dice', card), line: el('div', 'rdc-line', card), linger: 0 };
+    Object.assign(box, { sum: el('div', 'rdc-sum', box.line), word: el('div', 'rdc-word', box.line) });
 
     const queue = [];
-    let now = null;   // { job, box, info, canvases, time, phase: 'tumble' | 'hold' }
+    let now = null;   // { job, side, info, canvases, time, phase: 'tumble' | 'hold' }
+    let landed = -1e9;
     let timer = 0;
     let raf = 0;
     let speed = 'normal';
     let dead = false;
 
     const paint = (run, i, value, angle, final) => {
-      const { info, box } = run;
+      const { info } = run;
       const special = final && i === (info.kept >= 0 ? info.kept : 0) && (info.crit || info.botch);
       const allCrit = final && info.crit && info.die !== 'd20';
-      const palette = PALETTES[special || allCrit ? (info.crit ? 'crit' : 'botch') : box.side];
+      const palette = PALETTES[special || allCrit ? (info.crit ? 'crit' : 'botch') : run.side];
       drawDie(run.canvases[i], info.die, value, palette, angle, special && info.botch);
     };
 
@@ -302,7 +301,6 @@
       const job = queue.shift();
       const info = describe(job.ev);
       const side = isOwn(job.ev) ? 'own' : 'foe';
-      const box = panels[side];
       const time = side === 'own' ? OWN : FOE;
       clearTimeout(box.linger);
 
@@ -313,23 +311,26 @@
       box.word.textContent = '';
       box.dice.textContent = '';
       const n = info.rolls.length;
-      const width = Math.max(200, box.card.clientWidth - 24);
-      const size = Math.min(time.size, Math.max(34, Math.floor(width / Math.min(Math.max(n, 1), 8)) - 2));
+      const room = (options.room ? options.room() : 1e3) - (side === 'own' ? 62 : 46) - info.head.split('\n').length * 17;
+      const tight = room < TIGHT;
+      const width = tight ? 140 : Math.max(200, box.card.clientWidth - 24);
+      const size = Math.min(tight ? TIGHT : room, time.size, Math.max(tight ? 26 : 34, Math.floor(width / Math.min(Math.max(n, 1), 8)) - 2));
+      box.card.classList.toggle('rdc-tight', tight);
       const canvases = info.rolls.map(() => {
         const c = el('canvas', '', box.dice);
         c.width = c.height = GRID;
         c.style.width = c.style.height = size + 'px';
         return c;
       });
-      now = { job, box, info, canvases, time, phase: 'tumble' };
+      now = { job, side, info, canvases, time, phase: 'tumble' };
       doc.addEventListener('pointerdown', onTap, true);
 
       if (speed === 'off') return reveal(0);
       if (calm.matches) return reveal(time.hold + time.tumble / 2);
-      const duration = time.tumble * (speed === 'fast' ? .5 : 1);
+      const duration = time.tumble * (PACE[speed] || 1);
       tumble(now, duration);
       // таймер, а не rAF, решает, когда всё: в скрытой вкладке кадров нет
-      timer = setTimeout(() => reveal(time.hold * (speed === 'fast' ? .5 : 1)), duration);
+      timer = setTimeout(() => reveal(time.hold * (PACE[speed] || 1)), duration);
     }
 
     function tumble(run, duration) {
@@ -364,7 +365,8 @@
       cancelAnimationFrame(raf);
       const run = now;
       run.phase = 'hold';
-      const { box, info } = run;
+      const { info } = run;
+      if (run.side === 'own') landed = performance.now();
       run.canvases.forEach((c, i) => {
         c.style.transform = '';
         c.classList.toggle('rdc-dim', info.kept >= 0 && i !== info.kept);
@@ -382,7 +384,7 @@
     function finish() {
       clearTimeout(timer);
       cancelAnimationFrame(raf);
-      const { job, box, time } = now;
+      const { job, time } = now;
       now = null;
       doc.removeEventListener('pointerdown', onTap, true);
       box.linger = setTimeout(() => box.card.classList.remove('rdc-on'), time.linger);
@@ -409,23 +411,23 @@
         });
       },
       skip,
-      /* Убрать панели, которые уже отыграли и просто догорают на экране. */
-      hide() { if (!now) for (const box of Object.values(panels)) box.card.classList.remove('rdc-on'); },
+      get landed() { return landed; },
+      /* Убрать окно, которое уже отыграло и просто догорает на экране. */
+      hide() { if (!now) { clearTimeout(box.linger); box.card.classList.remove('rdc-on'); } },
       setSpeed(value) {
-        if (value === 'normal' || value === 'fast' || value === 'off') speed = value;
+        if (value === 'normal' || value === 'fast' || value === 'brief' || value === 'off') speed = value;
       },
       destroy() {
         if (dead) return;
         dead = true;
         clearTimeout(timer);
         cancelAnimationFrame(raf);
-        for (const box of Object.values(panels)) clearTimeout(box.linger);
+        clearTimeout(box.linger);
         doc.removeEventListener('pointerdown', onTap, true);
         const waiting = now ? [now.job, ...queue] : queue.slice();
         now = null;
         queue.length = 0;
         layer.remove();
-        container.style.position = wasPosition;
         if (!--instances) { styleNode.remove(); styleNode = null; }
         for (const job of waiting) job.resolve(job.ev);
       },

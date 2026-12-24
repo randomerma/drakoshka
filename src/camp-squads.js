@@ -12,6 +12,13 @@
  * Поля врага: band — номер отряда; inside — обход дошёл до входа; spot — место стрелка; blind — ходов без цели; volley — выстрелов с места;
  *   march — ходов до места; push — стрелок наступает.
  *
+ * СЛЕДОПЫТЫ. Герой ушёл из локации в лагерь, а за ним гнались (Rules.CAMP.raid.trackers): chasers(w) — кто именно, пока он ещё там; places.js убирает их из локации, а
+ *   join(w, from, list) — уже в лагере — кладёт в raid.trackers [{ from, at, foe }]: foe — сам враг, каким был, at — ход ухода. Нигде больше их нет. Идёт налёт — сразу
+ *   в очередь. Отряд: role flank, track: true, zone — откуда, ворота — устье их тропы; сверх состава волны, всегда последним в списке. at — в какой ход войдёт (опоздавшие к
+ *   началу), blocked — сколько ходов герой не даёт войти: ближе away.calm клеток не выходят, а не отойдёт — выйдут соседней тропой. У врага — tracker: true.
+ *   launch(w) — волна началась: очередь из отрядов, ждавшие выходят. arrive(w, q, p) — следопыт входит со своими ранами, что не успели затянуться.
+ *   Событие trackers { n, from, late } — сразу после place и away; late — налёт уже идёт.
+ *
  * ДОРОГА у отряда общая: поле шагов считается раз за ход (w.roads), враг только спускается по нему. Дорога к котелку: в обход союзников; если
  *   нельзя — сквозь них; отрезал огонь — ждут, пока догорит; иначе нельзя никак — через преграды, их ломают. Обход идёт мимо лагеря к door; закрыт этот вход — к другому. */
 (function (root, factory) {
@@ -57,7 +64,7 @@
     return own.length ? own : (map.exits || []).filter((q) => q.id === key);
   }
 
-  function create({ victims, assault, march, toFire, standing }) {
+  function create({ victims, assault, march, toFire, standing, mend }) {
     const { kit } = AI;
 
     // ---------- дороги ----------
@@ -136,11 +143,10 @@
       for (; n > 0 && f[c] > 0; n--) c = around(w, c).filter((q) => f[q] >= 0).sort((a, b) => f[a] - f[b] || a - b)[0];
       return point(c);
     }
-    function plan(w) {
+    /* Чем станет отряд на этой карте: (отряд, номер) → запись raid.squads. */
+    function scheme(w) {
       const { camp, map } = w.s;
       const { raid, pot } = camp;
-      const zones = (map.exits || []).map((q) => q.to);
-      const list = muster(C.waves[raid.n - (raid.active ? 1 : 0)], zones, camp.seen, (all) => w.pick(all));
       const inner = AI.field([cell(pot)], plain(w), w);
       const spare = map.gates.map((g) => g.side).find((s) => s !== raid.side) || raid.side;
       const all = doors(w);
@@ -151,7 +157,7 @@
         const ways = all.filter((d) => f[cell(d)] >= 0).map((d) => ({ d, n: f[cell(d)] })).sort((a, b) => a.n - b.n);
         return { at: at[0], f, near: ways[0], far: ways.slice(1).find((q) => dist(q.d, ways[0].d) > 4) };
       })());
-      raid.squads = list.map((q, id) => {
+      return (q, id) => {
         const gate = q.zone ? map.exits.find((e) => e.to === q.zone).id : q.other ? spare : raid.side;
         const r = route(gate);
         const way = q.role === 'flank' && r.far ? r.far : r.near;
@@ -160,20 +166,76 @@
           id, role: q.role, zone: q.zone, gate, side: way && (q.zone || way === r.far) ? sideOf(pot, way.d) : gate, n: q.foes.length, foes: q.foes, x: mark.x, y: mark.y,
           door: way && way === r.far ? way.d : null, hold: way ? inner[cell(way.d)] + WAIT_AT : 0, delay: 0, way: way ? way.n : 0,
         };
-      });
+      };
+    }
+    function plan(w) {
+      const { camp, map } = w.s;
+      const { raid } = camp;
+      const zones = (map.exits || []).map((q) => q.to);
+      const list = muster(C.waves[raid.n - (raid.active ? 1 : 0)] || R.CAMP.final.wave, zones, camp.seen, (all) => w.pick(all));
+      raid.squads = list.map(scheme(w));
+      trail(w);
+    }
+    /* Отряды следопытов — заново, по тем, кто ждёт; потом сроки всем. */
+    function trail(w) {
+      const { raid } = w.s.camp;
+      raid.squads = raid.squads.filter((q) => !q.track);
+      const from = [...new Set(waiting(raid).map((q) => q.from))];
+      const shape = from.length ? scheme(w) : null;
+      for (const zone of from) raid.squads.push(pack(shape, raid.squads.length, zone, waiting(raid).filter((q) => q.from === zone)));
       const flank = raid.squads.find((q) => q.door);
       if (flank) for (const q of raid.squads) if (q !== flank) q.delay = Math.min(C.lead, Math.max(0, flank.way - q.way - 1));
     }
-    const tell = (squads) => (squads || []).map(({ role, side, zone, n, x, y }) => ({ role, side, zone, n, x, y }));
-    /* Кто войдёт: очередь { type, band }. */
-    const queue = (squads) => squads.flatMap((q) => q.foes.map((type) => ({ type, band: q.id })));
+    const pack = (shape, id, zone, list) => ({ ...shape({ role: 'flank', foes: list.map((q) => q.foe.type), zone }, id), track: true });
+    const tell = (squads) => (squads || []).map(({ role, side, zone, n, x, y, track }) => ({ role, side, zone, n, x, y, ...(track ? { track } : {}) }));
+    /* Кто войдёт: очередь { type, band }, у следопыта ещё foe и at. */
+    function launch(w) {
+      const { raid } = w.s.camp;
+      raid.coming = raid.squads.flatMap((q) => (q.track ? waiting(raid).filter((t) => t.from === q.zone).map((t) => ticket(t, q.id)) : q.foes.map((type) => ({ type, band: q.id }))));
+      raid.trackers = [];
+    }
+
+    // ---------- следопыты ----------
+
+    const waiting = (raid) => raid.trackers || []; // в старых сохранениях их нет
+    const ticket = ({ foe, at }, band) => ({ type: foe.type, band, foe, at });
+    function chasers(w) {
+      const { hero, enemies, camp: { raid }, places } = w.s;
+      const camp = (places && places.camp) || { enemies: [] };
+      const room = C.trackers.most - waiting(raid).length - raid.coming.filter((q) => q.foe).length - camp.enemies.filter((e) => e.tracker).length;
+      return enemies.filter((e) => C.trackers.types.includes(e.type) && e.mode === 'chase' && e.hp > 0)
+        .sort((a, b) => dist(a, hero) - dist(b, hero) || a.id - b.id).slice(0, Math.max(0, room));
+    }
+    function join(w, from, list) {
+      const { turn, camp: { raid } } = w.s;
+      const fresh = list.map((foe) => ({ from, at: turn, foe }));
+      const late = raid.active && (raid.coming.length > 0 || w.s.enemies.some((e) => e.raid !== undefined)); // перебили без героя — ждать следующей
+      if (late) {
+        raid.squads = raid.squads || [];
+        const squad = { ...pack(scheme(w), raid.squads.length, from, fresh), at: turn + w.int(...C.trackers.after) };
+        raid.squads.push(squad);
+        raid.coming.push(...fresh.map((q) => ticket(q, squad.id)));
+      } else {
+        raid.trackers = [...waiting(raid), ...fresh];
+        if (raid.active) { /* налёт кончится в этот же ход */ } else if (raid.squads) trail(w);
+        else if (raid.inTurns <= C.warn) plan(w); // предупредили без героя: теперь ему видны и стрелки
+      }
+      w.emit({ kind: 'trackers', n: list.length, from, late });
+    }
+    function arrive(w, { foe, at }, p) {
+      const e = { ...foe, x: p.x, y: p.y, home: { x: p.x, y: p.y }, hp: mend(foe, w.s.turn - at), mode: 'chase', base: 'patrol', tracker: true };
+      w.s.enemies.push(e);
+      w.who[cell(e)] = e;
+      w.emit({ kind: 'spawn', who: e.id, type: e.type, x: e.x, y: e.y, cause: 'raid' });
+      return e;
+    }
 
     // ---------- ход отряда ----------
 
     const bandOf = (w, e) => { const { squads } = w.s.camp.raid; return (squads && e.raid !== undefined && squads[e.band]) || null; };
     const members = (w, sq) => w.s.enemies.filter((e) => e.raid !== undefined && e.band === sq.id && e.hp > 0);
     const alive = (w, sq) => w.s.camp.raid.coming.some((q) => q.band === sq.id) || members(w, sq).length > 0;
-    const due = (w, sq) => { const { raid } = w.s.camp; return !sq || raid.go || w.s.turn - raid.since >= sq.delay; };
+    const due = (w, sq) => { const { raid } = w.s.camp; if (sq && sq.at !== undefined) return w.s.turn >= sq.at; return !sq || raid.go || w.s.turn - raid.since >= sq.delay; };
     /* Раз за ход, до врагов: не пора ли всем вперёд. */
     function pace(w) {
       const { raid } = w.s.camp;
@@ -340,7 +402,7 @@
     }
     const shoots = (e, sq) => sq.role === 'archers' && SHOOTERS.has(e.type);
 
-    return { plan, tell, queue, bandOf, due, pace, follow, open, strayed, shoot, shoots, doors, mouths };
+    return { plan, tell, launch, chasers, join, arrive, bandOf, due, pace, follow, open, strayed, shoot, shoots, doors, mouths };
   }
 
   return { ORDER, muster, create };

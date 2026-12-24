@@ -602,11 +602,6 @@
       const ring = grow(xy(f.spot)).filter((p) => d.sees(p) && map.tiles[p.y * map.w + p.x] === FLOOR);
       if (ring.length) rim(g, box, ring, '255,170,90', d.time, false);
     }
-    for (const e of d.show.enemies) if (e.type === 'wolf') { // морда нарисована влево
-      const jump = e.telegraph || e.snap;
-      if (jump) e.look = 'wolf_attack'; else delete e.look;
-      e.flip = e.x < hero.x;
-    }
   }
   function paintOver(g, box, d) {
     const f = d.show.camp.fx.forest;

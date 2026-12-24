@@ -10,6 +10,8 @@
   const BEST_KEY = 'dungeon.best';
   const DIARY_KEY = 'dungeon.diary';
   const SCENES_KEY = 'dungeon.scenes';
+  const CASTS_KEY = 'dungeon.casts';
+  const FALLEN_KEY = 'dungeon.fallen'; // прошлый герой, ставший Тёмным
   const WIN_KEY = 'dungeon.win';
   const SAVE_VERSION = 2;
   const SCRIPT = 'https://telegram.org/js/telegram-web-app.js';
@@ -113,6 +115,35 @@
   };
   const writeScenes = (seen) => quiet(() => root.localStorage.setItem(SCENES_KEY, JSON.stringify(seen)));
 
+  /* Кто был в сценках финала: { имя сценки: состав } — чтобы дневник повторял их такими же. Состав — final-scenes.js. */
+  const readCasts = () => {
+    const casts = quiet(() => JSON.parse(root.localStorage.getItem(CASTS_KEY)), null);
+    return Object.fromEntries(Object.entries(casts && typeof casts === 'object' ? casts : {}).filter(([id, q]) => root.FinalScenes.has(id) && q && typeof q === 'object').map(([id, q]) => [id, root.FinalScenes.cleanCast(q)]));
+  };
+  const writeCast = (id, cast) => quiet(() => root.localStorage.setItem(CASTS_KEY, JSON.stringify({ ...readCasts(), [id]: cast })));
+
+  /* Прошлый герой: { kind, name, wave, traits, item }. Непонятное в записи отбрасывается, негодная запись удаляется целиком. */
+  function readFallen() {
+    const text = quiet(() => root.localStorage.getItem(FALLEN_KEY), null);
+    if (!text) return null;
+    const q = quiet(() => fallenOf(JSON.parse(text)), null);
+    if (!q) writeFallen(null);
+    return q;
+  }
+  function fallenOf({ v, kind, name, wave, traits, item }) {
+    if (v !== 1 || !['sword', 'bow'].includes(kind)) return null;
+    const has = (table, id) => typeof id === 'string' && Object.hasOwn(table, id);
+    const small = (n) => Number.isInteger(n) && n >= 0 && n < 100;
+    const thing = !!item && has(root.Items.ITEMS, item.id) && small(item.tier) && small(item.plus) && has(root.Items.SLOTS, item.slot);
+    return {
+      kind, name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : null, wave: small(wave) && wave ? wave : null,
+      traits: (Array.isArray(traits) ? traits : []).filter((id) => has(root.Items.FEATS, id)).slice(0, 3),
+      item: thing ? { id: item.id, tier: item.tier, plus: item.plus, slot: item.slot } : null,
+    };
+  }
+  /* null — спасён, записи больше нет. */
+  const writeFallen = (q) => quiet(() => (q ? root.localStorage.setItem(FALLEN_KEY, JSON.stringify({ v: 1, ...q })) : root.localStorage.removeItem(FALLEN_KEY)));
+
   /* Победа, чей экран ещё не показан: забег уже стёрт, а перед экраном идёт сценка. null — убрать. */
   const writeWin = (win) => quiet(() => (win ? root.localStorage.setItem(WIN_KEY, JSON.stringify(win)) : root.localStorage.removeItem(WIN_KEY)));
   function readWin() {
@@ -172,5 +203,5 @@
     for (const [event, on] of [['activated', false], ['deactivated', true]]) call('onEvent', event, () => { if (root.Sound) root.Sound.sleep('inactive', on); if (root.Scenes) root.Scenes.pause(on); });
   }
 
-  root.Platform = { writeSave, readSave, oldTrial, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, readScenes, writeScenes, readWin, writeWin, buzz, initTelegram, SAVE_KEY, TRIAL_KEY, SAVE_VERSION };
+  root.Platform = { writeSave, readSave, oldTrial, clearSave, readSpeed, writeSpeed, readSound, writeSound, readBest, writeBest, readDiary, writeDiary, readScenes, writeScenes, readCasts, writeCast, readFallen, writeFallen, readWin, writeWin, buzz, initTelegram, SAVE_KEY, TRIAL_KEY, SAVE_VERSION };
 })(window);

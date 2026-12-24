@@ -232,7 +232,7 @@
   const NAMES = {
     hero: 'Герой', dragon: 'Дракошка', area: 'Все на клетках', fire: 'Огонь', spikes: 'Шипы',
     fall: 'Падение', infection: 'Зараза', barrel: 'Бочка', collide: 'Столкновение', acid: 'Едкая слизь', snare: 'Капкан', acid_pool: 'Едкая лужа',
-    ...Camp.NAMES, ...ZoneFx.NAMES,
+    ...Camp.NAMES, ...ZoneFx.NAMES, ...Camp.Final.NAMES,
   };
   const xy = (p) => ({ x: p.x, y: p.y });
 
@@ -585,6 +585,7 @@
       }
       if (e.aloft) return; // Пряха на потолке
       if (e.disguised) this.reveal(e, false);
+      if (e.type === 'dark') amount = Camp.Final.soak(this, e, amount);
       const before = e.hp;
       e.hp = Math.max(0, e.hp - amount);
       e.hurt = true;
@@ -596,6 +597,7 @@
         this.restore(e, Math.ceil(e.maxHp * gift.revive), 'phoenix', e.id);
         return;
       }
+      if (e.type === 'dark') return Camp.Final.hurt(this, e, amount);
       if (STRIPS.has(cause)) this.strip(e);
       if (e.type === 'slime' && e.brood === undefined && amount >= R.SLIME.splitDamage && e.hp >= R.SLIME.minHp) this.splitSlime(e);
       if (e.type === 'boss' && !e.free && e.hp <= e.maxHp * R.BOSS.freeBelow) {
@@ -697,6 +699,7 @@
         }
       }
       if (e.type === 'microbe' && !this.s.enemies.some((a) => a.type === 'microbe')) this.finish('win', 'cured', 'microbe');
+      if (e.type === 'dark') Camp.Final.fell(this, e);
     }
 
     /* Что остаётся от личинки. */
@@ -936,7 +939,7 @@
       return { ...this.main('shoot'), crowded };
     }
     /* Враг, которого можно задеть сверх цели. */
-    fair(e) { return e.hp > 0 && !e.disguised && !e.aloft && e.mode !== 'deal' && !this.walled(e); }
+    fair(e) { return e.hp > 0 && !e.disguised && !e.aloft && !e.hidden && e.mode !== 'deal' && !this.walled(e); }
     /* Скрыт в стене (призрак). Мимик-дверь тоже стоит в клетке стены, но он снаружи. */
     near(a, b) { return near(this, a, b); }
     isBoss(e) { return Items.isBoss(e); }
@@ -1164,7 +1167,7 @@
       }
       if (!this.heroSees(c)) return 'no_sight';
       const e = this.who[c];
-      if (!e || e.disguised) return 'no_target'; // мимика ничем не выдаём
+      if (!e || e.disguised || e.hidden) return 'no_target'; // мимика и Тёмного в темноте ничем не выдаём
       if (e.camp) return e.camp;
       if (!e.id) return e.type === 'npc' ? 'npc' : 'dragon';
       if (e.aloft) return 'aloft';
@@ -1223,6 +1226,7 @@
       }
       // Замах громилы и таран привязаны к месту: сдвинули — удар сорван.
       if (e.telegraph && AI.ROOTED.has(e.telegraph.attack)) e.telegraph = null;
+      if (e.type === 'dark') Camp.Final.jolt(this, e);
       this.openDoor(c, e.id, 'open');
       if (this.isTrap(c) && !Elites.spring(this, e)) this.hurtEnemy(e, this.dice('damage', 'spikes', e.id, R.SPIKES), 'spikes', 'spikes');
       AI.Bosses.dunk(this, e);
@@ -1232,6 +1236,7 @@
       if (being.hp <= 0 || this.s.over) return;
       if (being === this.s.hero && this.mind.calm) return this.emit({ kind: 'message', id: 'calm' });
       being.staggered = true;
+      if (being.type === 'dark') Camp.Final.jolt(this, being);
       this.emit({ kind: 'stagger', who: being === this.s.hero ? 'hero' : being.id });
     }
     /* Кто помешает толчку; призрак внутри стены — это просто стена. */
@@ -2379,7 +2384,8 @@
     Object.assign(hero, { potions, xp: R.HERO.xp[level], hitDice: level, actionSurge: level >= R.HERO.surgeLevel ? 1 : 0, secondWind: level >= R.HERO.windLevel ? 2 : 1, ac: st.ac, maxHp, hp: maxHp });
   }
 
-  /* options.level — 'camp': проба второго уровня (docs/camp-trial.md) со своей картой и готовым героем; без него — обычное подземелье.
+  /* options.fallen — прошлый герой, ставший Тёмным, options.name — имя нынешнего (camp-final.js).
+   * options.level — 'camp': проба второго уровня (docs/camp-trial.md) со своей картой и готовым героем; без него — обычное подземелье.
    * options.kind — sword | bow; options.known — id записок, прочитанных в прошлых забегах (Diary.known); options.map — готовая карта вместо сгенерированной, options.floor — её этаж (для тестов и проб). */
   function createRun(seed, options = {}) {
     const max = R.HERO.baseHp + R.HERO.con;
@@ -2409,6 +2415,7 @@
     setFloor(s, prepareMap(map, s), rng);
     if (!camp) return s;
     Camp.init(s, rng); // кладёт state.camp
+    Camp.Final.enlist(s, options.fallen, options.name);
     s.choices = owedFeats(s);
     return s;
   }
@@ -2541,6 +2548,7 @@
       const ally = being && being.camp === 'ally' ? being : null; // с союзником меняется местами
       if (being && !ally) {
         if (being.disguised) { bite(w, being); return true; }
+        if (being.hidden) { Camp.Final.reveal(w, being); return FREE; } // наткнулся в темноте
         if (being.mode === 'deal' && being.type === 'anselm') return Elites.trade(w, being) || refuse(w, 'no_potion', a);
         if (being.mode === 'deal') {
           w.emit({ kind: 'deal', who: being.id, accepted: true });
@@ -2974,7 +2982,7 @@
     if (state.over || state.choices.length || !M.inside(x, y)) return false;
     if (state.hero.sweep) return sweep(state).targets.some((q) => q.x === x && q.y === y);
     const e = state.enemies.find((q) => q.x === x && q.y === y);
-    if (!e || e.disguised || e.aloft) return false;
+    if (!e || e.disguised || e.aloft || e.hidden) return false;
     const w = new World(state);
     return near(w, e, state.hero) || w.outOfReach(e) === null;
   }
@@ -3035,7 +3043,7 @@
   /* Выходы нынешней карты в другие места: Camp.exits. crosses — уведёт ли шаг, прыжок или ожидание на выходе в другое место: туда экран зовёт parts, а не act. */
   const exits = (state) => (state.camp ? Camp.exits(new World(state)) : []);
   const crosses = (state, action) => !!state.camp && !state.over && ((['move', 'jump', 'wait'].includes(action.type) && (state.map.exits || []).some((q) => dist(q, action.type === 'wait' ? state.hero : action) === 0)) ||
-    (Camp.home(state) ? false : !!state.camp.call && state.camp.call.phase === 'to' && state.camp.call.left <= 1));
+    (Camp.home(state) ? false : Camp.Final.fetches(state) || (!!state.camp.call && state.camp.call.phase === 'to' && state.camp.call.left <= 1)));
   /* Где встанет гряда Осипа, если поставить его на x, y: { cells, gap } или null. */
   const ridge = (state, x, y) => (state.camp && !state.over && Camp.home(state) ? Camp.ridge(new World(state), { x, y }) : null);
   const lures = (state) => (state.camp && !state.over ? Camp.lures(new World(state)) : []);

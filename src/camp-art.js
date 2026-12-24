@@ -349,7 +349,14 @@
     g.lineCap = g.lineJoin = 'round';
     if (id === 'flank') { arc(0, 0.15, 0.45, Math.PI, Math.PI * 1.95); line([0.2, 0], [0.46, 0.2], [0.66, -0.08]); }
     else if (id === 'archers') { arc(-0.25, 0, 0.55, -Math.PI / 2.4, Math.PI / 2.4); line([-0.5, 0], [0.6, 0]); line([0.38, -0.2], [0.6, 0], [0.38, 0.2]); }
-    else if (id === 'crawlers') for (const i of [-0.42, 0, 0.42]) { g.beginPath(); g.arc(i * r, (i ? 0.08 : -0.08) * r, r * 0.2, 0, Math.PI * 2); g.fill(); }
+    else if (id === 'wolf') { // морда анфас: уши, скулы, нос
+      g.beginPath();
+      [[-0.55, -0.62], [-0.2, -0.3], [0.2, -0.3], [0.55, -0.62], [0.56, 0.06], [0.16, 0.6], [-0.16, 0.6], [-0.56, 0.06]].forEach(([i, j], k) => (k ? g.lineTo(i * r, j * r) : g.moveTo(i * r, j * r)));
+      g.closePath();
+      g.fill();
+      g.fillStyle = '#1a1217';
+      for (const [i, j, k] of [[-0.24, 0, 0.1], [0.24, 0, 0.1], [0, 0.44, 0.12]]) { g.beginPath(); g.arc(i * r, j * r, k * r, 0, Math.PI * 2); g.fill(); }
+    } else if (id === 'crawlers') for (const i of [-0.42, 0, 0.42]) { g.beginPath(); g.arc(i * r, (i ? 0.08 : -0.08) * r, r * 0.2, 0, Math.PI * 2); g.fill(); }
     else { g.beginPath(); g.moveTo(0, -0.5 * r); g.lineTo(0.5 * r, 0.4 * r); g.lineTo(-0.5 * r, 0.4 * r); g.closePath(); g.fill(); }
     g.restore();
   }

@@ -34,6 +34,7 @@
     column_broken: { name: 'Обломок колонны', blocks: true, opaque: false, floors: [1, 5], weight: 2, place: 'center', group: 'Предметы', hint: 'Преграда, видно поверх' },
 
     stone_ridge:   { name: 'Каменная гряда', blocks: true, opaque: false, floors: [1, 5], weight: 0, place: 'any', group: 'Предметы', hint: 'Поднял Осип. Видно поверх, проход один' },
+    final_roots:   { name: 'Корни Ростка', blocks: true, opaque: false, floors: [1, 5], weight: 0, place: 'any', group: 'Предметы', hint: 'Не пройти и не сломать. Видно поверх' },
 
     oil_barrel:    { name: 'Бочка с маслом', blocks: true, opaque: false, floors: [1, 5], weight: 5, place: 'wall', hazard: true, group: 'Опасности', hint: 'Горючее. Можно разбить или сдвинуть' },
     oil_puddle:    { name: 'Лужа масла', blocks: false, opaque: false, floors: [1, 5], weight: 2, place: 'any', hazard: true, group: 'Опасности', hint: 'Можно пройти, горючее' },
@@ -193,6 +194,7 @@
     boss:       { name: 'Цепной Палач', hint: 'Хозяин арены на этаже 5' },
     spinner:    { name: 'Пряха', hint: 'Хозяйка арены на этаже 5' },
     alchemist:  { name: 'Алхимик', hint: 'Хозяин арены на этаже 5' },
+    dark:       { name: 'Тёмный', hint: 'Похож на вас', secret: true },
     spiderling: { name: 'Паучок', hint: 'Вылез из кокона Пряхи' },
     dragon_sick: { name: 'Больной дракошка', hint: 'Ему нужна помощь', secret: true },
     dragon:      { name: 'Дракошка', hint: 'Здоров и на вашей стороне', secret: true },

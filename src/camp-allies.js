@@ -2,7 +2,7 @@
  * Модуль создаёт camp.js, остальное о страже (урон, посты, чай, зрение) — там, общее для всех. Размеров и формы карты не знает.
  * Браузер: глобал CampAllies (после ai и camp-items, до camp). Node: require('./camp-allies.js').
  *
- * state.camp.aid { tea, guards, teas, came } — tea: в этом круге сварен чай; guards, teas — сколько волн подряд выполнено условие; came [id] — кто пришёл.
+ * state.camp.aid { tea, guards, teas, came } — tea: к этой волне чай уже поспел (весь счёт — teaDone: чай на огне тоже засчитан); guards, teas — сколько волн подряд выполнено условие; came [id] — кто пришёл.
  * state.camp.ridges [{ id, gap, cells, up, at, falls }] — гряды: gap — проход, cells — где камни; up: false — пока отметка; falls — ход, в который осыпется.
  *   castAt, castNext — ход последней постановки и с какого хода можно думать о новой. Сами камни — предметы карты stone_ridge с полем ridge (id гряды)
  *   и crack (треснул): проходимость, толчки, бочки и взгляд решают общие правила. У союзника: cd — ходов до свистка, off — пост, от которого отступила Марта.
@@ -13,6 +13,10 @@
  *   Поиск — только в ход постановки. Отметка → через ход камни (кто стоит на клетке — на неё не встанет) → конец волны, либо через fall ходов после того,
  *   как Осипа сбили. Отряд не идёт через проход (или пост увели) — новая: вторая сразу после second ходов, вместо ненужной — не раньше move.
  * Чай: попадание и защита — как у всех; жгучий поджигает стрелы Марты; с мятой Осип свистит на ход чаще.
+ *
+ * ЧЬЕЙ ВОЛНЕ ЧАЙ. Той, к которой поставлен: pot.brewing.wave — её номер (wave(camp): идущая, а в затишье — следующая). Поставил — засчитано сразу; опрокинули, пока варился, —
+ *   уже нет; поспел — засчитан насовсем. Доварился после конца своей волны — остаётся ей. Без номера (старое сохранение) — нынешней.
+ * progress(camp) → [{ id: 'tea'|'guards', ok, run }] — что выполнено к этой волне и сколько волн подряд до неё; null — оба уже пришли.
  *
  * СОБЫТИЯ: wave_help { n, marks: [{ id: 'guards'|'tea', ok, run }], came, next: 'one'|'two'|null } — сразу после wave_result, пока есть кого ждать; run — волн
  *   подряд, next — сколько ещё таких волн до подмоги; ally_come { id, type, x, y, post }; ally_shot { id, target, from, to }; ally_push { id, target, to };
@@ -35,11 +39,21 @@
   const LINES = [[1, 0], [0, 1], [1, 1], [1, -1]];
 
   const fresh = () => ({ aid: { tea: false, guards: 0, teas: 0, came: [] }, ridges: [], castAt: null, castNext: 0 });
+  const wave = ({ raid }) => raid.n + (raid.active ? 0 : 1);
+  function teaDone(camp, n = wave(camp)) {
+    const { brewing } = camp.pot;
+    return camp.aid.tea || (!!brewing && (brewing.wave === undefined || brewing.wave === n));
+  }
+  function progress(camp) {
+    const c = camp.aid ? camp : { ...camp, ...clone(camp) };
+    if (ROSTER.every((id) => c.aid.came.includes(id))) return null;
+    return [{ id: 'tea', ok: teaDone(c), run: c.aid.teas }, { id: 'guards', ok: !c.round || c.round.guards, run: c.aid.guards }];
+  }
   function clone(c) {
     const last = (c.results || []).slice(-1)[0]; // в старых сохранениях волны подряд не считали
     const held = !!last && last.marks.some((m) => m.id === 'guards' && m.ok);
     return {
-      aid: c.aid ? { ...c.aid, came: c.aid.came.slice() } : { ...fresh().aid, guards: held ? 1 : 0 },
+      aid: c.aid ? { ...c.aid, came: c.aid.came.slice() } : { ...fresh().aid, tea: !!(c.pot && c.pot.ready), guards: held ? 1 : 0 },
       ridges: (c.ridges || []).map((r) => ({ ...r })), castAt: c.castAt === undefined ? null : c.castAt, castNext: c.castNext || 0,
     };
   }
@@ -48,12 +62,16 @@
 
     // ---------- награда ----------
 
-    const brewed = (w) => { w.s.camp.aid.tea = true; };
+    /* Чай поспел; to — номер волны, к которой его ставили. */
+    function brewed(w, to = wave(w.s.camp)) {
+      if (to === wave(w.s.camp)) w.s.camp.aid.tea = true;
+    }
     /* Волна отбита: guardsOk — никого из стражи не сбили. */
     function tally(w, guardsOk) {
       const { camp, seed } = w.s;
       const { aid, raid: { n } } = camp;
-      const teaOk = aid.tea;
+      const teaOk = teaDone(camp, n);
+      if (camp.pot.brewing) camp.pot.brewing.wave = n; // ещё на огне: этой волне уже засчитан, следующей — нет
       Object.assign(aid, { tea: false, guards: guardsOk ? aid.guards + 1 : 0, teas: teaOk ? aid.teas + 1 : 0 });
       const left = ROSTER.filter((id) => !aid.came.includes(id));
       if (!left.length) return;
@@ -309,7 +327,7 @@
     function cast(w, a) {
       const { camp, turn } = w.s;
       const { raid, ridges } = camp;
-      if (!raid.active || raid.pending || turn < camp.castNext || dist(a, a.post) > 2) return false;
+      if (!raid.active || raid.pending || (camp.final && camp.final.part) /* корни рушат гряду */ || turn < camp.castNext || dist(a, a.post) > 2) return false;
       const routes = squadRoutes(w);
       const used = pretend(w, marked(w, []), [], () => { // какими проходами идёт каждый отряд
         const f = toPot(w);
@@ -421,5 +439,5 @@
     return { brewed, tally, arrive, turn, encore, before, calm, maul, preview, find, own };
   }
 
-  return { NAMES, ROSTER, STONE, fresh, clone, create };
+  return { NAMES, ROSTER, STONE, fresh, clone, create, wave, teaDone, progress };
 });

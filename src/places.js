@@ -10,6 +10,7 @@
  * cross(w, to, how) — генератор: после каждого yield экран может передохнуть, итог в самом w. how: 'walk' — пешком, 'drake' — принёс дракошка, к котелку.
  *   Враги покинутого места прекращают погоню и приёмы. В новом: враги доживают пропущенное (Camp.back), лагерь в налёт — ещё и последние
  *   Rules.CAMP.away.raid ходов настоящими правилами без героя (World.siegeTurn). Ближе away.calm клеток к вошедшему никого нет; в этот ход никто не ходит (w.woke).
+ *   Уход в лагерь: волки, что гнались, покидают локацию и придут с налётом (camp-squads.js, «Следопыты»); в срезе их уже нет.
  * СОБЫТИЯ: place { to, from, how, first, missed, x, y } — всё, что в событиях после него, уже на новой карте; дракошка опускает без drake_carry.
  *   away { turns, tipped, down, won, foes } — вернулся в лагерь: опрокинут ли котелок, сбит ли кто из стражи (fallen [id] — кого сбили), перебиты ли налётчики (награда — в конце хода),
  *   сколько налётчиков осталось. */
@@ -29,26 +30,29 @@
   function create({ World, makeEnemy, prepareMap, clone }) {
     function due(w, action, from) {
       const { hero, map, over } = w.s;
-      if (!w.s.camp || over || !map.exits) return null;
+      if (!w.s.camp || over || !map.exits || Camp.Final.shut(w.s)) return null;
       const exit = map.exits.find((q) => dist(q, hero) === 0);
       return exit && (dist(from, hero) > 0 || action.type === 'wait') ? exit.to : null;
     }
 
-    /* Герой уходит: погоня и приёмы сорваны, чужого на нём не остаётся. */
-    function leave(w) {
+    /* Герой уходит в to: погоня и приёмы сорваны, чужого на нём не остаётся. Вернёт тех, кто ушёл по его следу. */
+    function leave(w, to) {
       const { s } = w;
       const { hero } = s;
+      const pack = to === 'camp' ? Camp.chasers(w) : [];
       Biomes.fx.leave(w);
       CampItems.leave(w);
       for (const e of s.enemies) {
         Object.assign(e, { telegraph: null, open: false, hurt: false, sniped: false });
         for (const k of ['rally', 'pinned', 'fear', 'low', 'prone', 'retreated', 'winded', 'warm', 'prey', 'lured']) if (e[k]) e[k] = k === 'warm' || k === 'prey' || k === 'rally' ? null : k === 'fear' || k === 'lured' ? 0 : false;
-        if (e.raid === undefined && !['sleep', 'patrol', 'eat'].includes(e.mode) && !e.disguised && e.type !== 'cocoon') AI.kit.goHome(e);
+        if (e.raid === undefined && !['sleep', 'patrol', 'eat'].includes(e.mode) && !e.disguised && e.type !== 'cocoon' && !pack.includes(e)) AI.kit.goHome(e);
       }
       if (hero.heldBy !== null) w.emit({ kind: 'release', who: hero.heldBy, target: 'hero' });
       Object.assign(hero, { heldBy: null, mired: false, freeStep: false, sweep: null, surge: false });
       if (hero.run) hero.run = null;
+      if (pack.length) s.enemies = s.enemies.filter((e) => !pack.includes(e));
       s.places = { ...s.places, [placeOf(s)]: { turn: s.turn, ...some(s, KEYS), camp: some(s.camp, CAMP_KEYS) } };
+      return pack;
     }
     /* Положить в состояние срез (уже свою копию); чего в нём нет — тому на новой карте взяться неоткуда. */
     function lay(s, slice) {
@@ -149,7 +153,8 @@
       const { hero } = s;
       const from = placeOf(s);
       const first = to !== 'camp' && !(s.places && s.places[to]);
-      leave(w);
+      if (to !== 'camp') Camp.Final.visit(s, to);
+      const pack = leave(w, to);
       let missed = 0;
       if (first) {
         yield* found(s, to);
@@ -188,6 +193,7 @@
       w.fov = null;
       w.emit({ kind: 'place', to, from, how, first, missed, x: hero.x, y: hero.y });
       if (news) w.emit({ kind: 'away', turns: missed, ...news });
+      if (pack.length) Camp.join(w, from, pack);
     }
     /* Пока его не было, на место дракошки мог встать враг: дракошка садится рядом. */
     function settleDrake(w) {

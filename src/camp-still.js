@@ -1,4 +1,5 @@
 /* Локация без героя стоит (docs/biomes.md, «Что происходит без героя»): вернулся — враги разом проживают пропущенное.
+ * mend(e, turns) — раны, что затянулись у врага за turns ходов; так же лечатся и волки, ждущие налёта в лесу (camp-squads.js).
  * Создаёт модуль camp.js. Числа — Rules.CAMP.still. Браузер: глобал CampStill (после ai, до camp). Node: require('./camp-still.js').
  *
  * back(w, missed) — герой вернулся через missed ходов (places.js). Созревание и лечение — за всё пропущенное, ходьба — за последние walk ходов обычным ходом
@@ -13,6 +14,8 @@
   const { dist, cell, point } = AI;
   const S = R.CAMP.still;
   const SLOW = new Set(['slime', 'larva']);
+
+  const mend = (e, turns) => Math.min(e.maxHp, e.hp + Math.floor(turns / S.heal));
 
   function create({ sight, lookers }) {
     /* Что видно всем вместе. */
@@ -42,7 +45,7 @@
     /* Всё пропущенное время: раны затягиваются, личинка окукливается и становится жуком. */
     function grow(e) {
       e.hurt = false;
-      e.hp = Math.min(e.maxHp, e.hp + Math.floor(e.idle / S.heal));
+      e.hp = mend(e, e.idle);
       if (e.type !== 'larva') return;
       e.grown = (e.grown || 0) + e.idle;
       const over = e.grown - S.ripe - (e.id % 4) * S.apart; // зреют вразнобой
@@ -117,5 +120,5 @@
     return { back };
   }
 
-  return { create };
+  return { create, mend };
 });

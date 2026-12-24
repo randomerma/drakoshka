@@ -8,7 +8,7 @@
  *   paintGround(g, box), paintOver(g, box) — свои рисунки под фигурами и поверх света; box = { s, ox, oy, px }
  * Карта с map.ground (лагерь) рисуется лесом, травой и тропой; временные рисунки к ней — camp-art.js.
  * Карта с map.biome — полом и стенами биома; размеры его предметов — def.view (docs/biomes.md). У плоских рисунков бывают size (в клетках, вокруг x, y), alpha и glow.
- * У существа и героя могут быть поля анимации: dx, dy (сдвиг в клетках), alpha, grow, tilt, flash (цвет). */
+ * У существа и героя могут быть поля анимации: dx, dy (сдвиг в клетках), alpha, grow, tilt, flash (цвет); lying — лежит: тусклее и без уголков. */
 (function (root) {
   'use strict';
 
@@ -19,7 +19,7 @@
   const VIEW_RADIUS = 9;
   const TEXTURES = [...new Set(['floor_1', 'floor_2', 'floor_3', 'wall_top', ...WALLS.fronts.map((f) => f.id),
     ...Object.keys(WALLS.overlays), ...Object.keys(OBJECTS), ...Object.keys(MARKERS),
-    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])].filter((id) => id !== 'sporeling' && id !== 'wolf' && id !== 'stone_ridge'); // у мимика облик по disguise, споровик, волк и гряда — в рисунках лагеря
+    ...Object.keys(LOOKS), 'hero_bow', 'exit', ...Object.keys(ENEMIES).filter((id) => id !== 'mimic'), 'brazier_tipped', 'table_note', 'larva', 'cocoon', 'beetle', 'keen_archer'])].filter((id) => id !== 'sporeling' && id !== 'wolf' && id !== 'stone_ridge' && id !== 'final_roots' && id !== 'dark'); // у мимика облик по disguise, споровик, волк и гряда — в рисунках лагеря
   /* Кадры героя: сколько рисунков есть у каждого действия (assets/textures/<облик>_<действие>_<номер>.png).
    * 0 — рисунков нет, стоит обычная картинка. Номер вписываем, когда файлы готовы: запрос отсутствующего файла — ошибка в консоли. */
   const FRAMES = {
@@ -485,6 +485,9 @@
       r(9, 13, 2, 2, '#4b3b36');
       r(4, 11, 6, 1, '#c98a86');
     }],
+    /* Плейсхолдеры финала. */
+    dark: [(r) => { humanoid(r, { head: '#241a30', body: '#3a2a4a', legs: '#1c1626' }); r(6, 4, 1, 1, '#ff5a66'); r(9, 4, 1, 1, '#ff5a66'); r(13, 3, 1, 8, '#7a6a8a'); }],
+    final_roots: [(r) => { r(2, 11, 12, 2, '#4a3426'); r(4, 6, 2, 6, '#6a4a34'); r(9, 4, 2, 8, '#5a3e2c'); r(12, 8, 2, 4, '#6a4a34'); r(3, 13, 4, 1, '#36261c'); }],
     hookman: [(r) => { humanoid(r, { head: '#a8322e', body: '#c08a68', legs: '#8a7350' }); r(4, 9, 8, 1, '#4a3020'); r(12, 5, 1, 6, '#5d5964'); r(12, 2, 3, 1, '#c5cdd6'); r(14, 3, 1, 3, '#c5cdd6'); r(12, 5, 2, 1, '#c5cdd6'); }],
     raider: [(r) => { humanoid(r, { head: '#b3261e', body: '#d8c8a4', legs: '#5b4536' }); r(4, 6, 8, 1, '#b3261e'); r(1, 5, 3, 2, '#b3261e'); r(12, 8, 3, 1, '#dfe6ec'); r(1, 10, 3, 1, '#dfe6ec'); }],
     keen_archer: [(r) => { humanoid(r, { head: '#2f4a78', body: '#cfc6ab', legs: '#cfc6ab' }); r(6, 3, 1, 1, '#ffe14a'); r(9, 3, 1, 1, '#ffe14a'); r(4, 10, 8, 2, '#2f4a78'); r(12, 2, 1, 2, '#c9a36a'); r(13, 4, 1, 6, '#c9a36a'); r(12, 10, 1, 2, '#c9a36a'); }],
@@ -558,6 +561,7 @@
       img.onerror = () => {}; // файла нет — остаётся замена
       img.src = 'assets/textures/' + name + '.png';
     }
+    for (const name of ['dark', 'final_roots']) sprites[name] = makeSprite(...PROCEDURAL[name]); // файлов нет
     for (const [hero, acts] of Object.entries(FRAMES)) {
       for (const [act, count] of Object.entries(acts)) {
         for (let i = 1; i <= count; i++) {
@@ -574,10 +578,10 @@
     return { sprites, loaded };
   }
 
-  /* Рисунок биома появляется, когда его впервые попросят. */
+  /* Рисунок биома появляется, когда его впервые попросят; тогда же запрашивается файл. */
   function lazy(sprites, name) {
     const set = (value) => { Object.defineProperty(sprites, name, { value, writable: true, configurable: true, enumerable: true }); return value; };
-    Object.defineProperty(sprites, name, { configurable: true, enumerable: true, set, get: () => set(root.CampArt.draw(name)) });
+    Object.defineProperty(sprites, name, { configurable: true, enumerable: true, set, get: () => { if (sprites.fetch) sprites.fetch(name); return set(root.CampArt.draw(name)); } });
   }
   /* Имени нет вовсе: заметная заплата вместо падения. */
   let patch = null;
@@ -601,6 +605,7 @@
     [...Art.files().filter((name) => !Art.late(name)), 'dragon_fire', 'dragon_walk', ...FLY].forEach(fetchOne);
     const asked = new Set();
     sprites.fetch = (name) => { if (Art.late(name) && !asked.has(name) && Art.files().includes(name)) { asked.add(name); fetchOne(name); } };
+    Art.NAMES.filter((name) => /^(guard_|wolf)/.test(name)).forEach(sprites.fetch); // фигуры — заранее, чтобы не подменялись на глазах
     /* Стражник перекрашен из щитоносца, когда тот загружен. */
     return () => { if (loaded.shieldbearer) for (const name of Art.GUARDS) if (!loaded[name]) sprites[name] = Art.dress(name, sprites.shieldbearer) || sprites[name]; };
   }
@@ -705,8 +710,10 @@
   }
 
   /* Обысканная мебель темнее нетронутой. */
-  const dimmed = new Map();
-  function dim(img) {
+  const searched = new Map();
+  const pale = new Map(); // лежащие: чуть тусклее
+  function dim(img, light) {
+    const dimmed = light ? pale : searched;
     if (!dimmed.has(img)) {
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 64;
@@ -714,7 +721,7 @@
       g.imageSmoothingEnabled = false;
       g.drawImage(img, 0, 0, 64, 64);
       g.globalCompositeOperation = 'source-atop';
-      g.fillStyle = 'rgba(14,11,18,.5)';
+      g.fillStyle = light ? 'rgba(40,36,48,.1)' : 'rgba(14,11,18,.5)';
       g.fillRect(0, 0, 64, 64);
       dimmed.set(img, canvas);
     }
@@ -848,14 +855,15 @@
     guard_tikhon: 1.25, guard_tikhon_attack: 1.25, guard_tikhon_down: 1.2, pot: 1.25, pot_brewing: 1.25, pot_cracked: 1.25, pot_tipped: 1.25, mint_bush: 1.1, mint_bush_picked: 1.1,
     dragon_fire: 1.6, dragon_walk: 1.6,
     guard_marta: 1.25, guard_marta_attack: 1.25, guard_marta_down: 1.2, guard_osip: 1.25, guard_osip_cast: 1.25, guard_osip_down: 1.2, stone_ridge: 1.2, stone_ridge_crack: 1.2,
-    wolf: 1.3, wolf_attack: 1.35, signpost: 1.35, bark_bush: 1.15, pepper_bush: 1.15, moon_bush: 1.15, iron_bush: 1.15, rusk_bush: 1.15,
-    toad: 1.3, toad_awake: 1.35, toad_mute: 1.25, vane_n: 1.4, vane_e: 1.4, vane_s: 1.4, vane_w: 1.4, bubble: 1.05, sporeling: 1.1,
+    wolf: 1.5, wolf_attack: 1.5, signpost: 1.35, bark_bush: 1.15, pepper_bush: 1.15, moon_bush: 1.15, iron_bush: 1.15, rusk_bush: 1.15,
+    toad: 1.35, toad_awake: 1.35, toad_mute: 1.35, vane_n: 1.4, vane_e: 1.4, vane_s: 1.4, vane_w: 1.4, bubble: 1.05, sporeling: 1.5,
   };
   /* Где у рисунка «ноги» (доля высоты); без этого низкие предметы висят над тенью. */
   const FOOT = { hookman: 0.92, raider: 0.9, keen_archer: 0.98, rats: 0.78, larva: 1.06, /* выше полоски здоровья */ cocoon: 0.92, beetle: 0.92, slime: 0.75, bookshelf: 0.86, column_broken: 0.84, campfire: 0.75, campfire_out: 0.75, chest: 0.8, altar: 0.83, table: 0.75, table_note: 0.75, burrow: 0.78, dragon_sick: 0.81, dragon: 0.86, mimic_chest: 0.8, mimic_door: 0.93, mimic_bookshelf: 0.86,
     mute_guard: 0.95, morn_bow: 0.96, anselm: 0.95, cooper_rum: 0.93, blind_widow: 0.94, spinner: 0.95, alchemist: 0.95, spiderling: 0.95, flask_shelf: 0.95, guard_statue: 0.93,
-    dragon_fire: 0.92, dragon_walk: 0.92, guard_tikhon: 0.94, guard_tikhon_attack: 0.94, guard_tikhon_down: 0.94, cart: 0.92, cart_empty: 0.92,
-    guard_marta: 0.94, guard_marta_attack: 0.94, guard_marta_down: 0.94, guard_osip: 0.94, guard_osip_cast: 0.94, guard_osip_down: 0.94, stone_ridge: 0.92, stone_ridge_crack: 0.92 };
+    dragon_fire: 0.92, dragon_walk: 0.92, guard_tikhon: 0.92, guard_tikhon_attack: 0.92, guard_tikhon_down: 0.9, cart: 0.92, cart_empty: 0.92,
+    guard_marta: 0.92, guard_marta_attack: 0.92, guard_marta_down: 0.84, guard_osip: 0.91, guard_osip_cast: 0.91, guard_osip_down: 0.87, stone_ridge: 0.92, stone_ridge_crack: 0.92,
+    wolf: 0.82, wolf_attack: 0.8, toad: 0.86, toad_awake: 0.86, toad_mute: 0.86, sporeling: 0.8 };
   const FOOT_DEFAULT = 0.9;
   let landFoot = {}; // то же у крупных рисунков кодом: называет сама локация
   const MARK = { hero: '#7fb4e8', hero_bow: '#7fb4e8', exit: '#bfe0f5', boss: '#e2452f', rat_mother: '#e6a73a', garrick: '#e6a73a', npc: '#58b6a2',
@@ -968,6 +976,13 @@
       if (list.length) setTimeout(ahead, 30, list, map);
     }
 
+    /* Темнота финала: насколько фигуру подсвечивать. Герой различим всегда, остальные — у огня. */
+    function shine(a) {
+      const p = (Math.floor((a.y + 0.5) * SUB)) * W * SUB + Math.floor((a.x + 0.5) * SUB);
+      const near = Math.hypot(a.x - state.hero.x, a.y - state.hero.y) < 1.6 ? 0.6 : 0;
+      return 1 - state.night * (1 - Math.min(1, Math.max(0.12, near, (glowLayers[0][p] + glowLayers[1][p] + glowLayers[2][p]) * 2.2)));
+    }
+
     /* Свет каждого огня считается с учётом стен и закрытых дверей. */
     function updateLights() {
       useMap(state.map); // для computeFov
@@ -1060,6 +1075,8 @@
     /* Только клетки, попавшие на экран: x0..x1, y0..y1. */
     function paintLight(time, x0, y0, x1, y1) {
       const { hero, explored, visible, reveal } = state;
+      const night = state.night || 0; // темнота финала: гаснет всё, кроме огней
+      const [low, near] = [1 - 0.72 * night, 1 - 0.45 * night];
       const data = lightImage.data;
       const flick = [0, 1, 2].map((k) =>
         time ? 1 + 0.07 * Math.sin(time / 130 + k * 2.1) + 0.05 * Math.sin(time / 53 + k * 4.4) : 1);
@@ -1081,18 +1098,18 @@
                 const warm = glowLayers[0][p] * flick[0] + glowLayers[1][p] * flick[1] + glowLayers[2][p] * flick[2];
                 if (lit) {
                   const d = Math.hypot(x + (i + 0.5) / SUB - hero.x - 0.5, y + (j + 0.5) / SUB - hero.y - 0.5);
-                  const torch = Math.max(0, 1 - d / 7.5);
-                  r = 0.72 + torch * 0.36 + warm * 0.9;
-                  gr = 0.7 + torch * 0.32 + warm * 0.6;
-                  b = 0.76 + torch * 0.18 + warm * 0.22;
+                  const torch = Math.max(0, 1 - d / (7.5 - 4.5 * night)) * near;
+                  r = 0.72 * low + torch * 0.36 + warm * 0.9;
+                  gr = 0.7 * low + torch * 0.32 + warm * 0.6;
+                  b = 0.76 * (low + night * 0.1) + torch * 0.18 + warm * 0.22;
                 } else if (reveal) {
                   r = 0.66 + warm * 0.8;
                   gr = 0.66 + warm * 0.52;
                   b = 0.76 + warm * 0.16;
                 } else {
-                  r = 0.32 + warm * 0.1;
-                  gr = 0.33 + warm * 0.05;
-                  b = 0.45;
+                  r = 0.32 * low + warm * 0.1;
+                  gr = 0.33 * low + warm * 0.05;
+                  b = 0.45 * low;
                 }
               }
               const peak = Math.max(1, r, gr, b); // пересвет не меняет оттенок
@@ -1202,15 +1219,16 @@
       if (exit && known(exit.x, exit.y)) scaled('exit', exit.x, exit.y);
 
       const actors = [];
+      const moves = ({ dx, dy, lift, grow, tilt, art }) => (dx === undefined && lift === undefined && grow === undefined && !art ? null : { dx, dy, lift, grow, tilt, art }); // предмет в пути
       for (const obj of map.objects) {
-        if (!known(obj.x, obj.y)) continue;
+        if (!known(obj.x, obj.y) || obj.type === 'final_roots') continue; // корни рисует показ финала
         if (obj.type === 'door' || obj.type === 'door_open') drawDoor(obj);
         else if (obj.type === 'pit') tile('pit', obj.x, obj.y);
         else if (obj.type === 'cobweb') drawCobweb(obj);
         else if (obj.tipped) scaled('brazier_tipped', obj.x, obj.y);
         else if (obj.loot === 'cart') actors.push({ name: obj.type === 'chest' ? 'cart' : 'cart_empty', x: obj.x, y: obj.y });
         else if (!obj.blocks && obj.type !== 'chest_open') scaled(obj.type, obj.x, obj.y);
-        else actors.push({ name: obj.used ? 'campfire_out' : obj.note && obj.type === 'table' ? 'table_note' : obj.crack ? obj.type + '_crack' : obj.type, x: obj.x, y: obj.y, searched: obj.searched && !obj.note });
+        else actors.push({ ...moves(obj), name: obj.used ? 'campfire_out' : obj.note && obj.type === 'table' ? 'table_note' : obj.crack ? obj.type + '_crack' : obj.type, x: obj.x, y: obj.y, searched: obj.searched && !obj.note });
       }
       for (const f of state.flats || []) if (known(f.x, f.y)) {
         if (f.alpha !== undefined) g.globalAlpha = f.alpha;
@@ -1246,7 +1264,7 @@
       }
       // Фигуры чуть светлее пола, иначе тёмные рисунки теряются.
       g.globalCompositeOperation = 'source-over';
-      for (const a of actors) if (visible[idx(a.x, a.y)] || reveal) drawActor(a, true);
+      for (const a of actors) if (visible[idx(a.x, a.y)] || reveal) drawActor(state.night ? { ...a, alpha: (a.alpha === undefined ? 1 : a.alpha) * shine(a) } : a, true);
       if (flyer) drawFlyer(flyer);
       g.globalAlpha = 1;
       g.globalCompositeOperation = 'lighter';
@@ -1325,7 +1343,7 @@
       }
 
       function drawActor(a, highlight) {
-        const { dx = 0, dy = 0, lift = 0, alpha = 1, grow = 1, tilt = 0, sway = 0, flash } = a; // lift — подпрыгнул: тень остаётся на полу; sway — висит и качается
+        const { dx = 0, dy = 0, lift = 0, alpha = 1, grow = 1, tilt = 0, sway = 0, lean = 0, squash = 0, flash } = a; // lift — подпрыгнул: тень остаётся на полу; sway — висит и качается
         if (alpha <= 0 || grow <= 0) return;
         const size = Math.round(s * (SCALE[a.name] || 1) * grow * (1 + 0.09 * (a.grown || 0))); // grown — отъелся на трупах
         const middleX = ox + Math.round((a.x + dx + 0.5) * s);
@@ -1340,8 +1358,8 @@
           g.fill();
         }
         if (highlight) g.globalAlpha = alpha * (a.hp === undefined ? 0.45 : 0.75); // живых видно лучше обстановки
-        if (MARK[a.name] && !dx && !dy && !lift) drawBrackets(ox + a.x * s, oy + a.y * s, s, MARK[a.name]);
-        let img = a.searched ? dim(view.sprite(a.name)) : sprites[frameOf(a.name, a.pose)] || view.sprite(a.name);
+        if ((a.mark || MARK[a.name]) && !a.lying && !dx && !dy && !lift) drawBrackets(ox + a.x * s, oy + a.y * s, s, a.mark || MARK[a.name]);
+        let img = a.art ? a.art : a.searched || a.lying ? dim(view.sprite(a.name), a.lying) : sprites[frameOf(a.name, a.pose)] || view.sprite(a.name);
         if (a.sick) img = sick(img);
         if (a.tint) img = tinted(img, a.tint);
         const mirrored = a.flip && !tilt;
@@ -1349,6 +1367,13 @@
           g.save();
           g.translate(middleX * 2, 0);
           g.scale(-1, 1);
+        }
+        if (lean || squash) { // упёрся: наклон и присед от ступней
+          g.save();
+          g.translate(middleX, shade);
+          g.rotate(mirrored ? -lean : lean);
+          g.scale(1 + squash * 0.6, 1 - squash);
+          g.translate(-middleX, -shade);
         }
         if (sway) { // качается вокруг плеч
           g.save();
@@ -1379,6 +1404,7 @@
           g.globalCompositeOperation = 'source-over';
         }
         if (sway) g.restore();
+        if (lean || squash) g.restore();
         if (mirrored) g.restore();
         g.globalAlpha = 1;
       }

@@ -264,7 +264,7 @@
   function areas(w) {
     return w.s.enemies.filter((e) => e.telegraph).map((e) => ({
       cells: new Set(e.telegraph.cells.map(cell)), in: e.telegraph.in - (acted(w, e) ? 0 : 1),
-    })).concat(w.s.swollen.map((b) => ({ cells: new Set(b.cells.map(cell)), in: b.at === w.s.turn ? 1 : 0, body: true })))
+    })).concat(w.s.swollen.map((b) => ({ cells: new Set(b.cells.map(cell)), in: b.at === w.s.turn ? 1 : 0, body: true })), w.s.camp && HOOKS.final ? HOOKS.final(w) : []) // бочка и вагонетка финала
       .filter((a) => a.in > 0);
   }
   /* Успеет ли герой уйти и от этой области, и от уже объявленных: идёт по безопасному полу, шаг за ход. */
